@@ -446,8 +446,10 @@ Result cmd_clean(Context *ctx)
 				Result r = fs_remove_dir(tpath);
 				if (r.ok)
 					ui_status("Removed", "%s/", tpath);
-				else
+				else {
 					failures++;
+					result_free(&r); // do not leak the malloc'd message
+				}
 			} else if (fs_file_exists(tpath)) {
 				remove(tpath);
 				ui_status("Removed", "%s", tpath);
@@ -460,8 +462,10 @@ Result cmd_clean(Context *ctx)
 		Result r = fs_remove_dir(dot_nour_dir);
 		if (r.ok)
 			ui_status("Removed", "%s/", dot_nour_dir);
-		else
+		else {
 			failures++;
+			result_free(&r); // do not leak the malloc'd message
+		}
 	}
 
 	const char *default_build_dir = rnstr_sprintf(&a, "%s/build", project_dir);
@@ -469,8 +473,10 @@ Result cmd_clean(Context *ctx)
 		Result r = fs_remove_dir(default_build_dir);
 		if (r.ok)
 			ui_status("Removed", "%s/", default_build_dir);
-		else
+		else {
 			failures++;
+			result_free(&r); // do not leak the malloc'd message
+		}
 	}
 
 	// One locked file (opened in an editor, etc.) must not stop the rest of
