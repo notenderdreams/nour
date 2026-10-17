@@ -243,8 +243,8 @@ TEST(Builder, build_static_library)
 	);
 	char compile_cmd[1024];
 	snprintf(
-		compile_cmd, sizeof(compile_cmd), "cc \"%s/src/main.c\" \"%s\" -o \"%s/build/debug/test_app\"",
-		td.path, lib_path, td.path
+		compile_cmd, sizeof(compile_cmd),
+		"cc \"%s/src/main.c\" \"%s\" -o \"%s/build/debug/test_app\"", td.path, lib_path, td.path
 	);
 	ASSERT_EQ(system(compile_cmd), 0);
 
@@ -329,8 +329,8 @@ TEST(Builder, build_library_with_modules)
 	);
 	char compile_cmd[1024];
 	snprintf(
-		compile_cmd, sizeof(compile_cmd), "cc \"%s/src/main.c\" \"%s\" -o \"%s/build/debug/test_app\"",
-		td.path, lib_path, td.path
+		compile_cmd, sizeof(compile_cmd),
+		"cc \"%s/src/main.c\" \"%s\" -o \"%s/build/debug/test_app\"", td.path, lib_path, td.path
 	);
 	ASSERT_EQ(system(compile_cmd), 0);
 
@@ -678,7 +678,6 @@ TEST(Builder, release_profile_compiles_and_runs)
 	char dbg_path[512];
 	snprintf(dbg_path, sizeof(dbg_path), "%s/build/debug/rel_app", td.path);
 	ASSERT_TRUE(access(dbg_path, F_OK) == 0);
-
 }
 
 TEST(Builder, build_executable_with_modules)

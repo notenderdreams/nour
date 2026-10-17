@@ -28,7 +28,6 @@ bool is_valid_profile(const char *name)
 
 bool is_valid_name(const char *name)
 {
-
 	if (!name || (!isalpha((unsigned char)*name) && *name != '_'))
 		return false;
 	for (const char *p = name + 1; *p; ++p) {
