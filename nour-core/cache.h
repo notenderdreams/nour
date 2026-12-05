@@ -25,3 +25,10 @@ Result cache_objects(
 	Arena *a, const CacheScope *scope, const char *flags, const char **srcs, usize count,
 	const char **out_objs, usize *out_reused
 );
+
+/* Points `out_path` at a stored static archive of `objs`, creating it only when
+ * no archive of exactly these members exists. */
+Result cache_archive(
+	Arena *a, const CacheScope *scope, const char *archive_name, const char **objs, usize count,
+	const char *out_path, bool *out_reused
+);

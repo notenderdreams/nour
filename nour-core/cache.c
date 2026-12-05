@@ -4,6 +4,7 @@
 #include "utils.h"
 
 #include <errno.h>
+#include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -222,17 +223,22 @@ static Result cached_object(
 	return Ok(NULL);
 }
 
+static const char *target_dir(Arena *a, const CacheScope *scope)
+{
+	return rnstr_sprintf(
+		a, "%s/.nour/cache/%s/%s-%s", scope->project_dir, scope->profile, scope->kind, scope->target
+	);
+}
+
 Result cache_objects(
 	Arena *a, const CacheScope *scope, const char *flags, const char **srcs, usize count,
 	const char **out_objs, usize *out_reused
 ) {
-	const char *dir = rnstr_sprintf(
-		a, "%s/.nour/cache/%s/%s-%s", scope->project_dir, scope->profile, scope->kind, scope->target
-	);
+	const char *dir = target_dir(a, scope);
 	Store store = {
-		.objects = rnstr_path(a, dir, "objects", NULL),
-		.deps	 = rnstr_path(a, dir, "deps", NULL),
-	};
+			  .objects = rnstr_path(a, dir, "objects", NULL),
+			  .deps	   = rnstr_path(a, dir, "deps", NULL),
+	  };
 	Try(fs_create_dir(store.objects));
 	Try(fs_create_dir(store.deps));
 
@@ -243,4 +249,89 @@ Result cache_objects(
 		*out_reused += hit;
 	}
 	return Ok(NULL);
+}
+
+// Swaps `link_path` to point at `target` in one step; a no-op if it already does.
+static Result publish_link(Arena *a, const char *target, const char *link_path)
+{
+	char	current[PATH_MAX];
+	ssize_t n = readlink(link_path, current, sizeof(current) - 1);
+	if (n > 0) {
+		current[n] = '\0';
+		if (strcmp(current, target) == 0) {
+			return Ok(NULL);
+		}
+	}
+
+	const char *tmp = rnstr_sprintf(a, "%s.tmp.%ld", link_path, (long)getpid());
+	remove(tmp);
+	if (symlink(target, tmp) || rename(tmp, link_path)) {
+		Result r = Err(ERR_FILE_WRITE, link_path);
+		remove(tmp);
+		return r;
+	}
+	return Ok(NULL);
+}
+
+static const char *path_base(const char *path)
+{
+	const char *slash = strrchr(path, '/');
+	return slash ? slash + 1 : path;
+}
+
+static int by_base_name(const void *a, const void *b)
+{
+	return strcmp(path_base(*(const char *const *)a), path_base(*(const char *const *)b));
+}
+
+Result cache_archive(
+	Arena *a, const CacheScope *scope, const char *archive_name, const char **objs, usize count,
+	const char *out_path, bool *out_reused
+) {
+	// Object names carry their keys, so the sorted names identify the members.
+	const char **members = arena_alloc(a, count * sizeof(*members));
+	memcpy(members, objs, count * sizeof(*members));
+	qsort(members, count, sizeof(*members), by_base_name);
+
+	Hasher h;
+	hasher_init(&h);
+	feed_str(&h, "kind", "static");
+	feed_str(&h, "name", scope->target);
+	for (usize i = 0; i < count; ++i) {
+		feed_str(&h, "member", path_base(members[i]));
+	}
+	const char *key = hasher_hex(a, &h);
+
+	const char *dir = rnstr_path(a, target_dir(a, scope), "archives", NULL);
+	Try(fs_create_dir(dir));
+
+	const char *dot = strrchr(archive_name, '.');
+	const char *stem = rnstr_sprintf(
+		a, "%.*s", (int)(dot ? (usize)(dot - archive_name) : strlen(archive_name)), archive_name
+	);
+	const char *archive = rnstr_sprintf(a, "%s/%s.%s.a", dir, stem, key);
+
+	*out_reused = fs_file_exists(archive);
+	if (!*out_reused) {
+		const char *tmp = rnstr_sprintf(a, "%s/%s.tmp.%ld.a", dir, stem, (long)getpid());
+		// `ar rcs` updates in place: a leftover would donate stale members.
+		if (remove(tmp) && errno != ENOENT) {
+			return Err(ERR_FILE_WRITE, tmp);
+		}
+		defer(remove, tmp);
+
+		strbuf_open(a);
+		strbuf_printf(a, "ar rcs %s", sh_quote(a, tmp));
+		for (usize i = 0; i < count; ++i) {
+			strbuf_printf(a, " %s", sh_quote(a, members[i]));
+		}
+		if (system(strbuf_finish(a))) {
+			return Err(ERR_BUILD_FAILED, scope->target);
+		}
+		if (rename(tmp, archive)) {
+			return Err(ERR_FILE_WRITE, archive);
+		}
+	}
+
+	return publish_link(a, archive, out_path);
 }

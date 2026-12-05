@@ -6,7 +6,6 @@
 #include "templates.h"
 #include "utils.h"
 
-#include <errno.h>
 #include <glob.h>
 #include <limits.h>
 #include <stdarg.h>
@@ -318,24 +317,33 @@ static Result run_build_command(const char *cmd, const char *target)
 	return Ok(NULL);
 }
 
-// Fetches one stored object per source, reports reuse, and yields the quoted
-// object list for the archive or link step.
-static Result compile_objects(
-	Arena *a, const CacheScope *scope, const StrList *srcs, const char *flags, const char **out_objs
-) {
-	const char **objs = arena_alloc(a, srcs->count * sizeof(*objs));
-	usize reused = 0;
-	Try(cache_objects(a, scope, flags, srcs->items, srcs->count, objs, &reused));
+typedef struct {
+	const char **paths;
+	const char	*quoted; // shell-quoted and space-separated, with a leading space
+	usize		 count;
+	usize		 reused;
+} Objects;
 
-	printf("✓ %s: %zu/%zu objects reused\n", scope->target, reused, srcs->count);
-	fflush(stdout); // keep order with compiler and linker output
+// Fetches one stored object per source.
+static Result compile_objects(
+	Arena *a, const CacheScope *scope, const StrList *srcs, const char *flags, Objects *out
+) {
+	out->count = srcs->count;
+	out->paths = arena_alloc(a, srcs->count * sizeof(*out->paths));
+	Try(cache_objects(a, scope, flags, srcs->items, srcs->count, out->paths, &out->reused));
 
 	strbuf_open(a);
-	for (usize k = 0; k < srcs->count; ++k) {
-		strbuf_printf(a, " %s", sh_quote(a, objs[k]));
+	for (usize k = 0; k < out->count; ++k) {
+		strbuf_printf(a, " %s", sh_quote(a, out->paths[k]));
 	}
-	*out_objs = strbuf_finish(a);
+	out->quoted = strbuf_finish(a);
 	return Ok(NULL);
+}
+
+static void report_target(const char *target, const Objects *objs, const char *outcome)
+{
+	printf("✓ %s: %zu/%zu objects reused, %s\n", target, objs->reused, objs->count, outcome);
+	fflush(stdout); // keep order with compiler and linker output
 }
 
 static Result link_objects(
@@ -408,25 +416,23 @@ static Result build_library(
 		.kind		 = "lib",
 		.target		 = lib->name,
 	};
-	const char *objs = NULL;
+	Objects objs = {0};
 	Try(compile_objects(&a, &scope, &srcs, flags, &objs));
 
 	if (lib->type == SHARED) {
-		return link_objects(
-			&a, cc, lib->name, " -shared", flags, out_path, objs, lib->ldflags, trans, project_dir,
-			build_dir
-		);
-	}
-
-	// `ar rcs` updates in place: start over so removed sources do not linger.
-	if (remove(out_path) && errno != ENOENT) {
-		return Err(ERR_FILE_WRITE, out_path);
+		Try(link_objects(
+			&a, cc, lib->name, " -shared", flags, out_path, objs.quoted, lib->ldflags, trans,
+			project_dir, build_dir
+		));
+		report_target(lib->name, &objs, "linked");
+		return Ok(NULL);
 	}
 
 	// Static archives defer their own deps to the final executable link.
-	return run_build_command(
-		rnstr_sprintf(&a, "ar rcs %s%s", sh_quote(&a, out_path), objs), lib->name
-	);
+	bool reused = false;
+	Try(cache_archive(&a, &scope, out_name, objs.paths, objs.count, out_path, &reused));
+	report_target(lib->name, &objs, reused ? "reused archive" : "archived");
+	return Ok(NULL);
 }
 
 static Result build_executable(
@@ -522,12 +528,15 @@ static Result build_executable(
 		.kind		 = "exe",
 		.target		 = exe->name,
 	};
-	const char *objs = NULL;
+	Objects objs = {0};
 	Try(compile_objects(&a, &scope, &srcs, flags, &objs));
 
-	return link_objects(
-		&a, cc, exe->name, "", flags, out_path, objs, exe->ldflags, trans, project_dir, build_dir
-	);
+	Try(link_objects(
+		&a, cc, exe->name, "", flags, out_path, objs.quoted, exe->ldflags, trans, project_dir,
+		build_dir
+	));
+	report_target(exe->name, &objs, "linked");
+	return Ok(NULL);
 }
 
 Result build_target(

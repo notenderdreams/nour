@@ -1225,3 +1225,86 @@ TEST(Cache, gnu_style_depfile_is_understood)
 	write_test_file(td.path, "plain.h", "#define TWO 9\n");
 	BUILD_EXPECT(1);
 }
+
+/* Where an output link points and which file is there: a rebuilt artifact gets
+ * a new inode even under the same name. */
+typedef struct {
+	char  target[1024];
+	ino_t inode;
+} Linked;
+
+static Linked linked(const char *dir, const char *relpath)
+{
+	char path[700];
+	snprintf(path, sizeof(path), "%s/%s", dir, relpath);
+
+	Linked l = {0};
+	struct stat st;
+	if (readlink(path, l.target, sizeof(l.target) - 1) > 0 && stat(path, &st) == 0) {
+		l.inode = st.st_ino;
+	}
+	return l;
+}
+
+TEST(Cache, static_archive_is_reused_until_a_member_changes)
+{
+	TMPDIR_AUTO(td);
+	LoggingCc w = logging_cc(td.path);
+
+	const char *original = "int one(void) { return 1; }\n";
+	write_test_file(td.path, "lib/one.c", original);
+	write_test_file(td.path, "lib/two.c", "int two(void) { return 2; }\n");
+	write_test_file(
+		td.path, "main.c",
+		"int one(void); int two(void); int main(void) { return one() + two(); }\n"
+	);
+	Library lib = {
+		.kind	 = T_LIBRARY,
+		.name	 = "nums",
+		.type	 = STATIC,
+		.sources = (const char *[]){"lib/*.c", NULL},
+	};
+	Executable exe = EXE("app", "main.c");
+	exe.deps = (void *[]){&lib, NULL};
+	Project proj = {.name = "P", .cc = w.cc, .targets = (void *[]){&lib, &exe, NULL}};
+
+	const char *out = "build/debug/libnums.a";
+	BUILD_EXPECT(3);
+	Linked first = linked(td.path, out);
+	ASSERT_TRUE(first.inode != 0);
+
+	BUILD_EXPECT(0);
+	Linked again = linked(td.path, out);
+	ASSERT_STR_EQ(again.target, first.target);
+	ASSERT_EQ(again.inode, first.inode);
+
+	write_test_file(td.path, "lib/one.c", "int one(void) { return 10; }\n");
+	BUILD_EXPECT(1);
+	Linked edited = linked(td.path, out);
+	ASSERT_TRUE(strcmp(edited.target, first.target) != 0);
+	ASSERT_EQ(run_built(td.path, "build/debug/app"), 12);
+
+	write_test_file(td.path, "lib/one.c", original);
+	BUILD_EXPECT(0);
+	Linked reverted = linked(td.path, out);
+	ASSERT_STR_EQ(reverted.target, first.target);
+	ASSERT_EQ(reverted.inode, first.inode);
+	ASSERT_EQ(run_built(td.path, "build/debug/app"), 3);
+
+	write_test_file(td.path, "lib/three.c", "int three(void) { return 3; }\n");
+	BUILD_EXPECT(1);
+	ASSERT_TRUE(run_sh("ar t \"%s/build/debug/libnums.a\" | grep -q three", td.path));
+
+	// Retargeted link, then a dangling one: both end up correct again.
+	Linked current = linked(td.path, out);
+	ASSERT_TRUE(run_sh("ln -sf /nonexistent \"%s/build/debug/libnums.a\"", td.path));
+	BUILD_EXPECT(0);
+	Linked repointed = linked(td.path, out);
+	ASSERT_STR_EQ(repointed.target, current.target);
+
+	ASSERT_TRUE(run_sh("rm \"$(readlink \"%s/build/debug/libnums.a\")\"", td.path));
+	BUILD_EXPECT(0);
+	Linked rebuilt = linked(td.path, out);
+	ASSERT_TRUE(rebuilt.inode != 0);
+	ASSERT_EQ(run_built(td.path, "build/debug/app"), 3);
+}
