@@ -27,3 +27,6 @@ compile_commands.json
 # OS files
 .DS_Store
 Thumbs.db
+
+# Agent working files (specs, tickets, notes)
+.scratch/
