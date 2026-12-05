@@ -7,6 +7,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <sys/wait.h>
 #include <unistd.h>
 
 static void write_test_file(const char *dir, const char *relpath, const char *content)
@@ -42,8 +43,17 @@ static LoggingCc logging_cc(const char *dir)
 	snprintf(w.cc, sizeof(w.cc), "%s/logcc.sh", dir);
 	snprintf(w.log, sizeof(w.log), "%s/cc.log", dir);
 
-	char script[1400];
-	snprintf(script, sizeof(script), "#!/bin/sh\necho \"$*\" >> \"%s\"\nexec cc \"$@\"\n", w.log);
+	// `--version` is the identity probe: answered from ccver, never logged.
+	char script[2800];
+	snprintf(
+		script, sizeof(script),
+		"#!/bin/sh\n"
+		"if [ \"$1\" = --version ]; then cat \"%s/ccver\"; exit 0; fi\n"
+		"echo \"$*\" >> \"%s\"\n"
+		"exec cc \"$@\"\n",
+		dir, w.log
+	);
+	write_test_file(dir, "ccver", "fakecc 1.0\n");
 	write_test_file(dir, "logcc.sh", script);
 	if (chmod(w.cc, 0755))
 		abort();
@@ -876,7 +886,7 @@ TEST(Builder, shared_library_depending_on_static_library)
 	ASSERT_EQ(c.compiles, 2);
 	ASSERT_EQ(c.pic_compiles, 2);
 	ASSERT_EQ(c.links, 1);
-	const char *obj = strstr(c.link, "plug.c.o");
+	const char *obj = strstr(c.link, "objects/plug.");
 	const char *archive = strstr(c.link, "libbase.a");
 	ASSERT_TRUE(obj != NULL && archive != NULL && obj < archive);
 
@@ -922,4 +932,296 @@ TEST(Builder, identical_sources_in_different_directories_both_linked)
 	char cmd[700];
 	snprintf(cmd, sizeof(cmd), "\"%s/build/debug/app\"", td.path);
 	ASSERT_EQ(system(cmd), 0);
+}
+
+/* Builds once and reports only the compiler calls made by that build. */
+static CcCalls build_calls(const Project *proj, const char *dir, const LoggingCc *w, Result *res)
+{
+	remove(w->log);
+	*res = build_project(proj, dir);
+	return cc_calls(w);
+}
+
+#define BUILD_EXPECT(n_compiles)                         \
+	do {                                                 \
+		Result	r;                                       \
+		CcCalls c = build_calls(&proj, td.path, &w, &r); \
+		ASSERT_RESULT_OK(r);                             \
+		ASSERT_EQ(c.compiles, (n_compiles));             \
+	} while (0)
+
+static i32 run_built(const char *dir, const char *relpath)
+{
+	char cmd[700];
+	snprintf(cmd, sizeof(cmd), "\"%s/%s\"", dir, relpath);
+	i32 status = system(cmd);
+	return WIFEXITED(status) ? WEXITSTATUS(status) : -1;
+}
+
+TEST(Cache, unchanged_rebuild_compiles_nothing)
+{
+	TMPDIR_AUTO(td);
+	LoggingCc w = logging_cc(td.path);
+
+	write_test_file(td.path, "src/main.c", "int calc(void); int main(void) { return calc(); }\n");
+	write_test_file(td.path, "src/calc.c", "int calc(void) { return 0; }\n");
+
+	Executable exe = {
+		.kind = T_EXECUTABLE, .name = "app", .sources = (const char *[]){"src/*.c", NULL}
+	};
+	Project proj = {.name = "P", .cc = w.cc, .targets = (void *[]){&exe, NULL}};
+
+	BUILD_EXPECT(2);
+	BUILD_EXPECT(0);
+	ASSERT_EQ(run_built(td.path, "build/debug/app"), 0);
+}
+
+static bool run_sh(const char *fmt, const char *dir)
+{
+	char cmd[1200];
+	snprintf(cmd, sizeof(cmd), fmt, dir);
+	return system(cmd) == 0;
+}
+
+#define EXE(name_, ...)                                                    \
+	{                                                                      \
+		.kind = T_EXECUTABLE, .name = (name_), .sources = (const char *[]) \
+		{                                                                  \
+			__VA_ARGS__, NULL                                              \
+		}                                                                  \
+	}
+
+TEST(Cache, source_edit_recompiles_only_it_and_touch_or_revert_nothing)
+{
+	TMPDIR_AUTO(td);
+	LoggingCc w = logging_cc(td.path);
+
+	const char *original = "int calc(void) { return 0; }\n";
+	write_test_file(td.path, "src/main.c", "int calc(void); int main(void) { return calc(); }\n");
+	write_test_file(td.path, "src/calc.c", original);
+	Executable exe = EXE("app", "src/*.c");
+	Project proj = {.name = "P", .cc = w.cc, .targets = (void *[]){&exe, NULL}};
+
+	BUILD_EXPECT(2);
+	write_test_file(td.path, "src/calc.c", "int calc(void) { return 7; }\n");
+	BUILD_EXPECT(1);
+	ASSERT_EQ(run_built(td.path, "build/debug/app"), 7);
+
+	ASSERT_TRUE(run_sh("touch \"%s/src/main.c\"", td.path));
+	BUILD_EXPECT(0);
+	write_test_file(td.path, "src/calc.c", original);
+	BUILD_EXPECT(0);
+	ASSERT_EQ(run_built(td.path, "build/debug/app"), 0);
+}
+
+TEST(Cache, header_changes_recompile_exactly_the_includers)
+{
+	TMPDIR_AUTO(td);
+	LoggingCc w = logging_cc(td.path);
+
+	write_test_file(td.path, "src/deep.h", "#define VAL 1\n");
+	write_test_file(td.path, "src/mid.h", "#include \"deep.h\"\n");
+	write_test_file(
+		td.path, "src/direct.c", "#include \"deep.h\"\nint direct(void) { return VAL; }\n"
+	);
+	write_test_file(
+		td.path, "src/trans.c", "#include \"mid.h\"\nint trans(void) { return VAL; }\n"
+	);
+	write_test_file(
+		td.path, "src/main.c",
+		"int direct(void); int trans(void); int main(void) { return direct() + trans(); }\n"
+	);
+	Executable exe = EXE("app", "src/*.c");
+	Project proj = {.name = "P", .cc = w.cc, .targets = (void *[]){&exe, NULL}};
+
+	BUILD_EXPECT(3);
+	write_test_file(td.path, "src/deep.h", "#define VAL 2\n");
+	BUILD_EXPECT(2);
+	ASSERT_EQ(run_built(td.path, "build/debug/app"), 4);
+
+	// A header newly reached through another header, tracked from this build on.
+	write_test_file(td.path, "src/extra.h", "#define EXTRA 3\n");
+	write_test_file(td.path, "src/mid.h", "#include \"extra.h\"\n#include \"deep.h\"\n");
+	BUILD_EXPECT(1);
+	BUILD_EXPECT(0);
+	write_test_file(td.path, "src/extra.h", "#define EXTRA 4\n");
+	BUILD_EXPECT(1);
+
+	// A deleted header is a real compiler error, not a silent hit.
+	ASSERT_TRUE(run_sh("rm \"%s/src/extra.h\"", td.path));
+	Result	r;
+	CcCalls c = build_calls(&proj, td.path, &w, &r);
+	ASSERT_RESULT_ERR_CONTAINS(r, "Build failed for target 'app'");
+	ASSERT_EQ(c.compiles, 1);
+}
+
+TEST(Cache, failed_compile_leaves_no_entry)
+{
+	TMPDIR_AUTO(td);
+	LoggingCc w = logging_cc(td.path);
+
+	write_test_file(td.path, "main.c", "int main(void) { broken }\n");
+	Executable exe = EXE("app", "main.c");
+	Project proj = {.name = "P", .cc = w.cc, .targets = (void *[]){&exe, NULL}};
+
+	Result r;
+	build_calls(&proj, td.path, &w, &r);
+	ASSERT_FALSE(r.ok);
+	result_free(&r);
+	ASSERT_TRUE(run_sh("test -z \"$(find \"%s/.nour/cache\" -type f)\"", td.path));
+	CcCalls c = build_calls(&proj, td.path, &w, &r);
+	ASSERT_EQ(c.compiles, 1);
+	result_free(&r);
+
+	write_test_file(td.path, "main.c", "int main(void) { return 0; }\n");
+	BUILD_EXPECT(1);
+	ASSERT_TRUE(run_sh("test -z \"$(find \"%s/.nour/cache\" -name '*.tmp.*')\"", td.path));
+}
+
+TEST(Cache, configuration_changes_miss_and_earlier_ones_hit_again)
+{
+	TMPDIR_AUTO(td);
+	LoggingCc w = logging_cc(td.path);
+
+	write_test_file(
+		td.path, "ver.c", "#include <nour/config.h>\nint ver(void) { return NOUR_VERSION_MAJOR; }\n"
+	);
+	write_test_file(td.path, "main.c", "int ver(void); int main(void) { return ver(); }\n");
+	write_test_file(td.path, "inc/unused.h", "\n");
+
+	Executable exe = EXE("app", "*.c");
+	Project proj = {.name = "P", .version = "1.0.0", .cc = w.cc, .targets = (void *[]){&exe, NULL}};
+
+	BUILD_EXPECT(2);
+
+	// Only the source that includes the generated header sees the version.
+	proj.version = "2.0.0";
+	BUILD_EXPECT(1);
+	ASSERT_EQ(run_built(td.path, "build/debug/app"), 2);
+
+	exe.defines = (const char *[]){"EXTRA", NULL};
+	BUILD_EXPECT(2);
+	exe.defines = NULL;
+	BUILD_EXPECT(0);
+
+	exe.includes = (const char *[]){"inc", NULL};
+	BUILD_EXPECT(2);
+	exe.cflags = (const char *[]){"-Wall", NULL};
+	BUILD_EXPECT(2);
+
+	exe.ldflags = (const char *[]){"-lm", NULL};
+	BUILD_EXPECT(0);
+
+	Result r = build_target(&proj, td.path, NULL, "release");
+	ASSERT_RESULT_OK(r);
+	remove(w.log);
+	BUILD_EXPECT(0); // debug objects survived the release build
+	remove(w.log);
+	ASSERT_RESULT_OK(build_target(&proj, td.path, NULL, "release"));
+	ASSERT_EQ(cc_calls(&w).compiles, 0);
+
+	write_test_file(td.path, "ccver", "fakecc 2.0\n");
+	BUILD_EXPECT(2);
+
+	// Same version output, different command.
+	char other[700];
+	snprintf(other, sizeof(other), "%s -pipe", w.cc);
+	proj.cc = other;
+	BUILD_EXPECT(2);
+}
+
+TEST(Cache, identical_sources_stay_independent_across_header_edits)
+{
+	TMPDIR_AUTO(td);
+	LoggingCc w = logging_cc(td.path);
+
+	const char *impl = "#include \"val.h\"\nint NAME(void) { return VAL; }\n";
+	write_test_file(td.path, "a/impl.c", impl);
+	write_test_file(td.path, "a/val.h", "#define NAME first\n#define VAL 1\n");
+	write_test_file(td.path, "b/impl.c", impl);
+	write_test_file(td.path, "b/val.h", "#define NAME second\n#define VAL 2\n");
+	write_test_file(
+		td.path, "main.c",
+		"int first(void); int second(void); int main(void) { return first() * 10 + second(); }\n"
+	);
+	Executable exe = EXE("app", "a/impl.c", "b/impl.c", "main.c");
+	Project proj = {.name = "P", .cc = w.cc, .targets = (void *[]){&exe, NULL}};
+
+	BUILD_EXPECT(3);
+	write_test_file(td.path, "b/val.h", "#define NAME second\n#define VAL 5\n");
+	BUILD_EXPECT(1);
+	ASSERT_EQ(run_built(td.path, "build/debug/app"), 15);
+}
+
+TEST(Cache, depfile_paths_with_spaces_are_tracked)
+{
+	TMPDIR_AUTO(td);
+	LoggingCc w = logging_cc(td.path);
+	char root[600];
+	snprintf(root, sizeof(root), "%s/my project", td.path);
+
+	// Enough long names that the compiler wraps the rule over several lines.
+	write_test_file(root, "inc dir/a_rather_long_header_name_number_one.h", "#define ONE 1\n");
+	write_test_file(root, "inc dir/a_rather_long_header_name_number_two.h", "#define TWO 2\n");
+	write_test_file(
+		root, "main.c",
+		"#include \"a_rather_long_header_name_number_one.h\"\n"
+		"#include \"a_rather_long_header_name_number_two.h\"\n"
+		"int main(void) { return ONE + TWO; }\n"
+	);
+	Executable exe = EXE("app", "main.c");
+	exe.includes = (const char *[]){"inc dir", NULL};
+	Project proj = {.name = "P", .cc = w.cc, .targets = (void *[]){&exe, NULL}};
+
+	Result r;
+	ASSERT_EQ(build_calls(&proj, root, &w, &r).compiles, 1);
+	ASSERT_RESULT_OK(r);
+	ASSERT_EQ(build_calls(&proj, root, &w, &r).compiles, 0);
+	ASSERT_RESULT_OK(r);
+	write_test_file(root, "inc dir/a_rather_long_header_name_number_two.h", "#define TWO 7\n");
+	ASSERT_EQ(build_calls(&proj, root, &w, &r).compiles, 1);
+	ASSERT_RESULT_OK(r);
+	ASSERT_EQ(run_built(root, "build/debug/app"), 8);
+}
+
+// GNU-shaped rule: tab continuations, CRLF, `$$`, and an escaped space.
+TEST(Cache, gnu_style_depfile_is_understood)
+{
+	TMPDIR_AUTO(td);
+	LoggingCc w = logging_cc(td.path);
+
+	// Made directly: the helper's shell `mkdir` would expand the `$`.
+	char dollar[600];
+	snprintf(dollar, sizeof(dollar), "%s/d$r", td.path);
+	ASSERT_EQ(mkdir(dollar, 0755), 0);
+	write_test_file(td.path, "d$r/one two.h", "#define ONE 1\n");
+	write_test_file(td.path, "plain.h", "#define TWO 2\n");
+	write_test_file(td.path, "main.c", "int main(void) { return 0; }\n");
+
+	// After compiling, replace the depfile with a hand-written one.
+	char script[2400];
+	snprintf(
+		script, sizeof(script),
+		"#!/bin/sh\n"
+		"if [ \"$1\" = --version ]; then echo gnu; exit 0; fi\n"
+		"echo \"$*\" >> '%s'\n"
+		"cc \"$@\" || exit 1\n"
+		"prev=\n"
+		"for arg; do\n"
+		"  [ \"$prev\" = -MF ] && printf '%%s' 'x.o: %s/main.c \\\n\t%s/d$$r/one\\ two.h \\\r\n %s/plain.h\n' > \"$arg\"\n"
+		"  prev=$arg\n"
+		"done\n",
+		w.log, td.path, td.path, td.path
+	);
+	write_test_file(td.path, "logcc.sh", script);
+
+	Executable exe = EXE("app", "main.c");
+	Project proj = {.name = "P", .cc = w.cc, .targets = (void *[]){&exe, NULL}};
+
+	BUILD_EXPECT(1);
+	BUILD_EXPECT(0);
+	write_test_file(td.path, "d$r/one two.h", "#define ONE 9\n");
+	BUILD_EXPECT(1);
+	write_test_file(td.path, "plain.h", "#define TWO 9\n");
+	BUILD_EXPECT(1);
 }

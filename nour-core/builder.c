@@ -1,5 +1,6 @@
 #include "builder.h"
 #include "arena.h"
+#include "cache.h"
 #include "deps.h"
 #include "fs.h"
 #include "templates.h"
@@ -317,33 +318,21 @@ static Result run_build_command(const char *cmd, const char *target)
 	return Ok(NULL);
 }
 
-// Compiles one object per source into .nour/obj/<profile>/<target> and yields
-// the quoted object list for the archive or link step. The index prefix keeps
-// same-named sources from different directories apart. Objects stay on disk
-// afterwards: macOS debuggers read debug info from them.
+// Fetches one stored object per source, reports reuse, and yields the quoted
+// object list for the archive or link step.
 static Result compile_objects(
-	Arena *a, const char *cc, const char *target, const char *project_dir, const char *profile,
-	const StrList *srcs, const char *flags, const char **out_objs
+	Arena *a, const CacheScope *scope, const StrList *srcs, const char *flags, const char **out_objs
 ) {
-	const char *prof = (profile && profile[0]) ? profile : "debug";
-	const char *obj_dir = rnstr_path(a, project_dir, ".nour", "obj", prof, target, NULL);
-	Try(fs_remove_dir(obj_dir));
-	Try(fs_create_dir(obj_dir));
-
 	const char **objs = arena_alloc(a, srcs->count * sizeof(*objs));
-	for (usize k = 0; k < srcs->count; ++k) {
-		const char *base = strrchr(srcs->items[k], '/');
-		base = base ? base + 1 : srcs->items[k];
-		objs[k] = sh_quote(a, rnstr_sprintf(a, "%s/s%zu_%s.o", obj_dir, k, base));
+	usize reused = 0;
+	Try(cache_objects(a, scope, flags, srcs->items, srcs->count, objs, &reused));
 
-		const char *cmd =
-			rnstr_sprintf(a, "%s -c %s -o %s %s", cc, sh_quote(a, srcs->items[k]), objs[k], flags);
-		Try(run_build_command(cmd, target));
-	}
+	printf("✓ %s: %zu/%zu objects reused\n", scope->target, reused, srcs->count);
+	fflush(stdout); // keep order with compiler and linker output
 
 	strbuf_open(a);
 	for (usize k = 0; k < srcs->count; ++k) {
-		strbuf_printf(a, " %s", objs[k]);
+		strbuf_printf(a, " %s", sh_quote(a, objs[k]));
 	}
 	*out_objs = strbuf_finish(a);
 	return Ok(NULL);
@@ -372,7 +361,7 @@ static Result link_objects(
 
 static Result build_library(
 	const Library *lib, const Project *proj, const char *project_dir, const char *profile,
-	const DepTransitive *trans
+	const DepTransitive *trans, const char *compiler_id
 ) {
 	const char *cc = (proj->cc && proj->cc[0]) ? proj->cc : "cc";
 
@@ -411,8 +400,16 @@ static Result build_library(
 	strbuf_printf(&a, " -fPIC");
 	const char *flags = strbuf_finish(&a);
 
+	CacheScope scope = {
+		.cc			 = cc,
+		.compiler_id = compiler_id,
+		.project_dir = project_dir,
+		.profile	 = (profile && profile[0]) ? profile : "debug",
+		.kind		 = "lib",
+		.target		 = lib->name,
+	};
 	const char *objs = NULL;
-	Try(compile_objects(&a, cc, lib->name, project_dir, profile, &srcs, flags, &objs));
+	Try(compile_objects(&a, &scope, &srcs, flags, &objs));
 
 	if (lib->type == SHARED) {
 		return link_objects(
@@ -434,7 +431,7 @@ static Result build_library(
 
 static Result build_executable(
 	const Executable *exe, const Project *proj, const char *project_dir, const char *profile,
-	const DepTransitive *trans
+	const DepTransitive *trans, const char *compiler_id
 ) {
 	const char *cc = (proj->cc && proj->cc[0]) ? proj->cc : "cc";
 
@@ -517,8 +514,16 @@ static Result build_executable(
 	append_profile_flags(&a, profile);
 	const char *flags = strbuf_finish(&a);
 
+	CacheScope scope = {
+		.cc			 = cc,
+		.compiler_id = compiler_id,
+		.project_dir = project_dir,
+		.profile	 = (profile && profile[0]) ? profile : "debug",
+		.kind		 = "exe",
+		.target		 = exe->name,
+	};
 	const char *objs = NULL;
-	Try(compile_objects(&a, cc, exe->name, project_dir, profile, &srcs, flags, &objs));
+	Try(compile_objects(&a, &scope, &srcs, flags, &objs));
 
 	return link_objects(
 		&a, cc, exe->name, "", flags, out_path, objs, exe->ldflags, trans, project_dir, build_dir
@@ -560,6 +565,10 @@ Result build_target(
 	DepPlan plan = {0};
 	Try(deps_resolve(proj, target_name, &a, &plan));
 
+	const char *cc = (proj->cc && proj->cc[0]) ? proj->cc : "cc";
+	const char *compiler_id = NULL;
+	Try(cache_compiler_id(&a, cc, &compiler_id));
+
 	for (usize i = 0; i < plan.count; ++i) {
 		Target *target = plan.targets[i];
 		{
@@ -570,9 +579,13 @@ Result build_target(
 			Try(deps_collect_transitive(proj, target, &ta, &trans));
 
 			if (target->kind == T_EXECUTABLE) {
-				Try(build_executable((Executable *)target, proj, project_dir, profile, &trans));
+				Try(build_executable(
+					(Executable *)target, proj, project_dir, profile, &trans, compiler_id
+				));
 			} else if (target->kind == T_LIBRARY) {
-				Try(build_library((Library *)target, proj, project_dir, profile, &trans));
+				Try(build_library(
+					(Library *)target, proj, project_dir, profile, &trans, compiler_id
+				));
 			} else {
 				return Err(ERR_UNKNOWN_TARGET, target->name);
 			}

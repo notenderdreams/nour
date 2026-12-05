@@ -1,0 +1,246 @@
+#include "cache.h"
+#include "fs.h"
+#include "hash.h"
+#include "utils.h"
+
+#include <errno.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+
+static void feed_str(Hasher *h, const char *label, const char *s)
+{
+	hasher_feed(h, label, s, strlen(s));
+}
+
+Result cache_compiler_id(Arena *a, const char *cc, const char **out_id)
+{
+	FILE *p = popen(rnstr_sprintf(a, "%s --version", cc), "r");
+	if (!p) {
+		return Err("cannot identify compiler '%s': %s", cc, strerror(errno));
+	}
+
+	char version[4096];
+	usize len = fread(version, 1, sizeof(version), p);
+	while (fgetc(p) != EOF) {
+		// drain so the child never sees a broken pipe
+	}
+	if (pclose(p)) {
+		return Err("cannot identify compiler '%s': '--version' failed", cc);
+	}
+
+	Hasher h;
+	hasher_init(&h);
+	feed_str(&h, "cc", cc);
+	hasher_feed(&h, "cc-version", version, len);
+	*out_id = hasher_hex(a, &h);
+	return Ok(NULL);
+}
+
+static Result read_text(Arena *a, const char *path, char **out)
+{
+	FILE *f = fopen(path, "rb");
+	if (!f) {
+		return Err(ERR_FILE_OPEN, path, strerror(errno));
+	}
+	defer(fclose, f);
+
+	long size = -1;
+	if (fseek(f, 0, SEEK_END) || (size = ftell(f)) < 0 || fseek(f, 0, SEEK_SET)) {
+		return Err(ERR_FILE_READ, path, strerror(errno));
+	}
+	char *buf = arena_alloc(a, (usize)size + 1);
+	if (fread(buf, 1, (usize)size, f) != (usize)size) {
+		return Err(ERR_FILE_READ, path, "short read");
+	}
+	buf[size] = '\0';
+	*out	  = buf;
+	return Ok(NULL);
+}
+
+static usize continuation_len(const char *s)
+{
+	if (s[0] != '\\')
+		return 0;
+	if (s[1] == '\n')
+		return 2;
+	return (s[1] == '\r' && s[2] == '\n') ? 3 : 0;
+}
+
+static bool is_blank(char c)
+{
+	return c == ' ' || c == '\t' || c == '\r';
+}
+
+/* Next prerequisite of a make-style rule (GNU and clang depfiles), unescaped in
+ * place. NULL at the end of the rule. */
+static const char *depfile_next(char **cursor)
+{
+	char *r = *cursor;
+	for (usize n; (n = continuation_len(r)) || is_blank(*r);) {
+		r += n ? n : 1;
+	}
+	if (*r == '\0' || *r == '\n') {
+		return NULL;
+	}
+
+	char *start = r;
+	char *w = r;
+	while (*r && *r != '\n' && !is_blank(*r) && !continuation_len(r)) {
+		bool escaped = (r[0] == '\\' && (r[1] == ' ' || r[1] == '#' || r[1] == '\\')) ||
+					   (r[0] == '$' && r[1] == '$');
+		r += escaped;
+		*w++ = *r++;
+	}
+
+	// Consume the separator before terminating, since `w` may equal `r`. A
+	// newline is left alone: it (or the NUL replacing it) ends the rule.
+	usize n = continuation_len(r);
+	r += n ? n : (is_blank(*r) ? 1 : 0);
+	*cursor = r;
+	*w		= '\0';
+	return start;
+}
+
+/* Object key: the base fields plus every dependency the depfile lists. `*out_key`
+ * stays NULL when a listed dependency no longer exists. */
+static Result closure_key(Arena *a, Hasher base, const char *depfile, const char **out_key)
+{
+	*out_key = NULL;
+
+	char *text = NULL;
+	Try(read_text(a, depfile, &text));
+
+	// Skip the rule target: it ends at the first ':' followed by a separator.
+	char *cur = text;
+	while (*cur && !(*cur == ':' && (cur[1] == '\0' || strchr(" \t\r\n\\", cur[1])))) {
+		cur++;
+	}
+	if (!*cur) {
+		return Err(ERR_FILE_READ, depfile, "not a dependency file");
+	}
+	cur++;
+
+	for (const char *dep; (dep = depfile_next(&cur));) {
+		if (!fs_file_exists(dep)) {
+			return Ok(NULL);
+		}
+		feed_str(&base, "dep-path", dep);
+		Try(hasher_feed_path(&base, "dep", dep));
+	}
+
+	*out_key = hasher_hex(a, &base);
+	return Ok(NULL);
+}
+
+static bool is_plain_assembly(const char *path)
+{
+	usize n = strlen(path);
+	return n > 2 && strcmp(path + n - 2, ".s") == 0;
+}
+
+typedef struct {
+	const char *objects; // directories of the target's store
+	const char *deps;
+} Store;
+
+static Result cached_object(
+	Arena *a, const CacheScope *scope, const Store *store, const char *flags, const char *src,
+	const char **out_obj, bool *out_hit
+) {
+	usize root_len = strlen(scope->project_dir);
+	const char *rel = (strncmp(src, scope->project_dir, root_len) == 0 && src[root_len] == '/') ?
+						  src + root_len + 1 :
+						  src;
+	const char *base_name = strrchr(src, '/');
+	base_name = base_name ? base_name + 1 : src;
+	const char *dot = strrchr(base_name, '.');
+	const char *stem = rnstr_sprintf(
+		 a, "%.*s", (int)(dot ? (usize)(dot - base_name) : strlen(base_name)), base_name
+	 );
+
+	Hasher base;
+	hasher_init(&base);
+	feed_str(&base, "compiler", scope->compiler_id);
+	feed_str(&base, "profile", scope->profile);
+	feed_str(&base, "flags", flags);
+	feed_str(&base, "source-path", rel);
+	Try(hasher_feed_path(&base, "source", src));
+
+	// The depfile is found by what is known before compiling.
+	const char *depfile = rnstr_sprintf(a, "%s/%s.%s.d", store->deps, stem, hasher_hex(a, &base));
+
+	if (fs_file_exists(depfile)) {
+		const char *key = NULL;
+		Try(closure_key(a, base, depfile, &key));
+		if (key) {
+			const char *obj = rnstr_sprintf(a, "%s/%s.%s.o", store->objects, stem, key);
+			if (fs_file_exists(obj)) {
+				*out_obj = obj;
+				*out_hit = true;
+				return Ok(NULL);
+			}
+		}
+	}
+
+	const char *tmp_obj = rnstr_sprintf(a, "%s/%s.tmp.%ld.o", store->objects, stem, (long)getpid());
+	const char *tmp_dep = rnstr_sprintf(a, "%s/%s.tmp.%ld.d", store->deps, stem, (long)getpid());
+	// Whatever a failed step leaves behind; after the renames these are gone.
+	defer(remove, tmp_obj);
+	defer(remove, tmp_dep);
+
+	const char *cmd = rnstr_sprintf(
+		a, "%s -c %s -o %s -MMD -MF %s %s", scope->cc, sh_quote(a, src), sh_quote(a, tmp_obj),
+		sh_quote(a, tmp_dep), flags
+	);
+	if (system(cmd)) {
+		return Err(ERR_BUILD_FAILED, scope->target);
+	}
+
+	// Plain assembly is not preprocessed, so the compiler writes no depfile.
+	if (!fs_file_exists(tmp_dep) && is_plain_assembly(src)) {
+		Try(fs_write_file(tmp_dep, "asm:\n"));
+	}
+
+	// Key from the closure this compile saw, never the previous one.
+	const char *key = NULL;
+	Try(closure_key(a, base, tmp_dep, &key));
+	if (!key) {
+		return Err("a dependency of '%s' disappeared while compiling", src);
+	}
+	const char *obj = rnstr_sprintf(a, "%s/%s.%s.o", store->objects, stem, key);
+	if (rename(tmp_obj, obj)) {
+		return Err(ERR_FILE_WRITE, obj);
+	}
+	if (rename(tmp_dep, depfile)) {
+		return Err(ERR_FILE_WRITE, depfile);
+	}
+
+	*out_obj = obj;
+	*out_hit = false;
+	return Ok(NULL);
+}
+
+Result cache_objects(
+	Arena *a, const CacheScope *scope, const char *flags, const char **srcs, usize count,
+	const char **out_objs, usize *out_reused
+) {
+	const char *dir = rnstr_sprintf(
+		a, "%s/.nour/cache/%s/%s-%s", scope->project_dir, scope->profile, scope->kind, scope->target
+	);
+	Store store = {
+		.objects = rnstr_path(a, dir, "objects", NULL),
+		.deps	 = rnstr_path(a, dir, "deps", NULL),
+	};
+	Try(fs_create_dir(store.objects));
+	Try(fs_create_dir(store.deps));
+
+	*out_reused = 0;
+	for (usize i = 0; i < count; ++i) {
+		bool hit = false;
+		Try(cached_object(a, scope, &store, flags, srcs[i], &out_objs[i], &hit));
+		*out_reused += hit;
+	}
+	return Ok(NULL);
+}
