@@ -161,6 +161,22 @@ echo 'int one(void) { return 1; }' > "${LIB_DIR}/src/one.c"
 test_assert "first build archives" 0 "'${NOUR_BIN}' build '${LIB_DIR}'" "0/1 objects reused, archived"
 test_assert "rebuild reuses archive" 0 "'${NOUR_BIN}' build '${LIB_DIR}'" "1/1 objects reused, reused archive"
 
+# Build, edit, build across a dependency
+APP_DIR="${TEMP_DIR}/chain_test"
+mkdir -p "${APP_DIR}/lib" "${APP_DIR}/src"
+printf '%s\n' 'Library val = {' '    .type = SHARED,' '    .sources = { "lib/*.c" },' '};' \
+    'Executable app = {' '    .root = "src/main.c",' '    .deps = { &val },' '};' \
+    'Project Chain = {' '    .targets = { &val, &app },' '};' > "${APP_DIR}/project.nour"
+echo 'int val(void) { return 1; }' > "${APP_DIR}/lib/val.c"
+printf '%s\n' '#include <stdio.h>' 'int val(void);' \
+    'int main(void) { printf("VAL=%d\n", val()); return 0; }' > "${APP_DIR}/src/main.c"
+
+test_assert "chain first build links" 0 "'${NOUR_BIN}' build '${APP_DIR}'" "app: 0/1 objects reused, linked"
+test_assert "chain rebuild reuses links" 0 "'${NOUR_BIN}' build '${APP_DIR}'" "app: 1/1 objects reused, reused link"
+echo 'int val(void) { return 2; }' > "${APP_DIR}/lib/val.c"
+test_assert "chain edit relinks dependent" 0 "'${NOUR_BIN}' build '${APP_DIR}'" "app: 1/1 objects reused, linked"
+test_assert "chain runs with new library" 0 "'${NOUR_BIN}' run '${APP_DIR}'" "VAL=2"
+
 # Summary
 echo -e "\n──────────────────────────────────────────────────────"
 if [[ ${FAILED} -eq 0 ]]; then

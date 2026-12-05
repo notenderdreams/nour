@@ -276,20 +276,22 @@ static void append_public_flags(Arena *a, const DepTransitive *trans, const char
 	}
 }
 
+static const char *
+lib_out_path(Arena *a, const Library *l, const char *project_dir, const char *build_dir)
+{
+	const char *name = rnstr_sprintf(
+		a, "%s%s%s", lib_archive_prefix(l->name), l->name, (l->type == STATIC) ? ".a" : ".so"
+	);
+	return rnstr_path(a, project_dir, build_dir, name, NULL);
+}
+
 static void append_dep_linkargs(
 	Arena *a, const DepTransitive *trans, const char *project_dir, const char *build_dir
 ) {
 	// Static archives: dependents before dependencies (trans order).
 	for (usize i = 0; i < trans->num_static_libs; ++i) {
-		const Library *l = trans->static_libs[i];
 		strbuf_printf(
-			a, " %s",
-			sh_quote(
-				a, rnstr_path(
-					   a, project_dir, build_dir,
-					   rnstr_sprintf(a, "%s%s.a", lib_archive_prefix(l->name), l->name), NULL
-				   )
-			)
+			a, " %s", sh_quote(a, lib_out_path(a, trans->static_libs[i], project_dir, build_dir))
 		);
 	}
 
@@ -301,20 +303,17 @@ static void append_dep_linkargs(
 			const char *lname = (strncmp(l->name, "lib", 3) == 0) ? l->name + 3 : l->name;
 			strbuf_printf(a, " -l%s", lname);
 		}
-		strbuf_printf(a, " -Wl,-rpath,'$ORIGIN'");
+		// $ORIGIN serves copies of the outputs. Run through the output symlink it
+		// resolves into the store, so the output directory is listed too.
+		strbuf_printf(
+			a, " -Wl,-rpath,'$ORIGIN' -Xlinker -rpath -Xlinker %s",
+			sh_quote(a, rnstr_path(a, project_dir, build_dir, NULL))
+		);
 	}
 
 	for (usize i = 0; i < trans->num_ldflags; ++i) {
 		strbuf_printf(a, " %s", trans->ldflags[i]);
 	}
-}
-
-static Result run_build_command(const char *cmd, const char *target)
-{
-	if (system(cmd)) {
-		return Err(ERR_BUILD_FAILED, target);
-	}
-	return Ok(NULL);
 }
 
 typedef struct {
@@ -346,25 +345,62 @@ static void report_target(const char *target, const Objects *objs, const char *o
 	fflush(stdout); // keep order with compiler and linker output
 }
 
-static Result link_objects(
-	Arena *a, const char *cc, const char *target, const char *mode, const char *flags,
-	const char *out_path, const char *objs, const char **ldflags, const DepTransitive *trans,
-	const char *project_dir, const char *build_dir
+// Links a target, or reuses the stored result of an identical link.
+static Result link_target(
+	Arena *a, const CacheScope *scope, const char *out_name, const char *mode, const char *flags,
+	const Objects *objs, const char **ldflags, const DepTransitive *trans, const char *build_dir
 ) {
-	strbuf_open(a);
-	strbuf_printf(a, "%s%s %s -o %s%s", cc, mode, flags, sh_quote(a, out_path), objs);
+	const char *project_dir = scope->project_dir;
 
+	strbuf_open(a);
 	if (ldflags) {
 		for (const char **ld = ldflags; *ld; ++ld) {
 			strbuf_printf(a, " %s", *ld);
 		}
 	}
-
 	// Dependency archives / shared libs / propagated ldflags go after the
 	// objects that reference them (GNU ld resolves left to right).
 	append_dep_linkargs(a, trans, project_dir, build_dir);
+	const char *args = strbuf_finish(a);
 
-	return run_build_command(strbuf_finish(a), target);
+	usize own = 0;
+	while (ldflags && ldflags[own]) {
+		own++;
+	}
+	const char **all_ldflags = arena_alloc(a, (own + trans->num_ldflags) * sizeof(*all_ldflags));
+	for (usize i = 0; i < own; ++i) {
+		all_ldflags[i] = ldflags[i];
+	}
+	for (usize i = 0; i < trans->num_ldflags; ++i) {
+		all_ldflags[own + i] = trans->ldflags[i];
+	}
+
+	usize num_deps = trans->num_static_libs + trans->num_shared_libs;
+	const char **deps = arena_alloc(a, num_deps * sizeof(*deps));
+	for (usize i = 0; i < num_deps; ++i) {
+		const Library *l = (i < trans->num_static_libs) ?
+							   trans->static_libs[i] :
+							   trans->shared_libs[i - trans->num_static_libs];
+		deps[i] = lib_out_path(a, l, project_dir, build_dir);
+	}
+
+	const char *out_path = rnstr_path(a, project_dir, build_dir, out_name, NULL);
+	LinkJob job = {
+				 .out_name		  = out_name,
+				 .mode			  = mode,
+				 .flags			  = flags,
+				 .objs			  = objs->paths,
+				 .num_objs		  = objs->count,
+				 .args			  = args,
+				 .ldflags		  = all_ldflags,
+				 .num_ldflags	  = own + trans->num_ldflags,
+				 .dep_outputs	  = deps,
+				 .num_dep_outputs = num_deps,
+	 };
+	bool reused = false;
+	Try(cache_link(a, scope, &job, out_path, &reused));
+	report_target(scope->target, objs, reused ? "reused link" : "linked");
+	return Ok(NULL);
 }
 
 static Result build_library(
@@ -420,12 +456,16 @@ static Result build_library(
 	Try(compile_objects(&a, &scope, &srcs, flags, &objs));
 
 	if (lib->type == SHARED) {
-		Try(link_objects(
-			&a, cc, lib->name, " -shared", flags, out_path, objs.quoted, lib->ldflags, trans,
-			project_dir, build_dir
-		));
-		report_target(lib->name, &objs, "linked");
-		return Ok(NULL);
+		const char *mode = " -shared";
+#ifdef __APPLE__
+		// The install name defaults to the -o path, which is a temporary one.
+		mode = rnstr_sprintf(
+			&a, " -shared -Xlinker -install_name -Xlinker %s", sh_quote(&a, out_path)
+		);
+#endif
+		return link_target(
+			&a, &scope, out_name, mode, flags, &objs, lib->ldflags, trans, build_dir
+		);
 	}
 
 	// Static archives defer their own deps to the final executable link.
@@ -458,8 +498,6 @@ static Result build_executable(
 	}
 
 	arena_scratch(a, 16 * 1024);
-
-	const char *out_path = rnstr_path(&a, project_dir, build_dir, exe->name, NULL);
 
 	StrList srcs __attribute__((cleanup(strlist_free))) = {0};
 	Try(collect_target_sources(&a, exe->name, exe->sources, exe->mods, project_dir, &srcs));
@@ -531,12 +569,7 @@ static Result build_executable(
 	Objects objs = {0};
 	Try(compile_objects(&a, &scope, &srcs, flags, &objs));
 
-	Try(link_objects(
-		&a, cc, exe->name, "", flags, out_path, objs.quoted, exe->ldflags, trans, project_dir,
-		build_dir
-	));
-	report_target(exe->name, &objs, "linked");
-	return Ok(NULL);
+	return link_target(&a, &scope, exe->name, "", flags, &objs, exe->ldflags, trans, build_dir);
 }
 
 Result build_target(

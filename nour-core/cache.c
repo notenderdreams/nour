@@ -279,6 +279,40 @@ static const char *path_base(const char *path)
 	return slash ? slash + 1 : path;
 }
 
+/* Ensures <target dir>/<subdir>/<stem>.<key><ext> exists and points `out_path`
+ * at it. A missing entry is built by `<before> <temporary path><after>`. */
+static Result publish_artifact(
+	Arena *a, const CacheScope *scope, const char *subdir, const char *out_name, const char *key,
+	const char *before, const char *after, const char *out_path, bool *out_reused
+) {
+	const char *dir = rnstr_path(a, target_dir(a, scope), subdir, NULL);
+	Try(fs_create_dir(dir));
+
+	const char *dot = strrchr(out_name, '.');
+	const char *ext = dot ? dot : "";
+	const char *stem = rnstr_sprintf(a, "%.*s", (int)(strlen(out_name) - strlen(ext)), out_name);
+	const char *entry = rnstr_sprintf(a, "%s/%s.%s%s", dir, stem, key, ext);
+
+	*out_reused = fs_file_exists(entry);
+	if (!*out_reused) {
+		const char *tmp = rnstr_sprintf(a, "%s/%s.tmp.%ld%s", dir, stem, (long)getpid(), ext);
+		// `ar rcs` updates in place: a leftover would donate stale members.
+		if (remove(tmp) && errno != ENOENT) {
+			return Err(ERR_FILE_WRITE, tmp);
+		}
+		defer(remove, tmp);
+
+		if (system(rnstr_sprintf(a, "%s %s%s", before, sh_quote(a, tmp), after))) {
+			return Err(ERR_BUILD_FAILED, scope->target);
+		}
+		if (rename(tmp, entry)) {
+			return Err(ERR_FILE_WRITE, entry);
+		}
+	}
+
+	return publish_link(a, entry, out_path);
+}
+
 static int by_base_name(const void *a, const void *b)
 {
 	return strcmp(path_base(*(const char *const *)a), path_base(*(const char *const *)b));
@@ -300,38 +334,60 @@ Result cache_archive(
 	for (usize i = 0; i < count; ++i) {
 		feed_str(&h, "member", path_base(members[i]));
 	}
-	const char *key = hasher_hex(a, &h);
+	strbuf_open(a);
+	for (usize i = 0; i < count; ++i) {
+		strbuf_printf(a, " %s", sh_quote(a, members[i]));
+	}
+	const char *member_args = strbuf_finish(a);
 
-	const char *dir = rnstr_path(a, target_dir(a, scope), "archives", NULL);
-	Try(fs_create_dir(dir));
-
-	const char *dot = strrchr(archive_name, '.');
-	const char *stem = rnstr_sprintf(
-		a, "%.*s", (int)(dot ? (usize)(dot - archive_name) : strlen(archive_name)), archive_name
+	return publish_artifact(
+		a, scope, "archives", archive_name, hasher_hex(a, &h), "ar rcs", member_args, out_path,
+		out_reused
 	);
-	const char *archive = rnstr_sprintf(a, "%s/%s.%s.a", dir, stem, key);
+}
 
-	*out_reused = fs_file_exists(archive);
-	if (!*out_reused) {
-		const char *tmp = rnstr_sprintf(a, "%s/%s.tmp.%ld.a", dir, stem, (long)getpid());
-		// `ar rcs` updates in place: a leftover would donate stale members.
-		if (remove(tmp) && errno != ENOENT) {
-			return Err(ERR_FILE_WRITE, tmp);
-		}
-		defer(remove, tmp);
+Result cache_link(
+	Arena *a, const CacheScope *scope, const LinkJob *job, const char *out_path, bool *out_reused
+) {
+	Hasher h;
+	hasher_init(&h);
+	feed_str(&h, "compiler", scope->compiler_id);
+	feed_str(&h, "profile", scope->profile);
+	feed_str(&h, "mode", job->mode);
+	feed_str(&h, "flags", job->flags);
+	feed_str(&h, "args", job->args);
+	for (usize i = 0; i < job->num_objs; ++i) {
+		feed_str(&h, "object", path_base(job->objs[i]));
+	}
 
-		strbuf_open(a);
-		strbuf_printf(a, "ar rcs %s", sh_quote(a, tmp));
-		for (usize i = 0; i < count; ++i) {
-			strbuf_printf(a, " %s", sh_quote(a, members[i]));
+	// A dependency's output links to a name carrying its key.
+	for (usize i = 0; i < job->num_dep_outputs; ++i) {
+		char	artifact[PATH_MAX];
+		ssize_t n = readlink(job->dep_outputs[i], artifact, sizeof(artifact) - 1);
+		if (n <= 0) {
+			return Err(ERR_FILE_READ, job->dep_outputs[i], "dependency output is not a link");
 		}
-		if (system(strbuf_finish(a))) {
-			return Err(ERR_BUILD_FAILED, scope->target);
-		}
-		if (rename(tmp, archive)) {
-			return Err(ERR_FILE_WRITE, archive);
+		artifact[n] = '\0';
+		feed_str(&h, "dependency", path_base(artifact));
+	}
+
+	// Files handed to the linker by name, such as a prebuilt archive.
+	for (usize i = 0; i < job->num_ldflags; ++i) {
+		if (fs_file_exists(job->ldflags[i])) {
+			Try(hasher_feed_path(&h, "ldflag-file", job->ldflags[i]));
 		}
 	}
 
-	return publish_link(a, archive, out_path);
+	strbuf_open(a);
+	for (usize i = 0; i < job->num_objs; ++i) {
+		strbuf_printf(a, " %s", sh_quote(a, job->objs[i]));
+	}
+	strbuf_append(a, job->args);
+	const char *after = strbuf_finish(a);
+	const char *before = rnstr_sprintf(a, "%s%s %s -o", scope->cc, job->mode, job->flags);
+
+	const char *subdir = job->mode[0] ? "shared" : "links";
+	return publish_artifact(
+		a, scope, subdir, job->out_name, hasher_hex(a, &h), before, after, out_path, out_reused
+	);
 }

@@ -32,3 +32,22 @@ Result cache_archive(
 	Arena *a, const CacheScope *scope, const char *archive_name, const char **objs, usize count,
 	const char *out_path, bool *out_reused
 );
+
+typedef struct {
+	const char	*out_name; // file name of the output, e.g. "app" or "libx.so"
+	const char	*mode; // extra driver options, e.g. " -shared"
+	const char	*flags; // compile flags, which the driver also sees when linking
+	const char **objs;
+	usize		 num_objs;
+	const char	*args; // ldflags and dependency arguments, placed after the objects
+	const char **ldflags; // the target's and propagated ldflags, to hash named files
+	usize		 num_ldflags;
+	const char **dep_outputs; // output links of every library linked against
+	usize		 num_dep_outputs;
+} LinkJob;
+
+/* Points `out_path` at a stored executable or shared library, linking only when
+ * none was built from exactly these inputs. */
+Result cache_link(
+	Arena *a, const CacheScope *scope, const LinkJob *job, const char *out_path, bool *out_reused
+);

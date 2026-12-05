@@ -1308,3 +1308,122 @@ TEST(Cache, static_archive_is_reused_until_a_member_changes)
 	ASSERT_TRUE(rebuilt.inode != 0);
 	ASSERT_EQ(run_built(td.path, "build/debug/app"), 3);
 }
+
+static bool is_link(const char *dir, const char *relpath)
+{
+	return linked(dir, relpath).inode != 0;
+}
+
+#define BUILD_EXPECT_CALLS(n_compiles, n_links)          \
+	do {                                                 \
+		Result	r;                                       \
+		CcCalls c = build_calls(&proj, td.path, &w, &r); \
+		ASSERT_RESULT_OK(r);                             \
+		ASSERT_EQ(c.compiles, (n_compiles));             \
+		ASSERT_EQ(c.links, (n_links));                   \
+	} while (0)
+
+TEST(Cache, links_are_reused_and_library_changes_propagate)
+{
+	TMPDIR_AUTO(td);
+	LoggingCc w = logging_cc(td.path);
+
+	const char *original = "int base(void) { return 40; }\n";
+	write_test_file(td.path, "base/base.c", original);
+	write_test_file(
+		td.path, "plug/plug.c", "int base(void); int plug(void) { return base() + 2; }\n"
+	);
+	write_test_file(td.path, "app/main.c", "int plug(void); int main(void) { return plug(); }\n");
+	write_test_file(td.path, "other/main.c", "int main(void) { return 0; }\n");
+
+	Library base = {
+		.kind	 = T_LIBRARY,
+		.name	 = "base",
+		.type	 = STATIC,
+		.sources = (const char *[]){"base/*.c", NULL},
+	};
+	Library plug = {
+		.kind	 = T_LIBRARY,
+		.name	 = "plug",
+		.type	 = SHARED,
+		.sources = (const char *[]){"plug/*.c", NULL},
+		.deps	 = (void *[]){&base, NULL},
+	};
+	Executable app = EXE("app", "app/*.c");
+	app.deps = (void *[]){&plug, NULL};
+	Executable other = EXE("other", "other/*.c");
+	Project proj = {
+			.name = "P", .cc = w.cc, .targets = (void *[]){&base, &plug, &app, &other, NULL}
+	};
+
+	BUILD_EXPECT_CALLS(4, 3);
+	ASSERT_TRUE(is_link(td.path, "build/debug/app"));
+	ASSERT_TRUE(is_link(td.path, "build/debug/libplug.so"));
+	ASSERT_EQ(run_built(td.path, "build/debug/app"), 42);
+
+	BUILD_EXPECT_CALLS(0, 0);
+
+	// base changes: its shared dependent and that one's dependent relink.
+	write_test_file(td.path, "base/base.c", "int base(void) { return 50; }\n");
+	BUILD_EXPECT_CALLS(1, 2);
+	ASSERT_EQ(run_built(td.path, "build/debug/app"), 52);
+
+	write_test_file(td.path, "base/base.c", original);
+	BUILD_EXPECT_CALLS(0, 0);
+	ASSERT_EQ(run_built(td.path, "build/debug/app"), 42);
+
+	other.ldflags = (const char *[]){"-lm", NULL};
+	BUILD_EXPECT_CALLS(0, 1);
+	other.ldflags = (const char *[]){"-lm", "-lc", NULL};
+	BUILD_EXPECT_CALLS(0, 1);
+	other.ldflags = (const char *[]){"-lc", "-lm", NULL}; // order counts
+	BUILD_EXPECT_CALLS(0, 1);
+}
+
+TEST(Cache, static_chain_and_prebuilt_ldflag_inputs_relink)
+{
+	TMPDIR_AUTO(td);
+	LoggingCc w = logging_cc(td.path);
+
+	write_test_file(td.path, "low/low.c", "int low(void) { return 1; }\n");
+	write_test_file(td.path, "mid/mid.c", "int low(void); int mid(void) { return low() + 1; }\n");
+	write_test_file(td.path, "vendor.c", "int vendor(void) { return 10; }\n");
+	write_test_file(
+		td.path, "main.c",
+		"int mid(void); int vendor(void); int main(void) { return mid() + vendor(); }\n"
+	);
+	ASSERT_TRUE(run_sh("cd \"%s\" && cc -c vendor.c -o v.o && ar rcs vendor.a v.o", td.path));
+
+	Library low = {
+		.kind	 = T_LIBRARY,
+		.name	 = "low",
+		.type	 = STATIC,
+		.sources = (const char *[]){"low/*.c", NULL},
+	};
+	Library mid = {
+		.kind	 = T_LIBRARY,
+		.name	 = "mid",
+		.type	 = STATIC,
+		.sources = (const char *[]){"mid/*.c", NULL},
+		.deps	 = (void *[]){&low, NULL},
+	};
+	char vendor[600];
+	snprintf(vendor, sizeof(vendor), "%s/vendor.a", td.path);
+	Executable app = EXE("app", "main.c");
+	app.deps = (void *[]){&mid, NULL};
+	app.ldflags = (const char *[]){vendor, NULL};
+	Project proj = {.name = "P", .cc = w.cc, .targets = (void *[]){&low, &mid, &app, NULL}};
+
+	BUILD_EXPECT_CALLS(3, 1);
+	write_test_file(td.path, "low/low.c", "int low(void) { return 2; }\n");
+	BUILD_EXPECT_CALLS(1, 1);
+	ASSERT_EQ(run_built(td.path, "build/debug/app"), 13);
+
+	// A prebuilt library named in ldflags is a link input too.
+	write_test_file(td.path, "vendor.c", "int vendor(void) { return 20; }\n");
+	ASSERT_TRUE(
+		run_sh("cd \"%s\" && cc -c vendor.c -o v.o && rm vendor.a && ar rcs vendor.a v.o", td.path)
+	);
+	BUILD_EXPECT_CALLS(0, 1);
+	ASSERT_EQ(run_built(td.path, "build/debug/app"), 23);
+}
