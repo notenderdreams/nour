@@ -1,4 +1,7 @@
 cc      := "cc"
+# Vendored BLAKE3, portable implementation only.
+blake3_src   := "third_party/blake3/*.c"
+blake3_flags := "-Ithird_party/blake3 -DBLAKE3_NO_SSE2 -DBLAKE3_NO_SSE41 -DBLAKE3_NO_AVX2 -DBLAKE3_NO_AVX512 -DBLAKE3_USE_NEON=0"
 cflags  := "-O2 -Wall -Wextra -std=c11 -I. -I.nour -Iinclude -Inour-core -Inour-cli -D_POSIX_C_SOURCE=200809L"
 ldflags := "-ldl"
 
@@ -11,7 +14,7 @@ gen:
 
 build: gen
     mkdir -p bin
-    {{cc}} {{cflags}} nour-core/*.c nour-cli/*.c -o bin/nour {{ldflags}}
+    {{cc}} {{cflags}} {{blake3_flags}} nour-core/*.c nour-cli/*.c {{blake3_src}} -o bin/nour {{ldflags}}
     ln -sf bin/nour nour
 
 run: build
@@ -24,7 +27,7 @@ test_flags := "-fsanitize=address,undefined -DFIXTURES_DIR='\"tests/fixtures\"'"
 
 test: build
 	mkdir -p bin
-	{{cc}} {{cflags}} {{test_flags}} -Inour-core -Itests -D_DARWIN_C_SOURCE=1 nour-core/arena.c nour-core/str.c nour-core/parser.c nour-core/loader.c nour-core/utils.c nour-core/builder.c nour-core/fs.c nour-core/deps.c tests/*.c -o bin/nour_test {{ldflags}}
+	{{cc}} {{cflags}} {{blake3_flags}} {{test_flags}} -Inour-core -Itests -D_DARWIN_C_SOURCE=1 nour-core/arena.c nour-core/str.c nour-core/parser.c nour-core/loader.c nour-core/utils.c nour-core/builder.c nour-core/fs.c nour-core/deps.c nour-core/hash.c {{blake3_src}} tests/*.c -o bin/nour_test {{ldflags}}
 	./bin/nour_test
 
 test-cli: build
@@ -34,7 +37,7 @@ test-all: test test-cli
 
 test-bless: build
 	mkdir -p bin
-	{{cc}} {{cflags}} {{test_flags}} -Inour-core -Itests -D_DARWIN_C_SOURCE=1 nour-core/arena.c nour-core/str.c nour-core/parser.c nour-core/loader.c nour-core/utils.c nour-core/builder.c nour-core/fs.c nour-core/deps.c tests/*.c -o bin/nour_test {{ldflags}}
+	{{cc}} {{cflags}} {{blake3_flags}} {{test_flags}} -Inour-core -Itests -D_DARWIN_C_SOURCE=1 nour-core/arena.c nour-core/str.c nour-core/parser.c nour-core/loader.c nour-core/utils.c nour-core/builder.c nour-core/fs.c nour-core/deps.c nour-core/hash.c {{blake3_src}} tests/*.c -o bin/nour_test {{ldflags}}
 	NOUR_TEST_BLESS=1 ./bin/nour_test
 
 clean:

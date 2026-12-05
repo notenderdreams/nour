@@ -5,6 +5,7 @@ CompileFlags:
     - -Iinclude
     - -Inour-core
     - -Inour-cli
+    - -Ithird_party/blake3
     - -Isandbox/include
     - -Wall
     - -Wextra
