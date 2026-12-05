@@ -83,4 +83,20 @@ Result fs_write_file(const char *path, const char *content)
 
 ## Commits
 
-Conventional prefixes (`feat:`, `fix:`, `style:`), with a body explaining why when it is not obvious.
+`<prefix>: <summary>`, with a body explaining why when it is not obvious.
+
+| Prefix | Use for |
+| --- | --- |
+| `feat` | Add a new feature |
+| `fix` | Fix a bug |
+| `docs` | Documentation changes |
+| `style` | Code style / formatting |
+| `refactor` | Refactor code |
+| `perf` | Performance improvement |
+| `test` | Add or update tests |
+| `build` | Build system changes |
+| `ci` | CI/CD changes |
+| `chore` | Maintenance / chores |
+| `revert` | Revert a commit |
+| `wip` | Work in progress |
+| (none) | No category prefix |
