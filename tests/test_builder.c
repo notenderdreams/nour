@@ -6,6 +6,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 static void write_test_file(const char *dir, const char *relpath, const char *content)
@@ -27,6 +28,78 @@ static void write_test_file(const char *dir, const char *relpath, const char *co
 		abort();
 	defer(fclose, f);
 	fputs(content, f);
+}
+
+/* Compiler wrapper for the build seam: logs each call, then runs the real cc. */
+typedef struct {
+	char cc[600];
+	char log[600];
+} LoggingCc;
+
+static LoggingCc logging_cc(const char *dir)
+{
+	LoggingCc w;
+	snprintf(w.cc, sizeof(w.cc), "%s/logcc.sh", dir);
+	snprintf(w.log, sizeof(w.log), "%s/cc.log", dir);
+
+	char script[1400];
+	snprintf(script, sizeof(script), "#!/bin/sh\necho \"$*\" >> \"%s\"\nexec cc \"$@\"\n", w.log);
+	write_test_file(dir, "logcc.sh", script);
+	if (chmod(w.cc, 0755))
+		abort();
+	return w;
+}
+
+/* Reads logged calls, split into compiles (`-c`) and everything else (links). */
+typedef struct {
+	usize compiles;
+	usize links;
+	usize pic_compiles;
+	char  link[4096]; // last link call
+} CcCalls;
+
+static CcCalls cc_calls(const LoggingCc *w)
+{
+	CcCalls c = {0};
+	FILE *f = fopen(w->log, "r");
+	if (!f)
+		return c;
+	defer(fclose, f);
+
+	char line[4096];
+	while (fgets(line, sizeof(line), f)) {
+		if (strstr(line, " -c ") || strncmp(line, "-c ", 3) == 0) {
+			c.compiles++;
+			if (strstr(line, "-fPIC"))
+				c.pic_compiles++;
+		} else {
+			c.links++;
+			snprintf(c.link, sizeof(c.link), "%s", line);
+		}
+	}
+	return c;
+}
+
+TEST(Builder, executable_compiles_one_object_per_source_then_links)
+{
+	TMPDIR_AUTO(td);
+	LoggingCc w = logging_cc(td.path);
+
+	write_test_file(td.path, "src/main.c", "int calc(void); int main(void) { return calc(); }\n");
+	write_test_file(td.path, "src/calc.c", "int calc(void) { return 0; }\n");
+
+	Executable exe = {
+		.kind	 = T_EXECUTABLE,
+		.name	 = "app",
+		.sources = (const char *[]){"src/*.c", NULL},
+	};
+	Project proj = {.name = "P", .cc = w.cc, .targets = (void *[]){&exe, NULL}};
+
+	ASSERT_RESULT_OK(build_project(&proj, td.path));
+
+	CcCalls c = cc_calls(&w);
+	ASSERT_EQ(c.compiles, 2);
+	ASSERT_EQ(c.links, 1);
 }
 
 TEST(Builder, build_executable_with_explicit_root)
@@ -739,4 +812,114 @@ TEST(Builder, build_executable_with_modules)
 	char run_cmd[600];
 	snprintf(run_cmd, sizeof(run_cmd), "\"%s\"", bin_path);
 	ASSERT_EQ(system(run_cmd), 0);
+}
+
+TEST(Builder, archive_drops_members_of_removed_sources)
+{
+	TMPDIR_AUTO(td);
+
+	write_test_file(td.path, "src/keep.c", "int keep(void) { return 1; }\n");
+	write_test_file(td.path, "src/gone.c", "int gone(void) { return 2; }\n");
+
+	Library lib = {
+		.kind	 = T_LIBRARY,
+		.name	 = "thing",
+		.type	 = STATIC,
+		.sources = (const char *[]){"src/*.c", NULL},
+	};
+	Project proj = {.name = "P", .targets = (void *[]){&lib, NULL}};
+
+	ASSERT_RESULT_OK(build_project(&proj, td.path));
+
+	char path[600];
+	snprintf(path, sizeof(path), "%s/src/gone.c", td.path);
+	ASSERT_EQ(remove(path), 0);
+	ASSERT_RESULT_OK(build_project(&proj, td.path));
+
+	char cmd[700];
+	snprintf(cmd, sizeof(cmd), "ar t \"%s/build/debug/libthing.a\" | grep -q gone", td.path);
+	ASSERT_NE(system(cmd), 0);
+}
+
+TEST(Builder, shared_library_depending_on_static_library)
+{
+	TMPDIR_AUTO(td);
+	LoggingCc w = logging_cc(td.path);
+
+	write_test_file(td.path, "base/base.c", "int base(void) { return 40; }\n");
+	write_test_file(
+		td.path, "plug/plug.c", "int base(void); int plug(void) { return base() + 2; }\n"
+	);
+	write_test_file(
+		td.path, "app/main.c", "int plug(void); int main(void) { return plug() == 42 ? 0 : 1; }\n"
+	);
+
+	Library base = {
+		.kind	 = T_LIBRARY,
+		.name	 = "base",
+		.type	 = STATIC,
+		.sources = (const char *[]){"base/*.c", NULL},
+	};
+	Library plug = {
+		.kind	 = T_LIBRARY,
+		.name	 = "plug",
+		.type	 = SHARED,
+		.sources = (const char *[]){"plug/*.c", NULL},
+		.deps	 = (void *[]){&base, NULL},
+	};
+
+	// Library only first, so the last logged link is the shared one.
+	Project lib_proj = {.name = "P", .cc = w.cc, .targets = (void *[]){&base, &plug, NULL}};
+	ASSERT_RESULT_OK(build_project(&lib_proj, td.path));
+
+	CcCalls c = cc_calls(&w);
+	ASSERT_EQ(c.compiles, 2);
+	ASSERT_EQ(c.pic_compiles, 2);
+	ASSERT_EQ(c.links, 1);
+	const char *obj = strstr(c.link, "plug.c.o");
+	const char *archive = strstr(c.link, "libbase.a");
+	ASSERT_TRUE(obj != NULL && archive != NULL && obj < archive);
+
+	Executable app = {
+		.kind	 = T_EXECUTABLE,
+		.name	 = "app",
+		.sources = (const char *[]){"app/*.c", NULL},
+		.deps	 = (void *[]){&plug, NULL},
+	};
+	Project proj = {.name = "P", .targets = (void *[]){&base, &plug, &app, NULL}};
+	ASSERT_RESULT_OK(build_project(&proj, td.path));
+
+	char cmd[700];
+	snprintf(cmd, sizeof(cmd), "\"%s/build/debug/app\"", td.path);
+	ASSERT_EQ(system(cmd), 0);
+}
+
+// Byte-identical sources with the same file name must each be compiled against
+// the header sitting next to them.
+TEST(Builder, identical_sources_in_different_directories_both_linked)
+{
+	TMPDIR_AUTO(td);
+
+	const char *impl = "#include \"val.h\"\nint NAME(void) { return VAL; }\n";
+	write_test_file(td.path, "a/impl.c", impl);
+	write_test_file(td.path, "a/val.h", "#define NAME first\n#define VAL 1\n");
+	write_test_file(td.path, "b/impl.c", impl);
+	write_test_file(td.path, "b/val.h", "#define NAME second\n#define VAL 2\n");
+	write_test_file(
+		td.path, "main.c",
+		"int first(void); int second(void);\n"
+		"int main(void) { return first() == 1 && second() == 2 ? 0 : 1; }\n"
+	);
+
+	Executable exe = {
+		.kind	 = T_EXECUTABLE,
+		.name	 = "app",
+		.sources = (const char *[]){"a/impl.c", "b/impl.c", NULL},
+	};
+	Project proj = {.name = "P", .targets = (void *[]){&exe, NULL}};
+	ASSERT_RESULT_OK(build_project(&proj, td.path));
+
+	char cmd[700];
+	snprintf(cmd, sizeof(cmd), "\"%s/build/debug/app\"", td.path);
+	ASSERT_EQ(system(cmd), 0);
 }

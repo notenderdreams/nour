@@ -5,6 +5,7 @@
 #include "templates.h"
 #include "utils.h"
 
+#include <errno.h>
 #include <glob.h>
 #include <limits.h>
 #include <stdarg.h>
@@ -113,9 +114,7 @@ collect_module_includes(Arena *a, const Module *mod, const char *project_dir, us
 	}
 }
 
-// Optional collector so callers can get module source paths instead of having
-// them printed straight into the command string (needed for per-object
-// static library compilation).
+// Resolved source paths of one target.
 typedef struct {
 	const char **items;
 	usize		 count;
@@ -144,47 +143,63 @@ static bool strlist_push(Arena *a, StrList *l, const char *s)
 	return true;
 }
 
+static Result collect_glob(
+	Arena *a, const char *project_dir, const char *src, ErrorCode no_match, const char *owner,
+	StrList *src_list
+) {
+	char pattern[PATH_MAX];
+	snprintf(pattern, sizeof(pattern), "%s/%s", project_dir, src);
+
+	glob_t g;
+	if (glob(pattern, 0, NULL, &g)) {
+		return Err(no_match, owner, src);
+	}
+	defer(globfree, &g);
+
+	for (usize k = 0; k < (usize)g.gl_pathc; ++k) {
+		if (!strlist_push(a, src_list, g.gl_pathv[k])) {
+			return Err(ERR_OUT_OF_MEMORY, (int)sizeof(char *));
+		}
+	}
+	return Ok(NULL);
+}
+
 static Result collect_module_sources(
-	Arena *a, const Module *mod, const char *project_dir, const char *full_root_path,
-	bool *root_appended, usize *total_sources, usize depth, StrList *src_list
+	Arena *a, const Module *mod, const char *project_dir, usize depth, StrList *src_list
 ) {
 	if (!mod || depth > 16)
 		return Ok(NULL);
 
 	if (mod->sources) {
 		for (const char **src = mod->sources; *src; ++src) {
-			char pattern[PATH_MAX];
-			snprintf(pattern, sizeof(pattern), "%s/%s", project_dir, *src);
-
-			glob_t g;
-			i32 ret = glob(pattern, 0, NULL, &g);
-			if (ret) {
-				const char *mod_name = mod->name ? mod->name : "anonymous";
-				return Err(ERR_MODULE_NO_MATCH, mod_name, *src);
-			}
-			defer(globfree, &g);
-
-			for (usize k = 0; k < (usize)g.gl_pathc; ++k) {
-				if (full_root_path && strcmp(g.gl_pathv[k], full_root_path) == 0) {
-					*root_appended = true;
-				}
-				if (src_list) {
-					Try(strlist_push(a, src_list, g.gl_pathv[k]) ? Ok(NULL) :
-																   Err(ERR_OUT_OF_MEMORY));
-				} else {
-					strbuf_printf(a, " %s", sh_quote(a, g.gl_pathv[k]));
-				}
-				(*total_sources)++;
-			}
+			const char *mod_name = mod->name ? mod->name : "anonymous";
+			Try(collect_glob(a, project_dir, *src, ERR_MODULE_NO_MATCH, mod_name, src_list));
 		}
 	}
 
 	if (mod->mods) {
 		for (usize i = 0; mod->mods[i]; ++i) {
-			Try(collect_module_sources(
-				a, mod->mods[i], project_dir, full_root_path, root_appended, total_sources,
-				depth + 1, src_list
-			));
+			Try(collect_module_sources(a, mod->mods[i], project_dir, depth + 1, src_list));
+		}
+	}
+
+	return Ok(NULL);
+}
+
+// A target's own source globs first, then its modules'.
+static Result collect_target_sources(
+	Arena *a, const char *target, const char **sources, Module **mods, const char *project_dir,
+	StrList *src_list
+) {
+	if (sources) {
+		for (const char **src = sources; *src; ++src) {
+			Try(collect_glob(a, project_dir, *src, ERR_TARGET_NO_MATCH, target, src_list));
+		}
+	}
+
+	if (mods) {
+		for (usize i = 0; mods[i]; ++i) {
+			Try(collect_module_sources(a, mods[i], project_dir, 0, src_list));
 		}
 	}
 
@@ -294,6 +309,67 @@ static void append_dep_linkargs(
 	}
 }
 
+static Result run_build_command(const char *cmd, const char *target)
+{
+	if (system(cmd)) {
+		return Err(ERR_BUILD_FAILED, target);
+	}
+	return Ok(NULL);
+}
+
+// Compiles one object per source into .nour/obj/<profile>/<target> and yields
+// the quoted object list for the archive or link step. The index prefix keeps
+// same-named sources from different directories apart. Objects stay on disk
+// afterwards: macOS debuggers read debug info from them.
+static Result compile_objects(
+	Arena *a, const char *cc, const char *target, const char *project_dir, const char *profile,
+	const StrList *srcs, const char *flags, const char **out_objs
+) {
+	const char *prof = (profile && profile[0]) ? profile : "debug";
+	const char *obj_dir = rnstr_path(a, project_dir, ".nour", "obj", prof, target, NULL);
+	Try(fs_remove_dir(obj_dir));
+	Try(fs_create_dir(obj_dir));
+
+	const char **objs = arena_alloc(a, srcs->count * sizeof(*objs));
+	for (usize k = 0; k < srcs->count; ++k) {
+		const char *base = strrchr(srcs->items[k], '/');
+		base = base ? base + 1 : srcs->items[k];
+		objs[k] = sh_quote(a, rnstr_sprintf(a, "%s/s%zu_%s.o", obj_dir, k, base));
+
+		const char *cmd =
+			rnstr_sprintf(a, "%s -c %s -o %s %s", cc, sh_quote(a, srcs->items[k]), objs[k], flags);
+		Try(run_build_command(cmd, target));
+	}
+
+	strbuf_open(a);
+	for (usize k = 0; k < srcs->count; ++k) {
+		strbuf_printf(a, " %s", objs[k]);
+	}
+	*out_objs = strbuf_finish(a);
+	return Ok(NULL);
+}
+
+static Result link_objects(
+	Arena *a, const char *cc, const char *target, const char *mode, const char *flags,
+	const char *out_path, const char *objs, const char **ldflags, const DepTransitive *trans,
+	const char *project_dir, const char *build_dir
+) {
+	strbuf_open(a);
+	strbuf_printf(a, "%s%s %s -o %s%s", cc, mode, flags, sh_quote(a, out_path), objs);
+
+	if (ldflags) {
+		for (const char **ld = ldflags; *ld; ++ld) {
+			strbuf_printf(a, " %s", *ld);
+		}
+	}
+
+	// Dependency archives / shared libs / propagated ldflags go after the
+	// objects that reference them (GNU ld resolves left to right).
+	append_dep_linkargs(a, trans, project_dir, build_dir);
+
+	return run_build_command(strbuf_finish(a), target);
+}
+
 static Result build_library(
 	const Library *lib, const Project *proj, const char *project_dir, const char *profile,
 	const DepTransitive *trans
@@ -310,150 +386,50 @@ static Result build_library(
 	if ((!lib->sources || !lib->sources[0]) && (!lib->mods || !lib->mods[0])) {
 		return Err(ERR_TARGET_NO_SOURCES, lib->name);
 	}
-
-	arena_scratch(a, 16 * 1024);
-
-	const char *prefix = (strncmp(lib->name, "lib", 3) == 0) ? "" : "lib";
-	const char *ext = (lib->type == STATIC) ? ".a" : ".so";
-	const char *out_name = rnstr_sprintf(&a, "%s%s%s", prefix, lib->name, ext);
-	const char *out_path = rnstr_path(&a, project_dir, build_dir, out_name, NULL);
-	const char *obj_dir = rnstr_sprintf(&a, "%s/.nour/obj/%s", project_dir, lib->name);
-
-	if (lib->type == STATIC) {
-		Try(fs_create_dir(obj_dir));
-	}
-
-	StrList srcs __attribute__((cleanup(strlist_free))) = {0};
-	usize	total_sources = 0;
-	arena_scratch(fa, 4096);
-	const char *compile_flags = NULL;
-
-	strbuf_open(&a);
-
-	if (lib->type == STATIC) {
-		strbuf_printf(&a, "cd %s", sh_quote(&a, obj_dir));
-	} else if (lib->type == SHARED) {
-		strbuf_printf(&a, "%s -shared -fPIC -o %s", cc, sh_quote(&a, out_path));
-
-		append_lib_compile_flags(&a, lib, project_dir);
-		append_public_flags(&a, trans, project_dir);
-		append_profile_flags(&a, profile);
-
-		// Shared libraries must resolve their own deps at link time; static
-		// archives defer everything to the final executable link.
-		append_dep_linkargs(&a, trans, project_dir, build_dir);
-	} else {
+	if (lib->type != STATIC && lib->type != SHARED) {
 		return Err(ERR_UNKNOWN_TARGET, lib->name);
 	}
 
-	if (lib->type == STATIC) {
-		// Per-file compiles with unique object names: plain multi-source
-		// `cc -c` collides by basename (src/alice.c and tests/alice.c both
-		// produce alice.o) and silently loses code. Collect all source
-		// paths first (own sources + modules), then compile each one and
-		// archive exactly the objects we just produced — stale leftovers
-		// from earlier builds never enter the archive.
-		// (fa/srcs live at function scope: the archive tail below reads them.)
-		strbuf_open(&fa);
-		append_lib_compile_flags(&fa, lib, project_dir);
-		append_public_flags(&fa, trans, project_dir);
-		append_profile_flags(&fa, profile);
-		compile_flags = strbuf_finish(&fa);
+	arena_scratch(a, 16 * 1024);
 
-		if (lib->sources) {
-			for (const char **src = lib->sources; *src; ++src) {
-				char pattern[PATH_MAX];
-				snprintf(pattern, sizeof(pattern), "%s/%s", project_dir, *src);
+	const char *ext = (lib->type == STATIC) ? ".a" : ".so";
+	const char *out_name =
+		rnstr_sprintf(&a, "%s%s%s", lib_archive_prefix(lib->name), lib->name, ext);
+	const char *out_path = rnstr_path(&a, project_dir, build_dir, out_name, NULL);
 
-				glob_t g;
-				i32 ret = glob(pattern, 0, NULL, &g);
-				if (ret) {
-					return Err(ERR_TARGET_NO_MATCH, lib->name, *src);
-				}
-				defer(globfree, &g);
-
-				for (usize k = 0; k < (usize)g.gl_pathc; ++k) {
-					Try(strlist_push(&fa, &srcs, g.gl_pathv[k]) ? Ok(NULL) :
-																  Err(ERR_OUT_OF_MEMORY));
-					++total_sources;
-				}
-			}
-		}
-
-		if (lib->mods) {
-			for (usize i = 0; lib->mods[i]; ++i) {
-				Try(collect_module_sources(
-					&fa, lib->mods[i], project_dir, NULL, NULL, &total_sources, 0, &srcs
-				));
-			}
-		}
-
-		for (usize k = 0; k < srcs.count; ++k) {
-			const char *base = strrchr(srcs.items[k], '/');
-			base = base ? base + 1 : srcs.items[k];
-			const char *obj_name = rnstr_sprintf(&a, "s%zu_%s.o", k, base);
-			strbuf_printf(
-				&a, " && %s -c %s -o %s %s", cc, sh_quote(&a, srcs.items[k]),
-				sh_quote(&a, obj_name), compile_flags
-			);
-		}
-	} else {
-		// SHARED: sources compiled straight into the shared object.
-		if (lib->sources) {
-			for (const char **src = lib->sources; *src; ++src) {
-				char pattern[PATH_MAX];
-				snprintf(pattern, sizeof(pattern), "%s/%s", project_dir, *src);
-
-				glob_t g;
-				i32 ret = glob(pattern, 0, NULL, &g);
-				if (ret) {
-					return Err(ERR_TARGET_NO_MATCH, lib->name, *src);
-				}
-				defer(globfree, &g);
-
-				for (usize k = 0; k < (usize)g.gl_pathc; ++k) {
-					strbuf_printf(&a, " %s", sh_quote(&a, g.gl_pathv[k]));
-					++total_sources;
-				}
-			}
-		}
-
-		if (lib->mods) {
-			for (usize i = 0; lib->mods[i]; ++i) {
-				Try(collect_module_sources(
-					&a, lib->mods[i], project_dir, NULL, NULL, &total_sources, 0, NULL
-				));
-			}
-		}
-	}
-
-	if (!total_sources) {
+	StrList srcs __attribute__((cleanup(strlist_free))) = {0};
+	Try(collect_target_sources(&a, lib->name, lib->sources, lib->mods, project_dir, &srcs));
+	if (!srcs.count) {
 		return Err(ERR_TARGET_ZERO_SOURCES, lib->name);
 	}
 
-	if (lib->type == STATIC) {
-		// Archive exactly the objects produced above (never stale leftovers),
-		// with explicit names — no basename collisions possible.
-		strbuf_printf(&a, " && ar rcs %s", sh_quote(&a, out_path));
-		for (usize k = 0; k < srcs.count; ++k) {
-			const char *base = strrchr(srcs.items[k], '/');
-			base = base ? base + 1 : srcs.items[k];
-			strbuf_printf(&a, " %s", sh_quote(&a, rnstr_sprintf(&a, "s%zu_%s.o", k, base)));
-		}
-		strbuf_printf(&a, " && rm -f *.o");
-	} else if (lib->ldflags) {
-		for (const char **ld = lib->ldflags; *ld; ++ld) {
-			strbuf_printf(&a, " %s", *ld);
-		}
+	// -fPIC for static libraries too: they may be linked into a shared one.
+	strbuf_open(&a);
+	append_lib_compile_flags(&a, lib, project_dir);
+	append_public_flags(&a, trans, project_dir);
+	append_profile_flags(&a, profile);
+	strbuf_printf(&a, " -fPIC");
+	const char *flags = strbuf_finish(&a);
+
+	const char *objs = NULL;
+	Try(compile_objects(&a, cc, lib->name, project_dir, profile, &srcs, flags, &objs));
+
+	if (lib->type == SHARED) {
+		return link_objects(
+			&a, cc, lib->name, " -shared", flags, out_path, objs, lib->ldflags, trans, project_dir,
+			build_dir
+		);
 	}
 
-	const char *cmd = strbuf_finish(&a);
-	i32 status = system(cmd);
-	if (status) {
-		return Err(ERR_BUILD_FAILED, lib->name);
+	// `ar rcs` updates in place: start over so removed sources do not linger.
+	if (remove(out_path) && errno != ENOENT) {
+		return Err(ERR_FILE_WRITE, out_path);
 	}
 
-	return Ok(NULL);
+	// Static archives defer their own deps to the final executable link.
+	return run_build_command(
+		rnstr_sprintf(&a, "ar rcs %s%s", sh_quote(&a, out_path), objs), lib->name
+	);
 }
 
 static Result build_executable(
@@ -474,15 +450,34 @@ static Result build_executable(
 		return Err(ERR_TARGET_NO_ROOT, exe->name, exe->root);
 	}
 
-	arena_scratch(a, 16 * 1024);
+	if ((!exe->sources || !exe->sources[0]) && !root && (!exe->mods || !exe->mods[0])) {
+		return Err(ERR_TARGET_NO_SOURCES, exe->name);
+	}
 
-	const char *full_root_path = root ? rnstr_sprintf(&a, "%s/%s", project_dir, root) : NULL;
-	bool root_appended = false;
+	arena_scratch(a, 16 * 1024);
 
 	const char *out_path = rnstr_path(&a, project_dir, build_dir, exe->name, NULL);
 
+	StrList srcs __attribute__((cleanup(strlist_free))) = {0};
+	Try(collect_target_sources(&a, exe->name, exe->sources, exe->mods, project_dir, &srcs));
+
+	// If the root wasn't already matched by a glob, append it.
+	if (root) {
+		const char *full_root_path = rnstr_sprintf(&a, "%s/%s", project_dir, root);
+		bool found = false;
+		for (usize k = 0; k < srcs.count && !found; ++k) {
+			found = strcmp(srcs.items[k], full_root_path) == 0;
+		}
+		if (!found && !strlist_push(&a, &srcs, full_root_path)) {
+			return Err(ERR_OUT_OF_MEMORY, (int)sizeof(char *));
+		}
+	}
+
+	if (!srcs.count) {
+		return Err(ERR_TARGET_ZERO_SOURCES, exe->name);
+	}
+
 	strbuf_open(&a);
-	strbuf_printf(&a, "%s -o %s", cc, sh_quote(&a, out_path));
 
 	// Cflags
 	if (exe->cflags) {
@@ -520,73 +515,14 @@ static Result build_executable(
 
 	// Profile flags (debug -> -g, release -> -O2 -DNDEBUG).
 	append_profile_flags(&a, profile);
+	const char *flags = strbuf_finish(&a);
 
-	// Source files
-	if ((!exe->sources || !exe->sources[0]) && !root && (!exe->mods || !exe->mods[0])) {
-		return Err(ERR_TARGET_NO_SOURCES, exe->name);
-	}
+	const char *objs = NULL;
+	Try(compile_objects(&a, cc, exe->name, project_dir, profile, &srcs, flags, &objs));
 
-	usize total_sources = 0;
-	if (exe->sources) {
-		for (const char **src = exe->sources; *src; ++src) {
-			char pattern[PATH_MAX];
-			snprintf(pattern, sizeof(pattern), "%s/%s", project_dir, *src);
-
-			glob_t g;
-			i32 ret = glob(pattern, 0, NULL, &g);
-			if (ret) {
-				return Err(ERR_TARGET_NO_MATCH, exe->name, *src);
-			}
-			defer(globfree, &g);
-
-			for (usize k = 0; k < (usize)g.gl_pathc; ++k) {
-				if (root && strcmp(g.gl_pathv[k], full_root_path) == 0) {
-					root_appended = true;
-				}
-				strbuf_printf(&a, " %s", sh_quote(&a, g.gl_pathv[k]));
-				++total_sources;
-			}
-		}
-	}
-
-	// Module sources
-	if (exe->mods) {
-		for (usize i = 0; exe->mods[i]; ++i) {
-			Try(collect_module_sources(
-				&a, exe->mods[i], project_dir, full_root_path, &root_appended, &total_sources, 0,
-				NULL
-			));
-		}
-	}
-
-	// If root wasn't already in sources glob, append it
-	if (root && !root_appended) {
-		strbuf_printf(&a, " %s", sh_quote(&a, full_root_path));
-		++total_sources;
-	}
-
-	if (!total_sources) {
-		return Err(ERR_TARGET_ZERO_SOURCES, exe->name);
-	}
-
-	// Link flags
-	if (exe->ldflags) {
-		for (const char **ld = exe->ldflags; *ld; ++ld) {
-			strbuf_printf(&a, " %s", *ld);
-		}
-	}
-
-	// Dependency archives / shared libs / propagated ldflags.
-	append_dep_linkargs(&a, trans, project_dir, build_dir);
-
-	// Execute build
-	const char *cmd = strbuf_finish(&a);
-	i32 status = system(cmd);
-	if (status) {
-		return Err(ERR_BUILD_FAILED, exe->name);
-	}
-
-	return Ok(NULL);
+	return link_objects(
+		&a, cc, exe->name, "", flags, out_path, objs, exe->ldflags, trans, project_dir, build_dir
+	);
 }
 
 Result build_target(
@@ -602,8 +538,8 @@ Result build_target(
 		return Err("invalid profile name '%s'", profile);
 	}
 
-	// Normalize to an absolute path: per-object compiles `cd` into .nour/obj,
-	// so cwd-relative source paths ("./src/x.c") would break afterwards.
+	// Normalize to an absolute path so source, object and output paths do not
+	// depend on the working directory.
 	char abs_dir[PATH_MAX];
 	char resolved[PATH_MAX];
 	if (realpath(project_dir, resolved)) {
