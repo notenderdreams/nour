@@ -1,0 +1,92 @@
+#ifdef __APPLE__
+#define _DARWIN_C_SOURCE 1 // _SC_NPROCESSORS_ONLN, hidden by _POSIX_C_SOURCE
+#else
+#define _DEFAULT_SOURCE 1
+#endif
+
+#include "proc.h"
+
+#include <errno.h>
+#include <fcntl.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/wait.h>
+#include <unistd.h>
+
+// Only async-signal-safe calls between fork and exec; any failure exits 127.
+static void exec_child(const ProcSpec *spec)
+{
+	if (spec->cwd && chdir(spec->cwd) != 0) {
+		_exit(127);
+	}
+	for (const char *const *e = spec->env; e && *e; ++e) {
+		const char *eq = strchr(*e, '=');
+		if (eq) {
+			char key[256];
+			usize n = (usize)(eq - *e);
+			if (n >= sizeof(key)) {
+				_exit(127);
+			}
+			memcpy(key, *e, n);
+			key[n] = '\0';
+			setenv(key, eq + 1, 1);
+		}
+	}
+	if (spec->out_path) {
+		i32 fd = open(spec->out_path, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+		if (fd < 0 || dup2(fd, STDOUT_FILENO) < 0 || dup2(fd, STDERR_FILENO) < 0) {
+			_exit(127);
+		}
+		close(fd);
+	}
+	if (spec->report_path) {
+		i32 fd = open(spec->report_path, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+		if (fd < 0 || dup2(fd, PROC_REPORT_FD) < 0) {
+			_exit(127);
+		}
+		if (fd != PROC_REPORT_FD) {
+			close(fd);
+		}
+	}
+	execv(spec->argv[0], (char *const *)spec->argv);
+	_exit(127);
+}
+
+Result proc_spawn(const ProcSpec *spec, i32 *out_pid)
+{
+	pid_t pid = fork();
+	if (pid < 0) {
+		return Err(ERR_PROC_SPAWN, spec->argv[0], strerror(errno));
+	}
+	if (pid == 0) {
+		exec_child(spec);
+	}
+	*out_pid = (i32)pid;
+	return Ok(NULL);
+}
+
+Result proc_wait(i32 pid, i32 *out_pid, ProcExit *out)
+{
+	int status = 0;
+	pid_t done;
+	do {
+		done = waitpid((pid_t)pid, &status, 0);
+	} while (done < 0 && errno == EINTR);
+	if (done < 0) {
+		return Err(ERR_PROC_WAIT, strerror(errno));
+	}
+
+	*out_pid = (i32)done;
+	*out	 = (ProcExit){
+			.signaled = WIFSIGNALED(status),
+			.code	  = WIFEXITED(status) ? WEXITSTATUS(status) : 0,
+			.signal	  = WIFSIGNALED(status) ? WTERMSIG(status) : 0,
+	};
+	return Ok(NULL);
+}
+
+u32 proc_cpu_count(void)
+{
+	long n = sysconf(_SC_NPROCESSORS_ONLN);
+	return n > 0 ? (u32)n : 1;
+}

@@ -72,6 +72,9 @@ typedef enum {
 	ERR_NOT_A_TEST,
 	ERR_NO_TESTS,
 	ERR_TEST_DUPLICATE_FILE,
+	ERR_PROC_SPAWN,
+	ERR_PROC_WAIT,
+	ERR_TEST_NO_DATA,
 	ERR_MAX,
 } ErrorCode;
 
@@ -145,6 +148,9 @@ __attribute__((unused)) static const char *const messages[] = {
 	[ERR_NOT_A_TEST] = "'%s' in .tests is not a Test",
 	[ERR_NO_TESTS] = "project '%s' declares no tests; add a Test to .tests",
 	[ERR_TEST_DUPLICATE_FILE] = "Test '%s': two test files are named '%s'",
+	[ERR_PROC_SPAWN] = "cannot start '%s': %s",
+	[ERR_PROC_WAIT] = "waiting for a child process failed: %s",
+	[ERR_TEST_NO_DATA] = "Test '%s': data directory '%s' not found",
 };
 
 #define error_messages messages

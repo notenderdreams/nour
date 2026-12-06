@@ -25,7 +25,7 @@ self: build
 	./bin/nour build
 
 # Core sources the unit tests link against (everything in nour-core).
-core_src := "nour-core/arena.c nour-core/str.c nour-core/parser.c nour-core/embedded.c nour-core/loader.c nour-core/utils.c nour-core/builder.c nour-core/fs.c nour-core/deps.c nour-core/hash.c nour-core/cache.c nour-core/cache_gc.c nour-core/cache_lock.c nour-core/depfile.c"
+core_src := "nour-core/arena.c nour-core/str.c nour-core/parser.c nour-core/embedded.c nour-core/loader.c nour-core/utils.c nour-core/builder.c nour-core/fs.c nour-core/deps.c nour-core/hash.c nour-core/cache.c nour-core/cache_gc.c nour-core/cache_lock.c nour-core/depfile.c nour-core/proc.c nour-core/testrun.c"
 
 test_flags := "-fsanitize=address,undefined -DFIXTURES_DIR='\"tests/fixtures\"'"
 
