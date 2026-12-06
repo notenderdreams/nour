@@ -57,6 +57,10 @@ typedef enum {
 	ERR_DEP_DEPTH,
 	ERR_AMBIGUOUS_EXEC,
 	ERR_BUILD_RUNNING,
+	ERR_FILE_RENAME,
+	ERR_COMPILER_ID,
+	ERR_DEP_CHANGED,
+	ERR_DEP_VANISHED,
 	ERR_MAX,
 } ErrorCode;
 
@@ -74,7 +78,7 @@ __attribute__((unused)) static const char *const messages[] = {
 	[ERR_DIR_CREATE] = "failed to create directory '%s'",
 	[ERR_FILE_OPEN] = "failed to open file '%s': %s",
 	[ERR_FILE_WRITE] = "failed to write content to '%s'",
-	[ERR_FILE_REMOVE] = "failed to remove directory '%s'",
+	[ERR_FILE_REMOVE] = "failed to remove '%s': %s",
 	[ERR_FILE_NOT_FOUND] = "could not find '%s'",
 	[ERR_FILE_READ] = "failed to read file '%s': %s",
 	[ERR_NO_PROJECT] = "No Project declaration found in '%s'",
@@ -115,6 +119,10 @@ __attribute__((unused)) static const char *const messages[] = {
 	[ERR_DEP_DEPTH] = "dependency depth limit exceeded (max %d) at target '%s'",
 	[ERR_AMBIGUOUS_EXEC] = "multiple executable targets in project '%s'; specify one with --target",
 	[ERR_BUILD_RUNNING] = "a build is running in '%s'; try again when it finishes",
+	[ERR_FILE_RENAME] = "failed to move '%s' to '%s': %s",
+	[ERR_COMPILER_ID] = "cannot identify compiler '%s': %s",
+	[ERR_DEP_CHANGED] = "'%s' changed while compiling; run the build again",
+	[ERR_DEP_VANISHED] = "a dependency of '%s' disappeared while compiling",
 };
 
 #define error_messages messages

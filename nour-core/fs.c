@@ -1,3 +1,7 @@
+#ifdef __APPLE__
+#define _DARWIN_C_SOURCE 1 // struct stat nanosecond timestamps, hidden by _POSIX_C_SOURCE
+#endif
+
 #include "fs.h"
 #include "arena.h"
 #include "utils.h"
@@ -5,6 +9,7 @@
 #include <dirent.h>
 #include <errno.h>
 #include <limits.h>
+#include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -62,7 +67,7 @@ Result fs_remove_dir(const char *path)
 	i32 ret = system(cmd);
 
 	if (ret != 0) {
-		return Err(ERR_FILE_REMOVE, path);
+		return Err(ERR_FILE_REMOVE, path, "rm -rf failed");
 	}
 	return Ok(NULL);
 }
@@ -102,5 +107,145 @@ Result fs_list_dir(Arena *a, const char *path, const char ***out_names, usize *o
 	qsort(names, count, sizeof(*names), by_name);
 	*out_names = names;
 	*out_count = count;
+	return Ok(NULL);
+}
+
+#define TEMP_MARKER ".tmp."
+
+bool fs_file_nonempty(const char *path)
+{
+	struct stat st;
+	return stat(path, &st) == 0 && S_ISREG(st.st_mode) && st.st_size > 0;
+}
+
+bool fs_mtime(const char *path, struct timespec *out)
+{
+	struct stat st;
+	if (stat(path, &st)) {
+		return false;
+	}
+#ifdef __APPLE__
+	*out = st.st_mtimespec;
+#else
+	*out = st.st_mtim;
+#endif
+	return true;
+}
+
+Result fs_read_file(Arena *a, const char *path, char **out)
+{
+	FILE *f = fopen(path, "rb");
+	if (!f) {
+		return Err(ERR_FILE_OPEN, path, strerror(errno));
+	}
+	defer(fclose, f);
+
+	long size = -1;
+	if (fseek(f, 0, SEEK_END) || (size = ftell(f)) < 0 || fseek(f, 0, SEEK_SET)) {
+		return Err(ERR_FILE_READ, path, strerror(errno));
+	}
+	char *buf = arena_alloc(a, (usize)size + 1);
+	if (fread(buf, 1, (usize)size, f) != (usize)size) {
+		return Err(ERR_FILE_READ, path, "short read");
+	}
+	buf[size] = '\0';
+	*out	  = buf;
+	return Ok(NULL);
+}
+
+Result fs_remove_file(const char *path)
+{
+	if (remove(path) && errno != ENOENT) {
+		return Err(ERR_FILE_REMOVE, path, strerror(errno));
+	}
+	return Ok(NULL);
+}
+
+Result fs_rename(const char *from, const char *to)
+{
+	if (rename(from, to)) {
+		return Err(ERR_FILE_RENAME, from, to, strerror(errno));
+	}
+	return Ok(NULL);
+}
+
+const char *fs_temp_path(Arena *a, const char *final_path)
+{
+	return rnstr_sprintf(a, "%s" TEMP_MARKER "%ld", final_path, (long)getpid());
+}
+
+bool fs_is_temp(const char *name)
+{
+	return strstr(name, TEMP_MARKER) != NULL;
+}
+
+bool fs_is_stale_temp(const char *name)
+{
+	const char *marker = strstr(name, TEMP_MARKER);
+	if (!marker) {
+		return false;
+	}
+	long pid = strtol(marker + strlen(TEMP_MARKER), NULL, 10);
+	if (pid <= 0) {
+		return true;
+	}
+	return kill((pid_t)pid, 0) != 0 && errno == ESRCH;
+}
+
+Result fs_write_file_atomic(Arena *a, const char *path, const char *content)
+{
+	const char *tmp = fs_temp_path(a, path);
+	defer(remove, tmp);
+	Try(fs_write_file(tmp, content));
+	return fs_rename(tmp, path);
+}
+
+static bool link_points_to(const char *link_path, const char *target)
+{
+	char	current[PATH_MAX];
+	ssize_t n = readlink(link_path, current, sizeof(current) - 1);
+	if (n <= 0) {
+		return false;
+	}
+	current[n] = '\0';
+	return strcmp(current, target) == 0;
+}
+
+Result fs_swap_link(
+	Arena *a, const char *target, const char *link_path, const char *tmp, bool *out_changed
+) {
+	*out_changed = !link_points_to(link_path, target);
+	if (!*out_changed) {
+		return Ok(NULL);
+	}
+
+	Try(fs_remove_file(tmp));
+	bool made = symlink(target, tmp) == 0 && rename(tmp, link_path) == 0;
+	if (!made && errno == EXDEV) {
+		Try(fs_remove_file(tmp));
+		tmp = fs_temp_path(a, link_path);
+		Try(fs_remove_file(tmp));
+		made = symlink(target, tmp) == 0 && rename(tmp, link_path) == 0;
+	}
+	if (!made) {
+		Result r = Err(ERR_FILE_WRITE, link_path);
+		remove(tmp);
+		return r;
+	}
+	if (!link_points_to(link_path, target)) {
+		return Err(ERR_FILE_WRITE, link_path);
+	}
+	return Ok(NULL);
+}
+
+Result fs_read_link(Arena *a, const char *path, const char **out)
+{
+	char	target[PATH_MAX];
+	ssize_t n = readlink(path, target, sizeof(target) - 1);
+	if (n <= 0) {
+		return Err(ERR_FILE_READ, path, "not a symbolic link");
+	}
+	target[n] = '\0';
+	*out	  = rnstr_dup(a, target);
 	return Ok(NULL);
 }
