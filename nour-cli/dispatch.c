@@ -1,4 +1,5 @@
 #include "dispatch.h"
+#include "arena.h"
 #include "str.h"
 #include "theme.h"
 #include "ui.h"
@@ -124,95 +125,70 @@ static Flag *find_closest_flag_sv(Flag *flags, StrView name)
 	return NULL;
 }
 
+static const char *flag_hint(const Flag *f)
+{
+	if (f->hint)
+		return f->hint;
+	if (f->type == FLAG_INT)
+		return "<int>";
+	if (f->type != FLAG_STR)
+		return "";
+	if (strcmp(f->name, "dir") == 0)
+		return "<path>";
+	if (strcmp(f->name, "target") == 0 || strcmp(f->name, "profile") == 0)
+		return "<name>";
+	return "<value>";
+}
+
+// Usage text starts in this column, or two spaces after a longer label.
+static i32 usage_padding(usize label_len)
+{
+	i32 pad = 24 - (i32)label_len;
+	return pad < 2 ? 2 : pad;
+}
+
+static void print_flag(const Flag *f)
+{
+	arena_scratch(a, 256);
+	const char *hint = flag_hint(f);
+	// Flags without a shorthand line up with the long names of those with one.
+	const char *indent = f->shorthand ? "" : "    ";
+	const char *names = f->shorthand ? rnstr_sprintf(&a, "-%c, --%s", f->shorthand, f->name) :
+										   rnstr_sprintf(&a, "--%s", f->name);
+	usize label_len = strlen(indent) + strlen(names) + (hint[0] ? strlen(hint) + 1 : 0);
+
+	printf("  %s%s%s%s", indent, th.teal, names, th.reset);
+	if (hint[0]) {
+		printf(" %s%s%s", th.slate, hint, th.reset);
+	}
+	printf("%*s%s", usage_padding(label_len), "", f->usage ? f->usage : "");
+
+	switch (f->type) {
+	case FLAG_BOOL:
+		if (f->val.b)
+			printf(" %s(default: true)%s", th.slate, th.reset);
+		break;
+	case FLAG_STR:
+		if (f->val.s && *f->val.s)
+			printf(" %s(default: \"%s\")%s", th.slate, f->val.s, th.reset);
+		break;
+	case FLAG_INT:
+		if (f->val.i)
+			printf(" %s(default: %d)%s", th.slate, f->val.i, th.reset);
+		break;
+	}
+	if (f->required)
+		printf(" %s[required]%s", th.crimson, th.reset);
+	printf("\n");
+}
+
 static void print_flags(Flag *flags, const char *header)
 {
 	if (!flags || !flags[0].name)
 		return;
 	printf("\n%s\n", header);
-
 	for (i32 i = 0; flags[i].name; ++i) {
-		Flag *f = &flags[i];
-		const char *hint = f->hint;
-		if (!hint) {
-			if (f->type == FLAG_STR) {
-				if (strcmp(f->name, "dir") == 0)
-					hint = "<path>";
-				else if (strcmp(f->name, "target") == 0)
-					hint = "<name>";
-				else if (strcmp(f->name, "profile") == 0)
-					hint = "<name>";
-				else
-					hint = "<value>";
-			} else if (f->type == FLAG_INT) {
-				hint = "<int>";
-			} else {
-				hint = "";
-			}
-		}
-
-		char visible[64];
-		if (f->shorthand) {
-			if (hint[0]) {
-				snprintf(visible, sizeof(visible), "-%c, --%s %s", f->shorthand, f->name, hint);
-			} else {
-				snprintf(visible, sizeof(visible), "-%c, --%s", f->shorthand, f->name);
-			}
-		} else {
-			if (hint[0]) {
-				snprintf(visible, sizeof(visible), "    --%s %s", f->name, hint);
-			} else {
-				snprintf(visible, sizeof(visible), "    --%s", f->name);
-			}
-		}
-
-		usize len = strlen(visible);
-		i32 pad = 24 - (i32)len;
-		if (pad < 2)
-			pad = 2;
-
-		if (f->shorthand) {
-			if (hint[0]) {
-				printf(
-					"  %s-%c, --%s%s %s%s%s%*s%s", th.teal, f->shorthand, f->name, th.reset,
-					th.slate, hint, th.reset, pad, "", f->usage ? f->usage : ""
-				);
-			} else {
-				printf(
-					"  %s-%c, --%s%s%*s%s", th.teal, f->shorthand, f->name, th.reset, pad, "",
-					f->usage ? f->usage : ""
-				);
-			}
-		} else {
-			if (hint[0]) {
-				printf(
-					"      %s--%s%s %s%s%s%*s%s", th.teal, f->name, th.reset, th.slate, hint,
-					th.reset, pad, "", f->usage ? f->usage : ""
-				);
-			} else {
-				printf(
-					"      %s--%s%s%*s%s", th.teal, f->name, th.reset, pad, "",
-					f->usage ? f->usage : ""
-				);
-			}
-		}
-
-		switch (f->type) {
-		case FLAG_BOOL:
-			if (f->val.b)
-				printf(" %s(default: true)%s", th.slate, th.reset);
-			break;
-		case FLAG_STR:
-			if (f->val.s && *f->val.s)
-				printf(" %s(default: \"%s\")%s", th.slate, f->val.s, th.reset);
-			break;
-		case FLAG_INT:
-			if (f->val.i)
-				printf(" %s(default: %d)%s", th.slate, f->val.i, th.reset);
-			break;
-		}
-		if (f->required)
-			printf(" %s[required]%s", th.crimson, th.reset);
-		printf("\n");
+		print_flag(&flags[i]);
 	}
 }
 
@@ -223,6 +199,15 @@ static void print_global_flags(void)
 	printf("  %s-V, --version%s%*sPrint version\n", th.teal, th.reset, 11, "");
 }
 
+// A command or subcommand line of the help.
+static void print_entry(const char *label, const char *usage)
+{
+	printf(
+		"  %s%s%s%*s%s\n", th.white, label, th.reset, usage_padding(strlen(label)), "",
+		usage ? usage : ""
+	);
+}
+
 static void help_cli(CLI *cli)
 {
 	ui_header(cli->version ? cli->version : NOUR_VERSION);
@@ -231,19 +216,12 @@ static void help_cli(CLI *cli)
 	printf("  $ %s [COMMAND] [OPTIONS]\n\n", cli->name);
 
 	printf("COMMANDS\n");
+	arena_scratch(a, 512);
 	for (i32 i = 0; i < DISPATCH_MAX_COMMANDS && cli->commands[i]; ++i) {
 		Command *cmd = cli->commands[i];
-		char label[64];
-		if (cmd->alias) {
-			snprintf(label, sizeof(label), "%s, %s", cmd->name, cmd->alias);
-		} else {
-			snprintf(label, sizeof(label), "%s", cmd->name);
-		}
-		usize len = strlen(label);
-		i32 pad = 24 - (i32)len;
-		if (pad < 2)
-			pad = 2;
-		printf("  %s%s%s%*s%s\n", th.white, label, th.reset, pad, "", cmd->usage ? cmd->usage : "");
+		const char *label =
+			cmd->alias ? rnstr_sprintf(&a, "%s, %s", cmd->name, cmd->alias) : cmd->name;
+		print_entry(label, cmd->usage);
 	}
 	print_global_flags();
 	printf("\n");
@@ -261,16 +239,7 @@ static void help_cmd(CLI *cli, Command *cmd)
 	if (cmd->subcommands[0]) {
 		printf("\nSUBCOMMANDS\n");
 		for (i32 i = 0; cmd->subcommands[i]; ++i) {
-			char label[64];
-			snprintf(label, sizeof(label), "%s", cmd->subcommands[i]->name);
-			usize len = strlen(label);
-			i32 pad = 24 - (i32)len;
-			if (pad < 2)
-				pad = 2;
-			printf(
-				"  %s%s%s%*s%s\n", th.white, label, th.reset, pad, "",
-				cmd->subcommands[i]->usage ? cmd->subcommands[i]->usage : ""
-			);
+			print_entry(cmd->subcommands[i]->name, cmd->subcommands[i]->usage);
 		}
 	}
 	print_flags(cmd->flags, "OPTIONS");
@@ -278,128 +247,127 @@ static void help_cmd(CLI *cli, Command *cmd)
 	printf("\n");
 }
 
-static Result
-parse_flags(Command *cmd, i32 argc, char **argv, i32 start, Context *ctx, bool *show_help)
+/* ─── Flag parsing ─── */
+
+typedef struct {
+	bool	show_help;
+	StrView unknown_flag; // a long flag that matched none, for a suggestion
+} ParseOutcome;
+
+// Stores `val` into a string or integer flag. False when an integer flag gets
+// something else.
+static bool set_flag_value(Flag *f, const char *val)
 {
-	*show_help = false;
+	if (f->type == FLAG_STR) {
+		f->val.s = val;
+	} else if (f->type == FLAG_INT) {
+		char *end;
+		f->val.i = (i32)strtol(val, &end, 10);
+		return end != val && *end == '\0';
+	}
+	return true;
+}
+
+// The argument after `*i` as a flag's value, if it is not itself a flag.
+static const char *take_value(i32 argc, char **argv, i32 *i)
+{
+	if (*i + 1 >= argc || argv[*i + 1][0] == '-') {
+		return NULL;
+	}
+	return argv[++*i];
+}
+
+// `--name`, `--name=value` or `--name value`. Leaves `*i` on the last argument used.
+static Result parse_long_flag(Command *cmd, i32 argc, char **argv, i32 *i, ParseOutcome *out)
+{
+	StrView key, inline_val;
+	bool	has_eq = sv_split(sv_fromc(argv[*i] + 2), '=', &key, &inline_val);
+
+	Flag *f = flag_find_sv(cmd->flags, key);
+	if (!f) {
+		out->unknown_flag = key;
+		return Err(ERR_UNKNOWN_FLAG, (int)key.len, key.data);
+	}
+	f->_set = true;
+
+	if (f->type == FLAG_BOOL) {
+		f->val.b = !has_eq || sv_eq_cstr(inline_val, "true") || sv_eq_cstr(inline_val, "1");
+		return Ok(NULL);
+	}
+
+	const char *val = has_eq ? inline_val.data : take_value(argc, argv, i);
+	if (!val) {
+		return Err(ERR_FLAG_REQUIRES_VAL, (int)key.len, key.data);
+	}
+	if (!set_flag_value(f, val)) {
+		return Err(ERR_FLAG_EXPECTS_INT, (int)key.len, key.data);
+	}
+	return Ok(NULL);
+}
+
+// `-abc`, `-ovalue` or `-o value`. Leaves `*i` on the last argument used.
+static Result parse_short_flags(Command *cmd, i32 argc, char **argv, i32 *i)
+{
+	const char *arg = argv[*i];
+	for (const char *c = arg + 1; *c; ++c) {
+		Flag *f = flag_find_short(cmd->flags, *c);
+		if (!f) {
+			return Err(ERR_UNKNOWN_SHORT_FLAG, *c);
+		}
+		f->_set = true;
+
+		if (f->type == FLAG_BOOL) {
+			f->val.b = true;
+			continue;
+		}
+
+		// The rest of the argument is the value, or else the next argument is.
+		const char *val = c[1] ? c + 1 : take_value(argc, argv, i);
+		if (!val) {
+			return Err(ERR_SHORT_REQUIRES_VAL, *c);
+		}
+		if (!set_flag_value(f, val)) {
+			return Err(ERR_SHORT_EXPECTS_INT, *c);
+		}
+		break;
+	}
+	return Ok(NULL);
+}
+
+static Result
+parse_flags(Command *cmd, i32 argc, char **argv, i32 start, Context *ctx, ParseOutcome *out)
+{
+	*out = (ParseOutcome){0};
 	for (i32 i = 0; i < DISPATCH_MAX_FLAGS && cmd->flags[i].name; ++i) {
 		cmd->flags[i]._set = false;
 	}
 	ctx->n_args = 0;
 	ctx->n_forwarded = 0;
 
-	for (i32 i = start; i < argc;) {
+	for (i32 i = start; i < argc; ++i) {
 		const char *arg = argv[i];
 
+		// Everything after `--` belongs to the program being run.
 		if (strcmp(arg, "--") == 0) {
-			++i;
-			while (i < argc && ctx->n_forwarded < MAX_ARGS) {
-				ctx->forwarded_args[ctx->n_forwarded++] = argv[i++];
+			while (++i < argc && ctx->n_forwarded < MAX_ARGS) {
+				ctx->forwarded_args[ctx->n_forwarded++] = argv[i];
 			}
 			break;
 		}
 
 		if (strcmp(arg, "--help") == 0 || strcmp(arg, "-h") == 0) {
-			*show_help = true;
+			out->show_help = true;
 			return Ok(NULL);
 		}
 
 		if (arg[0] == '-' && arg[1] == '-') {
-			StrView rest = sv_sub(sv_fromc(arg), 2, strlen(arg) - 2);
-			StrView key_sv, inline_val_sv;
-			bool	has_eq = sv_split(rest, '=', &key_sv, &inline_val_sv);
-
-			Flag *f = flag_find_sv(cmd->flags, key_sv);
-			if (!f) {
-				return Err("unknown flag '--%.*s'", (int)key_sv.len, key_sv.data);
-			}
-			f->_set = true;
-
-			if (f->type == FLAG_BOOL) {
-				if (has_eq) {
-					f->val.b =
-						(sv_eq_cstr(inline_val_sv, "true") || sv_eq_cstr(inline_val_sv, "1"));
-				} else {
-					f->val.b = true;
-				}
-				++i;
-				continue;
-			}
-
-			const char *val = NULL;
-			if (has_eq) {
-				val = inline_val_sv.data;
-			} else {
-				if (i + 1 >= argc || argv[i + 1][0] == '-') {
-					return Err("'--%.*s' requires a value", (int)key_sv.len, key_sv.data);
-				}
-				val = argv[++i];
-			}
-
-			switch (f->type) {
-			case FLAG_STR:
-				f->val.s = val;
-				break;
-			case FLAG_INT: {
-				char *e;
-				f->val.i = (i32)strtol(val, &e, 10);
-				if (e == val || *e != '\0') {
-					return Err("'--%.*s' expects integer", (int)key_sv.len, key_sv.data);
-				}
-				break;
-			}
-			case FLAG_BOOL:
-				break;
-			}
-			++i;
-		} else if (arg[0] == '-' && arg[1] && arg[1] != '-') {
-			i32 j = 1;
-			while (arg[j]) {
-				char sc = arg[j];
-				Flag *f = flag_find_short(cmd->flags, sc);
-				if (!f)
-					return Err(ERR_UNKNOWN_SHORT_FLAG, sc);
-				f->_set = true;
-
-				if (f->type == FLAG_BOOL) {
-					f->val.b = true;
-					j++;
-					continue;
-				}
-
-				const char *val;
-				if (arg[j + 1]) {
-					val = arg + j + 1;
-					j = (i32)strlen(arg);
-				} else {
-					if (i + 1 >= argc || argv[i + 1][0] == '-') {
-						return Err(ERR_SHORT_REQUIRES_VAL, sc);
-					}
-					val = argv[++i];
-					j = (i32)strlen(arg);
-				}
-
-				switch (f->type) {
-				case FLAG_STR:
-					f->val.s = val;
-					break;
-				case FLAG_INT: {
-					char *e;
-					f->val.i = (i32)strtol(val, &e, 10);
-					if (e == val || *e != '\0')
-						return Err(ERR_SHORT_EXPECTS_INT, sc);
-					break;
-				}
-				case FLAG_BOOL:
-					break;
-				}
-			}
-			++i;
-		} else {
-			if (ctx->n_args >= MAX_ARGS)
-				return Err(ERR_TOO_MANY_ARGS);
+			Try(parse_long_flag(cmd, argc, argv, &i, out));
+		} else if (arg[0] == '-' && arg[1]) {
+			Try(parse_short_flags(cmd, argc, argv, &i));
+		} else if (ctx->n_args < MAX_ARGS) {
 			ctx->args[ctx->n_args++] = arg;
-			++i;
+		} else {
+			return Err(ERR_TOO_MANY_ARGS);
 		}
 	}
 
@@ -411,52 +379,75 @@ parse_flags(Command *cmd, i32 argc, char **argv, i32 start, Context *ctx, bool *
 	return Ok(NULL);
 }
 
-i32 dispatch(CLI *cli, i32 argc, char **argv)
+/* ─── Dispatch ─── */
+
+static bool is_any(const char *arg, const char *a, const char *b, const char *c)
 {
-	theme_init();
+	return strcmp(arg, a) == 0 || strcmp(arg, b) == 0 || (c && strcmp(arg, c) == 0);
+}
 
-	if (argc < 2 || strcmp(argv[1], "--help") == 0 || strcmp(argv[1], "-h") == 0 ||
-		strcmp(argv[1], "help") == 0) {
-		if (argc > 2) {
-			Command *sub = find_cmd(cli->commands, argv[2]);
-			if (sub) {
-				help_cmd(cli, sub);
-				return 0;
-			}
-		}
-		help_cli(cli);
-		return 0;
-	}
-	if (strcmp(argv[1], "--version") == 0 || strcmp(argv[1], "-V") == 0 ||
-		strcmp(argv[1], "-v") == 0) {
-		printf("%s v%s\n", cli->name, cli->version ? cli->version : NOUR_VERSION);
-		return 0;
-	}
-
+// The deepest command named by the leading words of argv; `*arg_start` is left
+// on the first argument after them.
+static Command *resolve_command(CLI *cli, i32 argc, char **argv, i32 *arg_start)
+{
 	Command *cmd = NULL;
 	Command **search_in = cli->commands;
-	i32 arg_start = 1;
-
-	while (arg_start < argc) {
-		const char *tok = argv[arg_start];
-		if (tok[0] == '-')
-			break;
-		Command *found = find_cmd(search_in, tok);
+	for (*arg_start = 1; *arg_start < argc && argv[*arg_start][0] != '-'; ++*arg_start) {
+		Command *found = find_cmd(search_in, argv[*arg_start]);
 		if (!found)
 			break;
 		cmd = found;
 		search_in = cmd->subcommands;
-		arg_start++;
+	}
+	return cmd;
+}
+
+static i32 report_unknown_command(CLI *cli, const char *name)
+{
+	ui_error("unknown command '%s'", name);
+	Command *best = find_closest_cmd(cli->commands, name);
+	if (best) {
+		ui_info("Did you mean '%s'?", best->name);
+	}
+	ui_info("Run '%s --help' to see all available commands.", cli->name);
+	return 1;
+}
+
+static i32 report_flag_error(CLI *cli, Command *cmd, const Result *res, const ParseOutcome *outcome)
+{
+	ui_error("%s", res->error);
+	if (!sv_empty(outcome->unknown_flag)) {
+		Flag *best = find_closest_flag_sv(cmd->flags, outcome->unknown_flag);
+		if (best) {
+			ui_info("Did you mean '--%s'?", best->name);
+		}
+	}
+	ui_info("Run '%s %s --help' for flag usage.", cli->name, cmd->name);
+	return 1;
+}
+
+i32 dispatch(CLI *cli, i32 argc, char **argv)
+{
+	theme_init();
+
+	if (argc < 2 || is_any(argv[1], "--help", "-h", "help")) {
+		Command *sub = (argc > 2) ? find_cmd(cli->commands, argv[2]) : NULL;
+		if (sub) {
+			help_cmd(cli, sub);
+		} else {
+			help_cli(cli);
+		}
+		return 0;
+	}
+	if (is_any(argv[1], "--version", "-V", "-v")) {
+		printf("%s v%s\n", cli->name, cli->version ? cli->version : NOUR_VERSION);
+		return 0;
 	}
 
+	i32 arg_start = 1;
+	Command *cmd = resolve_command(cli, argc, argv, &arg_start);
 	if (!cmd) {
-		ui_error("unknown command '%s'", argv[1]);
-		Command *best = find_closest_cmd(cli->commands, argv[1]);
-		if (best) {
-			ui_info("Did you mean '%s'?", best->name);
-		}
-		ui_info("Run '%s --help' to see all available commands.", cli->name);
-		return 1;
+		return report_unknown_command(cli, argv[1]);
 	}
 	if (!cmd->action) {
 		help_cmd(cli, cmd);
@@ -464,27 +455,13 @@ i32 dispatch(CLI *cli, i32 argc, char **argv)
 	}
 
 	Context ctx = {.cmd = cmd, .cli = cli};
-	bool	show_help = false;
-	Result	res = parse_flags(cmd, argc, argv, arg_start, &ctx, &show_help);
+	ParseOutcome outcome;
+	Result res = parse_flags(cmd, argc, argv, arg_start, &ctx, &outcome);
 	defer(result_free, &res);
 	if (!res.ok) {
-		ui_error("%s", res.error);
-		StrView err_sv = sv_fromc(res.error);
-		if (sv_starts(err_sv, SV("unknown flag '--"))) {
-			StrView rest = sv_sub(err_sv, 16, err_sv.len - 16);
-			StrView flag_name;
-			if (sv_split(rest, '\'', &flag_name, NULL)) {
-				Flag *best_flag = find_closest_flag_sv(cmd->flags, flag_name);
-				if (best_flag) {
-					ui_info("Did you mean '--%s'?", best_flag->name);
-				}
-			}
-		}
-		ui_info("Run '%s %s --help' for flag usage.", cli->name, cmd->name);
-		return 1;
+		return report_flag_error(cli, cmd, &res, &outcome);
 	}
-
-	if (show_help) {
+	if (outcome.show_help) {
 		help_cmd(cli, cmd);
 		return 0;
 	}
@@ -494,7 +471,6 @@ i32 dispatch(CLI *cli, i32 argc, char **argv)
 		ui_error("%s", res.error);
 		return 1;
 	}
-
 	return 0;
 }
 
