@@ -431,3 +431,79 @@ TEST(Preprocessor, include_nested_modules)
 	// Check entrypoint function
 	ASSERT_TRUE(strstr(buf, "Project *nour_get_project(void) { return &NestedProj; }") != NULL);
 }
+
+/* A declaration written on one line must preprocess exactly like the same one
+ * spread over several lines, which is the form the preprocessor always handled. */
+static void assert_same_output(const char *one_line, const char *multi_line)
+{
+	char *a __attribute__((cleanup(tf_free_str))) = NULL;
+	char *b __attribute__((cleanup(tf_free_str))) = NULL;
+	ASSERT_RESULT_OK(preprocess_str(one_line, &a));
+	ASSERT_RESULT_OK(preprocess_str(multi_line, &b));
+	ASSERT_STR_EQ(a, b);
+}
+
+TEST(Preprocessor, one_line_declaration_matches_the_multiline_form)
+{
+	assert_same_output(
+		"Library nums = { .type = STATIC, .sources = { \"src/*.c\" } };\n"
+		"Project P = { .targets = { &nums } };\n",
+
+		"Library nums = {\n"
+		"    .type = STATIC,\n"
+		"    .sources = { \"src/*.c\" },\n"
+		"};\n"
+		"Project P = {\n"
+		"    .targets = { &nums },\n"
+		"};\n"
+	);
+}
+
+TEST(Preprocessor, one_line_fields_with_commas_and_braces_in_strings)
+{
+	assert_same_output(
+		"Executable app = { .root = \"a,b}.c\", .defines = { \"X=1,2\", \"Y\" }, .deps = { &lib } };\n"
+		"Project P = { .targets = { &app } };\n",
+
+		"Executable app = {\n"
+		"    .root = \"a,b}.c\",\n"
+		"    .defines = { \"X=1,2\", \"Y\" },\n"
+		"    .deps = { &lib },\n"
+		"};\n"
+		"Project P = {\n"
+		"    .targets = { &app },\n"
+		"};\n"
+	);
+}
+
+TEST(Preprocessor, declaration_that_starts_on_the_first_line_and_continues)
+{
+	assert_same_output(
+		"Library nums = { .type = STATIC,\n"
+		"    .sources = {\n"
+		"        \"a.c\",\n"
+		"        \"b.c\"\n"
+		"    },\n"
+		"};\n"
+		"Project P = { .targets = { &nums } };\n",
+
+		"Library nums = {\n"
+		"    .type = STATIC,\n"
+		"    .sources = {\n"
+		"        \"a.c\",\n"
+		"        \"b.c\"\n"
+		"    },\n"
+		"};\n"
+		"Project P = {\n"
+		"    .targets = { &nums },\n"
+		"};\n"
+	);
+}
+
+TEST(Preprocessor, empty_and_multiline_declarations_are_untouched)
+{
+	assert_same_output(
+		"Module m = {};\nProject P = { .targets = { &m } };\n",
+		"Module m = {\n};\nProject P = {\n    .targets = { &m },\n};\n"
+	);
+}

@@ -238,13 +238,106 @@ static bool owned_grow(OwnedBuf *b, usize need)
 	return true;
 }
 
+static bool is_declaration_start(StrView sv)
+{
+	return sv_starts(sv, SV("Executable ")) || sv_starts(sv, SV("Library ")) ||
+		   sv_starts(sv, SV("Module ")) || sv_starts(sv, SV("Project "));
+}
+
+static void write_field(FILE *out, const char *start, usize len, bool terminated)
+{
+	StrView field = sv_trim(sv_new(start, len));
+	if (!sv_empty(field)) {
+		fprintf(out, "    %.*s%s\n", (int)field.len, field.data, terminated ? "," : "");
+	}
+}
+
+/* Writes `Library x = { .type = STATIC, .sources = { "a.c" } };` with one field per
+ * line, the shape the rest of the preprocessor works on. Any other line is written
+ * unchanged. A declaration that continues on later lines keeps its open field. */
+static void write_normalized_line(FILE *out, const char *line)
+{
+	const char *eq = strchr(line, '=');
+	const char *open = eq ? eq + 1 : NULL;
+	while (open && isspace((unsigned char)*open)) {
+		open++;
+	}
+	if (!open || *open != '{' || !is_declaration_start(sv_trim(sv_fromc(line)))) {
+		fputs(line, out);
+		return;
+	}
+
+	fprintf(out, "%.*s\n", (int)(open + 1 - line), line);
+
+	const char *field = open + 1;
+	usize depth = 0;
+	bool in_str = false;
+	const char *p;
+	for (p = field; *p; ++p) {
+		if (in_str) {
+			if (*p == '\\' && p[1]) {
+				++p;
+			} else if (*p == '"') {
+				in_str = false;
+			}
+		} else if (*p == '"') {
+			in_str = true;
+		} else if (p[0] == '/' && p[1] == '/') {
+			break;
+		} else if (*p == '{') {
+			depth++;
+		} else if (*p == '}' && depth > 0) {
+			depth--;
+		} else if (*p == '}') {
+			write_field(out, field, (usize)(p - field), true);
+			fputs("}", out);
+			fputs(p + 1, out);
+			return;
+		} else if (*p == ',' && depth == 0) {
+			write_field(out, field, (usize)(p - field), true);
+			field = p + 1;
+		}
+	}
+
+	write_field(out, field, (usize)(p - field), false);
+	if (*p) {
+		fprintf(out, "    %s", p); // a comment ends the line
+	}
+}
+
+// All of `in`, with one-line declarations expanded. The caller frees `*out_text`.
+static Result normalize_input(FILE *in, char **out_text, usize *out_len)
+{
+	FILE *out = open_memstream(out_text, out_len);
+	if (!out) {
+		return Err(ERR_OUT_OF_MEMORY, 0);
+	}
+
+	OwnedBuf line __attribute__((cleanup(owned_free))) = {0};
+	while (getline(&line.data, &line.cap, in) != -1) {
+		write_normalized_line(out, line.data);
+	}
+	fclose(out); // finalizes *out_text and *out_len
+	return Ok(NULL);
+}
+
 static Result preprocess_lines(
-	FILE *in, FILE *out, const char *source_name, const char *display_name, const char *rel_dir,
+	FILE *raw_in, FILE *out, const char *source_name, const char *display_name, const char *rel_dir,
 	char *project_name, char *current_banner, usize depth
 ) {
 	if (depth > 16) {
 		return Err(ERR_DEPTH_LIMIT, 16, source_name);
 	}
+
+	char *text = NULL;
+	usize text_len = 0;
+	Try(normalize_input(raw_in, &text, &text_len));
+	defer(free, text);
+	FILE *in = fmemopen(text_len ? text : (char *)"\n", text_len ? text_len : 1, "r");
+	if (!in) {
+		return Err(ERR_OUT_OF_MEMORY, (int)text_len);
+	}
+	defer(fclose, in);
 
 	OwnedBuf lb __attribute__((cleanup(owned_free))) = {0};
 	OwnedBuf rw __attribute__((cleanup(owned_free))) = {0};
