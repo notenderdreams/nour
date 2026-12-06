@@ -112,12 +112,8 @@ static const char *depfile_next(char **cursor)
 	return start;
 }
 
-typedef struct {
-	struct timespec start;
-	struct timespec end;
-} Window;
-
-static bool modified_within(const char *path, const Window *w)
+static bool
+modified_between(const char *path, const struct timespec *start, const struct timespec *end)
 {
 	struct stat st;
 	if (stat(path, &st)) {
@@ -128,21 +124,26 @@ static bool modified_within(const char *path, const Window *w)
 #else
 	struct timespec m = st.st_mtim;
 #endif
-	bool after_start = m.tv_sec > w->start.tv_sec ||
-					   (m.tv_sec == w->start.tv_sec && m.tv_nsec >= w->start.tv_nsec);
+	bool after_start =
+		m.tv_sec > start->tv_sec || (m.tv_sec == start->tv_sec && m.tv_nsec >= start->tv_nsec);
 	bool before_end =
-		m.tv_sec < w->end.tv_sec || (m.tv_sec == w->end.tv_sec && m.tv_nsec <= w->end.tv_nsec);
+		m.tv_sec < end->tv_sec || (m.tv_sec == end->tv_sec && m.tv_nsec <= end->tv_nsec);
 	// A timestamp beyond `end` is a skewed clock, not an edit we raced with.
 	return after_start && before_end;
 }
 
 /* Object key: the base fields plus every dependency the depfile lists. `*out_key`
- * stays NULL when a listed dependency no longer exists. With a window, a
- * dependency modified inside it is an error: the compiler may have read it
- * either side of the edit, so the object cannot be trusted to match its key. */
-static Result
-closure_key(Arena *a, Hasher base, const char *depfile, const Window *w, const char **out_key)
-{
+ * stays NULL when a listed dependency no longer exists.
+ *
+ * With `compile_start`, a dependency modified since then is an error: the
+ * compiler may have read it either side of the edit, so the object cannot be
+ * trusted to match its key. The check runs after every dependency is hashed. An
+ * edit before that point is caught here; one after it leaves the key describing
+ * what the compiler read, which is still correct. */
+static Result dependency_key(
+	Arena *a, Hasher base, const char *depfile, const struct timespec *compile_start,
+	const char **out_key
+) {
 	*out_key = NULL;
 
 	char *text = NULL;
@@ -158,15 +159,26 @@ closure_key(Arena *a, Hasher base, const char *depfile, const Window *w, const c
 	}
 	cur++;
 
+	// No more entries than separators in the text.
+	const char **deps = arena_alloc(a, (strlen(cur) / 2 + 1) * sizeof(*deps));
+	usize count = 0;
 	for (const char *dep; (dep = depfile_next(&cur));) {
 		if (!fs_file_exists(dep)) {
 			return Ok(NULL);
 		}
-		if (w && modified_within(dep, w)) {
-			return Err("'%s' changed while compiling; run the build again", dep);
-		}
 		feed_str(&base, "dep-path", dep);
 		Try(hasher_feed_path(&base, "dep", dep));
+		deps[count++] = dep;
+	}
+
+	if (compile_start) {
+		struct timespec end;
+		clock_gettime(CLOCK_REALTIME, &end);
+		for (usize i = 0; i < count; ++i) {
+			if (modified_between(deps[i], compile_start, &end)) {
+				return Err("'%s' changed while compiling; run the build again", deps[i]);
+			}
+		}
 	}
 
 	*out_key = hasher_hex(a, &base);
@@ -219,7 +231,7 @@ static Result cached_object(
 
 	if (fs_file_exists(depfile)) {
 		const char *key = NULL;
-		Result known = closure_key(a, base, depfile, NULL, &key);
+		Result known = dependency_key(a, base, depfile, NULL, &key);
 		if (!known.ok) {
 			result_free(&known); // unreadable or malformed record: compile again
 			key = NULL;
@@ -245,12 +257,11 @@ static Result cached_object(
 		a, "%s -c %s -o %s -MMD -MF %s %s", scope->cc, sh_quote(a, src), sh_quote(a, tmp_obj),
 		sh_quote(a, tmp_dep), flags
 	);
-	Window window;
-	clock_gettime(CLOCK_REALTIME, &window.start);
+	struct timespec compile_start;
+	clock_gettime(CLOCK_REALTIME, &compile_start);
 	if (system(cmd)) {
 		return Err(ERR_BUILD_FAILED, scope->target);
 	}
-	clock_gettime(CLOCK_REALTIME, &window.end);
 
 	// Plain assembly is not preprocessed, so the compiler writes no depfile.
 	if (!fs_file_exists(tmp_dep) && is_plain_assembly(src)) {
@@ -259,7 +270,7 @@ static Result cached_object(
 
 	// Key from the closure this compile saw, never the previous one.
 	const char *key = NULL;
-	Try(closure_key(a, base, tmp_dep, &window, &key));
+	Try(dependency_key(a, base, tmp_dep, &compile_start, &key));
 	if (!key) {
 		return Err("a dependency of '%s' disappeared while compiling", src);
 	}
