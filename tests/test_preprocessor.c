@@ -72,6 +72,21 @@ TEST(Preprocessor, test_declaration)
 	);
 }
 
+TEST(Preprocessor, one_line_test_declaration)
+{
+	ASSERT_PREPROCESS(
+		"Test unit = { .sources = { \"t/*.c\" }, .data = \"d\" };\n"
+		"Project P = { .tests = { &unit } };\n",
+		".kind = T_TEST,", ".name = \"unit\",", "(const char*[]){ \"t/*.c\" , NULL }",
+		".data = \"d\","
+	);
+}
+
+TEST(Preprocessor, invalid_test_name_rejected)
+{
+	ASSERT_PREPROCESS_ERR("Test my-tests = { .sources = { \"t/*.c\" } };\nProject P = { };\n");
+}
+
 TEST(Preprocessor, invalid_declaration_name_rejected)
 {
 	char *out __attribute__((cleanup(tf_free_str))) = NULL;

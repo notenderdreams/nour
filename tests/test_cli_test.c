@@ -1,7 +1,9 @@
 #include "test.h"
 #include "support.h"
 
+#include <stdio.h>
 #include <string.h>
+#include <unistd.h>
 
 /* `nour test` from the outside: exit codes, output and flags, on a project
  * with an app, a data directory, one test file that passes when given the
@@ -125,4 +127,48 @@ TEST(CLITest, build_and_manifest_errors_exit_2)
 	ASSERT_TRUE(run_cli(td.path, "test", &out));
 	ASSERT_EQ(out.exit_code, 2);
 	ASSERT_STR_CONTAINS(out.stderr_str, "declares no tests");
+}
+
+TEST(CLITest, release_and_dir_flags)
+{
+	TEST_PROJECT(td);
+	CliOutput out;
+	// From anywhere, pointed at the project with -C.
+	char args[600];
+	snprintf(args, sizeof(args), "test -C '%s' -r -f 'math.twice'", td.path);
+	ASSERT_TRUE(run_cli(NULL, args, &out));
+	ASSERT_EQ(out.exit_code, 0);
+	ASSERT_STR_CONTAINS(out.stdout_str, "[release]");
+	ASSERT_STR_CONTAINS(out.stdout_str, "1 passed");
+
+	char bin[600];
+	snprintf(bin, sizeof(bin), "%s/build/release/tests/unit/a_math", td.path);
+	ASSERT_TRUE(access(bin, X_OK) == 0);
+}
+
+TEST(CLITest, bad_jobs_is_a_usage_error)
+{
+	TEST_PROJECT(td);
+	CliOutput out;
+	ASSERT_TRUE(run_cli(td.path, "test --jobs=-1", &out));
+	ASSERT_EQ(out.exit_code, 1);
+	ASSERT_STR_CONTAINS(out.stderr_str, "'--jobs' must be 0 or more");
+
+	ASSERT_TRUE(run_cli(td.path, "test -j many", &out));
+	ASSERT_EQ(out.exit_code, 1);
+	ASSERT_STR_CONTAINS(out.stderr_str, "expects integer");
+}
+
+TEST(CLITest, crash_is_reported_with_its_signal)
+{
+	TEST_PROJECT(td);
+	write_test_file(
+		td.path, "tests/c_crash.c",
+		"#include <nour/test.h>\n#include <stdlib.h>\nTEST(crash, now) { abort(); }\n"
+	);
+	CliOutput out;
+	ASSERT_TRUE(run_cli(td.path, "test -f 'crash.*'", &out));
+	ASSERT_EQ(out.exit_code, 1);
+	ASSERT_STR_CONTAINS(out.stdout_str, "crash.now  CRASHED (SIGABRT)");
+	ASSERT_STR_CONTAINS(out.stdout_str, "1 crashed");
 }

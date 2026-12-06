@@ -227,3 +227,257 @@ TEST(TestRun, data_is_cleared_without_a_data_dir)
 	ASSERT_RESULT_OK(r);
 	ASSERT_EQ(s.passed, 1);
 }
+
+/* ─── Edge cases ─── */
+
+TEST(TestRun, crash_keeps_output_printed_without_a_flush)
+{
+	TMPDIR_AUTO(td);
+	const char *const files[] = {
+		"tests/crash.c",
+		H
+		"#include <stdio.h>\n"
+		"TEST(crash, segv) { printf(\"last words\\n\"); volatile int *p = 0; *p = 1; }\n",
+		NULL,
+	};
+	arena_scratch(a, 16 * 1024);
+	TestOptions opts = {.profile = "debug"};
+	TestSummary s;
+	ASSERT_RESULT_OK(run_files_of(td.path, files, &opts, &a, &s));
+	ASSERT_EQ(s.crashed, 1);
+	ASSERT_STR_CONTAINS(s.files[0].output, "last words");
+}
+
+TEST(TestRun, abort_and_exit_inside_a_case_are_crashes)
+{
+	TMPDIR_AUTO(td);
+	const char *const files[] = {
+		"tests/aborts.c",
+		H "#include <stdlib.h>\nTEST(aborts, now) { abort(); }\n",
+		"tests/exits.c",
+		H "#include <stdlib.h>\nTEST(exits, early) { exit(3); }\nTEST(exits, after) { }\n",
+		NULL,
+	};
+	arena_scratch(a, 16 * 1024);
+	TestOptions opts = {.profile = "debug"};
+	TestSummary s;
+	ASSERT_RESULT_OK(run_files_of(td.path, files, &opts, &a, &s));
+
+	const FileResult *aborts = file_named(&s, "aborts");
+	ASSERT_EQ(aborts->status, FILE_CRASHED);
+	ASSERT_TRUE(aborts->exit.signaled);
+	ASSERT_EQ(aborts->exit.signal, SIGABRT);
+
+	// Not a signal: the case that was running is still where it ended.
+	const FileResult *exits = file_named(&s, "exits");
+	ASSERT_EQ(exits->status, FILE_CRASHED);
+	ASSERT_FALSE(exits->exit.signaled);
+	ASSERT_EQ(exits->exit.code, 3);
+	ASSERT_EQ(case_named(exits, "exits.early")->status, CASE_CRASHED);
+	ASSERT_EQ(case_named(exits, "exits.after")->status, CASE_NOT_RUN);
+	ASSERT_EQ(s.crashed, 2);
+	ASSERT_EQ(s.not_run, 1);
+}
+
+TEST(TestRun, crash_before_any_case_counts_the_file)
+{
+	TMPDIR_AUTO(td);
+	const char *const files[] = {
+		"tests/boom.c",
+		H
+		"#include <stdlib.h>\n"
+		"__attribute__((constructor)) static void boom(void) { abort(); }\n"
+		"TEST(boom, never) { }\n",
+		NULL,
+	};
+	arena_scratch(a, 16 * 1024);
+	TestOptions opts = {.profile = "debug"};
+	TestSummary s;
+	ASSERT_RESULT_OK(run_files_of(td.path, files, &opts, &a, &s));
+	ASSERT_EQ(s.files[0].status, FILE_CRASHED);
+	ASSERT_EQ(s.files[0].num_cases, 0);
+	ASSERT_EQ(s.crashed, 1);
+	ASSERT_EQ(s.passed, 0);
+}
+
+TEST(TestRun, failing_exit_after_passing_cases_fails_the_file)
+{
+	TMPDIR_AUTO(td);
+	// Like a leak checker that runs at exit: only once a case has run, so
+	// listing the cases still succeeds.
+	const char *const files[] = {
+		"tests/leaky.c",
+		H
+		"#include <stdlib.h>\n#include <unistd.h>\n"
+		"static int ran;\n"
+		"static void at_exit(void) { if (ran) _exit(5); }\n"
+		"__attribute__((constructor)) static void hook(void) { atexit(at_exit); }\n"
+		"TEST(leaky, ok) { ran = 1; }\n",
+		NULL,
+	};
+	arena_scratch(a, 16 * 1024);
+	TestOptions opts = {.profile = "debug"};
+	TestSummary s;
+	ASSERT_RESULT_OK(run_files_of(td.path, files, &opts, &a, &s));
+	ASSERT_EQ(s.passed, 1);
+	ASSERT_EQ(s.files[0].status, FILE_FAILED);
+	ASSERT_EQ(s.files[0].exit.code, 5);
+}
+
+TEST(TestRun, file_without_cases_passes)
+{
+	TMPDIR_AUTO(td);
+	const char *const files[] = {"tests/empty.c", H, NULL};
+	arena_scratch(a, 16 * 1024);
+	TestOptions opts = {.profile = "debug"};
+	TestSummary s;
+	ASSERT_RESULT_OK(run_files_of(td.path, files, &opts, &a, &s));
+	ASSERT_EQ(s.files[0].status, FILE_PASSED);
+	ASSERT_EQ(s.files[0].num_cases, 0);
+	ASSERT_EQ(s.passed + s.failed + s.skipped + s.crashed + s.not_run, 0);
+}
+
+TEST(TestRun, failed_setup_skips_the_body_but_not_the_teardown)
+{
+	TMPDIR_AUTO(td);
+	const char *const files[] = {
+		"tests/hooks.c",
+		H
+		"#include <stdio.h>\n"
+		"SETUP(hooks) { ASSERT_TRUE(0); }\n"
+		"TEARDOWN(hooks) { printf(\"teardown\\n\"); }\n"
+		"TEST(hooks, body) { printf(\"body\\n\"); }\n"
+		"TEST(other, untouched) { printf(\"other\\n\"); }\n",
+		NULL,
+	};
+	arena_scratch(a, 16 * 1024);
+	TestOptions opts = {.profile = "debug"};
+	TestSummary s;
+	ASSERT_RESULT_OK(run_files_of(td.path, files, &opts, &a, &s));
+
+	const FileResult *f = &s.files[0];
+	ASSERT_EQ(case_named(f, "hooks.body")->status, CASE_FAILED);
+	ASSERT_EQ(case_named(f, "other.untouched")->status, CASE_PASSED);
+	ASSERT_FALSE(strstr(f->output, "body"));
+	// Hooks belong to their suite: the teardown ran once, for hooks.body.
+	const char *first = strstr(f->output, "teardown");
+	ASSERT_NOT_NULL(first);
+	ASSERT_NULL(strstr(first + 1, "teardown"));
+	ASSERT_STR_CONTAINS(f->output, "other");
+}
+
+TEST(TestRun, every_check_passes_and_fails_as_documented)
+{
+	TMPDIR_AUTO(td);
+	const char *const files[] = {
+		"tests/chk.c",
+		H
+		"TEST(chk, str_null_eq) { EXPECT_STR_EQ(NULL, NULL); }\n"
+		"TEST(chk, str_null_vs_value) { const char *n = NULL; EXPECT_STR_EQ(n, \"a\"); }\n"
+		"TEST(chk, str_ne) { EXPECT_STR_NE(\"a\", \"b\"); }\n"
+		"TEST(chk, str_ne_fail) { EXPECT_STR_NE(\"a\", \"a\"); }\n"
+		"TEST(chk, contains_null) { const char *n = NULL; EXPECT_STR_CONTAINS(n, \"a\"); }\n"
+		"TEST(chk, mem) { EXPECT_MEM_EQ(\"abc\", \"abd\", 2); }\n"
+		"TEST(chk, mem_fail) { EXPECT_MEM_EQ(\"abc\", \"abd\", 3); }\n"
+		"TEST(chk, order) {\n"
+		"    EXPECT_LT(1, 2); EXPECT_LE(2, 2); EXPECT_GT(3, 2); EXPECT_GE(3, 3); EXPECT_NE(1, 2);\n"
+		"}\n"
+		"TEST(chk, order_fail) { EXPECT_GT(1, 2); }\n"
+		"TEST(chk, ptr) { int x = 0; EXPECT_PTR_EQ(&x, &x); EXPECT_NOT_NULL(&x); EXPECT_NULL(NULL); }\n"
+		"TEST(chk, ptr_fail) { int x = 0; EXPECT_NULL(&x); }\n"
+		"TEST(chk, false_fail) { EXPECT_FALSE(1); }\n"
+		"TEST(chk, fail_msg) { TEST_FAIL(\"value %d\", 42); }\n"
+		"TEST(chk, escaped) { TEST_FAIL(\"a\\tb\\nc\"); }\n",
+		NULL,
+	};
+	arena_scratch(a, 16 * 1024);
+	TestOptions opts = {.profile = "debug"};
+	TestSummary s;
+	ASSERT_RESULT_OK(run_files_of(td.path, files, &opts, &a, &s));
+	const FileResult *f = &s.files[0];
+
+	static const char *const PASSING[] = {
+		"chk.str_null_eq", "chk.str_ne", "chk.mem", "chk.order", "chk.ptr"
+	};
+	for (usize i = 0; i < sizeof(PASSING) / sizeof(PASSING[0]); ++i) {
+		const CaseResult *c = case_named(f, PASSING[i]);
+		ASSERT_NOT_NULL(c);
+		EXPECT_EQ(c->status, CASE_PASSED);
+	}
+	ASSERT_EQ(s.passed, 5);
+	ASSERT_EQ(s.failed, 9);
+
+	ASSERT_STR_EQ(case_named(f, "chk.fail_msg")->failures[0].message, "value 42");
+	// Tabs and newlines would break the report's lines; they arrive as spaces.
+	ASSERT_STR_EQ(case_named(f, "chk.escaped")->failures[0].message, "a b c");
+	ASSERT_STR_CONTAINS(case_named(f, "chk.str_null_vs_value")->failures[0].message, "(null)");
+}
+
+TEST(TestRun, cases_keep_declaration_order)
+{
+	TMPDIR_AUTO(td);
+	const char *const files[] = {
+		"tests/order.c", H "TEST(order, z) { }\nTEST(order, m) { }\nTEST(order, a) { }\n", NULL
+	};
+	arena_scratch(a, 16 * 1024);
+	TestOptions opts = {.profile = "debug"};
+	TestSummary s;
+	ASSERT_RESULT_OK(run_files_of(td.path, files, &opts, &a, &s));
+	ASSERT_EQ(s.files[0].num_cases, 3);
+	ASSERT_STR_EQ(s.files[0].cases[0].id, "order.z");
+	ASSERT_STR_EQ(s.files[0].cases[1].id, "order.m");
+	ASSERT_STR_EQ(s.files[0].cases[2].id, "order.a");
+}
+
+TEST(TestRun, parallel_files_keep_their_own_results)
+{
+	TMPDIR_AUTO(td);
+	arena_scratch(a, 16 * 1024);
+	const char *files[2 * 6 + 1];
+	for (i32 i = 0; i < 6; ++i) {
+		files[2 * i] = rnstr_sprintf(&a, "tests/f%d.c", i);
+		// Odd files fail, so a mix-up between files would show.
+		files[2 * i + 1] =
+			rnstr_sprintf(&a, H "TEST(f%d, only) { ASSERT_EQ(%d %% 2, 0); }\n", i, i);
+	}
+	files[12] = NULL;
+	TestOptions opts = {.profile = "debug", .jobs = 3};
+	TestSummary s;
+	ASSERT_RESULT_OK(run_files_of(td.path, files, &opts, &a, &s));
+
+	ASSERT_EQ(s.num_files, 6);
+	ASSERT_EQ(s.passed, 3);
+	ASSERT_EQ(s.failed, 3);
+	for (usize i = 0; i < s.num_files; ++i) {
+		const FileResult *f = &s.files[i];
+		const char *stem = path_basename(f->bin->path);
+		ASSERT_EQ(f->num_cases, 1);
+		ASSERT_STR_EQ(f->cases[0].id, rnstr_sprintf(&a, "%s.only", stem));
+		i32 n = atoi(stem + 1);
+		EXPECT_EQ(f->cases[0].status, n % 2 ? CASE_FAILED : CASE_PASSED);
+	}
+}
+
+TEST(TestRun, args_that_look_like_runner_flags_reach_the_tests)
+{
+	TMPDIR_AUTO(td);
+	const char *const files[] = {
+		"tests/args.c",
+		H
+		"TEST(args, raw) {\n"
+		"    ASSERT_EQ(nour_test_argc(), 3);\n"
+		"    ASSERT_STR_EQ(nour_test_argv()[0], \"--list\");\n"
+		"    ASSERT_STR_EQ(nour_test_argv()[1], \"--filter\");\n"
+		"    ASSERT_STR_EQ(nour_test_argv()[2], \"--\");\n"
+		"}\n",
+		NULL,
+	};
+	arena_scratch(a, 16 * 1024);
+	TestOptions opts = {
+		.profile = "debug",
+		.args	 = (const char *const[]){"--list", "--filter", "--", NULL},
+	};
+	TestSummary s;
+	ASSERT_RESULT_OK(run_files_of(td.path, files, &opts, &a, &s));
+	ASSERT_EQ(s.passed, 1);
+}

@@ -2,6 +2,7 @@
 #include "support.h"
 #include "arena.h"
 #include "builder.h"
+#include "cache.h"
 #include "fs.h"
 #include "nour.h"
 #include "types.h"
@@ -270,4 +271,222 @@ TEST(Runner, runs_alone_and_filters)
 	ASSERT_FALSE(run_sh(
 		"cd '%s' && build/debug/tests/unit/test_cases --filter cases.args -- x >out", td.path
 	));
+}
+
+/* ─── Build edge cases ─── */
+
+#define PROJECT_WITH(...)                         \
+	Project proj = {                              \
+		.name	 = "P",                           \
+		.cc		 = w.cc,                          \
+		.targets = (void *[]){&vec, &app, NULL},  \
+		.tests	 = (void *[]){__VA_ARGS__, NULL}, \
+	}
+
+TEST(TestBuild, shared_library_dependency_runs_from_the_tests_dir)
+{
+	TMPDIR_AUTO(td);
+	write_test_file(td.path, "lib/val.c", "int val(void) { return 7; }\n");
+	write_test_file(
+		td.path, "tests/test_val.c",
+		"#include <nour/test.h>\nint val(void);\nTEST(val, seven) { ASSERT_EQ(val(), 7); }\n"
+	);
+	Library val = {
+		.kind	 = T_LIBRARY,
+		.name	 = "val",
+		.type	 = SHARED,
+		.sources = (const char *[]){"lib/*.c", NULL},
+	};
+	Test unit = {
+		.kind	 = T_TEST,
+		.name	 = "unit",
+		.sources = (const char *[]){"tests/test_*.c", NULL},
+		.deps	 = (void *[]){&val, NULL},
+	};
+	Project proj = {
+		.name = "P", .targets = (void *[]){&val, NULL}, .tests = (void *[]){&unit, NULL}
+	};
+
+	arena_scratch(a, 4096);
+	TestBinaries bins = {0};
+	ASSERT_RESULT_OK(build_unit(&proj, td.path, &bins, &a));
+	// One directory deeper than the library: found through the rpath.
+	ASSERT_TRUE(run_sh("cd '%s' && build/debug/tests/unit/test_val >/dev/null", td.path));
+}
+
+TEST(TestBuild, helper_modules_and_default_root)
+{
+	TMPDIR_AUTO(td);
+	LoggingCc w = logging_cc(td.path);
+	// No .root: src/main.c is the conventional one, and is left out of the tests.
+	write_test_file(
+		td.path, "src/main.c", "#include \"calc.h\"\nint main(void) { return calc(); }\n"
+	);
+	write_test_file(td.path, "src/calc.h", "int calc(void);\n");
+	write_test_file(td.path, "src/calc.c", "#include \"calc.h\"\nint calc(void) { return 0; }\n");
+	write_test_file(td.path, "helpers/help.h", "int helper(void);\n");
+	write_test_file(td.path, "helpers/help.c", "int helper(void) { return 1; }\n");
+	for (i32 i = 0; i < 2; ++i) {
+		char name[32];
+		snprintf(name, sizeof(name), "tests/test_%d.c", i);
+		// calc.h comes from the app's private includes, help.h from the module's.
+		write_test_file(
+			td.path, name,
+			"#include <nour/test.h>\n#include \"calc.h\"\n#include \"help.h\"\n"
+			"TEST(mix, both) { ASSERT_EQ(calc() + helper(), 1); }\n"
+		);
+	}
+	Module helpers = {
+		.name	  = "helpers",
+		.sources  = (const char *[]){"helpers/*.c", NULL},
+		.includes = (const char *[]){"helpers", NULL},
+	};
+	Executable app = {
+		.kind	  = T_EXECUTABLE,
+		.name	  = "app",
+		.sources  = (const char *[]){"src/*.c", NULL},
+		.includes = (const char *[]){"src", NULL},
+	};
+	Test unit = {
+		.kind	 = T_TEST,
+		.name	 = "unit",
+		.sources = (const char *[]){"tests/test_*.c", NULL},
+		.mods	 = (Module *[]){&helpers, NULL},
+		.deps	 = (void *[]){&app, NULL},
+	};
+	Project proj = {
+		.name	 = "P",
+		.cc		 = w.cc,
+		.targets = (void *[]){&app, NULL},
+		.tests	 = (void *[]){&unit, NULL},
+	};
+
+	arena_scratch(a, 4096);
+	TestBinaries bins = {0};
+	ASSERT_RESULT_OK(build_unit(&proj, td.path, &bins, &a));
+	ASSERT_EQ(run_built(td.path, "build/debug/tests/unit/test_0"), 0);
+	ASSERT_EQ(run_built(td.path, "build/debug/tests/unit/test_1"), 0);
+
+	// help.c, calc.c and the runner once, plus each test file; main.c never.
+	CcCalls c = cc_calls(&w);
+	ASSERT_EQ(c.compiles, 5);
+	ASSERT_EQ(c.links, 2);
+}
+
+TEST(TestBuild, header_edit_and_new_file_rebuild_only_what_they_touch)
+{
+	TMPDIR_AUTO(td);
+	LoggingCc w = logging_cc(td.path);
+	APP_WITH_TESTS(td.path);
+	PROJECT_WITH(&unit);
+	arena_scratch(a, 4096);
+	TestBinaries bins = {0};
+	ASSERT_RESULT_OK(build_unit(&proj, td.path, &bins, &a));
+	CcCalls first = cc_calls(&w);
+
+	// vec.h is included by calc.c (shared by both binaries) and test_vec.c.
+	write_test_file(td.path, "lib/vec.h", "// edited\nint vec_len(void);\n");
+	ASSERT_RESULT_OK(build_unit(&proj, td.path, &bins, &a));
+	CcCalls second = cc_calls(&w);
+	ASSERT_EQ(second.compiles, first.compiles + 2);
+	ASSERT_EQ(second.links, first.links + 2);
+
+	write_test_file(
+		td.path, "tests/test_new.c", "#include <nour/test.h>\nTEST(new, one) { ASSERT_TRUE(1); }\n"
+	);
+	ASSERT_RESULT_OK(build_unit(&proj, td.path, &bins, &a));
+	CcCalls third = cc_calls(&w);
+	ASSERT_EQ(bins.count, 3);
+	ASSERT_EQ(third.compiles, second.compiles + 1);
+	ASSERT_EQ(third.links, second.links + 1);
+}
+
+TEST(TestBuild, release_profile_builds_apart)
+{
+	TMPDIR_AUTO(td);
+	APP_WITH_TESTS(td.path);
+	Project proj = {
+		.name	 = "P",
+		.targets = (void *[]){&vec, &app, NULL},
+		.tests	 = (void *[]){&unit, NULL},
+	};
+	arena_scratch(a, 4096);
+	TestBinaries bins = {0};
+	Result r;
+	TEST_SILENT(r = build_tests(&proj, td.path, NULL, "release", &a, &bins));
+	ASSERT_RESULT_OK(r);
+	ASSERT_STR_CONTAINS(bins.items[0].path, "build/release/tests/unit/test_calc");
+	ASSERT_EQ(run_built(td.path, "build/release/tests/unit/test_calc"), 0);
+	ASSERT_FALSE(access(rnstr_path(&a, td.path, "build/debug", NULL), F_OK) == 0);
+}
+
+TEST(TestBuild, gc_keeps_what_the_last_test_build_used)
+{
+	TMPDIR_AUTO(td);
+	LoggingCc w = logging_cc(td.path);
+	APP_WITH_TESTS(td.path);
+	PROJECT_WITH(&unit);
+	arena_scratch(a, 4096);
+	TestBinaries bins = {0};
+	ASSERT_RESULT_OK(build_unit(&proj, td.path, &bins, &a));
+	write_test_file(
+		td.path, "tests/test_vec.c",
+		"#include <nour/test.h>\n#include \"vec.h\"\nTEST(vec, len) { EXPECT_GT(vec_len(), 0); }\n"
+	);
+	ASSERT_RESULT_OK(build_unit(&proj, td.path, &bins, &a));
+	CcCalls before = cc_calls(&w);
+
+	// The old test_vec object and link are gone; everything current is kept.
+	usize removed = 0;
+	ASSERT_RESULT_OK(cache_gc(td.path, &removed));
+	ASSERT_GT(removed, 0);
+	ASSERT_RESULT_OK(build_unit(&proj, td.path, &bins, &a));
+	CcCalls after = cc_calls(&w);
+	ASSERT_EQ(after.compiles, before.compiles);
+	ASSERT_EQ(after.links, before.links);
+	ASSERT_EQ(run_built(td.path, "build/debug/tests/unit/test_vec"), 0);
+}
+
+TEST(TestBuild, only_the_named_test_is_built)
+{
+	TMPDIR_AUTO(td);
+	LoggingCc w = logging_cc(td.path);
+	APP_WITH_TESTS(td.path);
+	Test calc_only = {
+		.kind	 = T_TEST,
+		.name	 = "calc_only",
+		.sources = (const char *[]){"tests/test_calc.c", NULL},
+		.deps	 = (void *[]){&app, NULL},
+	};
+	PROJECT_WITH(&unit, &calc_only);
+	arena_scratch(a, 4096);
+	TestBinaries bins = {0};
+	Result r;
+	TEST_SILENT(r = build_tests(&proj, td.path, "calc_only", "debug", &a, &bins));
+	ASSERT_RESULT_OK(r);
+	ASSERT_EQ(bins.count, 1);
+	ASSERT_TRUE(bins.items[0].test == &calc_only);
+	ASSERT_EQ(cc_calls(&w).links, 1);
+	ASSERT_FALSE(access(rnstr_path(&a, td.path, "build/debug/tests/unit", NULL), F_OK) == 0);
+}
+
+TEST(TestBuild, missing_or_unmatched_sources_are_errors)
+{
+	TMPDIR_AUTO(td);
+	Test	none = {.kind = T_TEST, .name = "none"};
+	Project proj = {.name = "P", .tests = (void *[]){&none, NULL}};
+	arena_scratch(a, 4096);
+	TestBinaries bins = {0};
+
+	Result r;
+	TEST_SILENT(r = build_tests(&proj, td.path, NULL, "debug", &a, &bins));
+	ASSERT_FALSE(r.ok);
+	ASSERT_STR_CONTAINS(r.error, "'none' has no sources specified");
+	result_free(&r);
+
+	none.sources = (const char *[]){"tests/*.c", NULL};
+	TEST_SILENT(r = build_tests(&proj, td.path, NULL, "debug", &a, &bins));
+	ASSERT_FALSE(r.ok);
+	ASSERT_STR_CONTAINS(r.error, "no files found matching 'tests/*.c'");
+	result_free(&r);
 }
