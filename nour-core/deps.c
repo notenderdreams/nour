@@ -78,7 +78,7 @@ static Result build_graph(const Project *proj, Arena *a, DepGraph *out_graph)
 	for (usize i = 0; i < total_targets; ++i) {
 		const char *ni = out_graph->nodes[i]->target->name;
 		if (!ni)
-			return Err("target declaration at index %zu has no name", i);
+			return Err(ERR_TARGET_UNNAMED, i);
 		for (usize j = i + 1; j < total_targets; ++j) {
 			const char *nj = out_graph->nodes[j]->target->name;
 			if (nj && strcmp(ni, nj) == 0) {

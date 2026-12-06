@@ -59,15 +59,12 @@ Result generate_config_header(
 		tgt_kind, prof_str, prof_upper, nour_debug, nour_release
 	);
 
-	FILE *existing = fopen(header_path, "r");
-	if (existing) {
-		defer(fclose, existing);
-		char existing_buf[2048];
-		usize n = fread(existing_buf, 1, sizeof(existing_buf) - 1, existing);
-		existing_buf[n] = '\0';
-		if (n == strlen(content) && strcmp(existing_buf, content) == 0) {
-			return Ok(NULL);
-		}
+	// Left alone when unchanged, so its timestamp does not move.
+	char *existing = NULL;
+	Result read = fs_read_file(&a, header_path, &existing);
+	result_free(&read); // a missing header is simply written
+	if (read.ok && strcmp(existing, content) == 0) {
+		return Ok(NULL);
 	}
 
 	// Renamed into place so a concurrent build never reads a half-written header.
@@ -79,20 +76,16 @@ static const char *resolve_executable_root(const Executable *exe, const char *pr
 	arena_scratch(a, 512);
 
 	if (exe->root && exe->root[0]) {
-		const char *path = rnstr_sprintf(&a, "%s/%s", project_dir, exe->root);
-		if (!fs_file_exists(path))
-			return NULL;
-		return exe->root;
+		return fs_file_exists(rnstr_path(&a, project_dir, exe->root, NULL)) ? exe->root : NULL;
 	}
 
-	const char *src_main = rnstr_sprintf(&a, "%s/src/main.c", project_dir);
-	if (fs_file_exists(src_main))
-		return "src/main.c";
-
-	const char *main_c = rnstr_sprintf(&a, "%s/main.c", project_dir);
-	if (fs_file_exists(main_c))
-		return "main.c";
-
+	// Without one, the conventional entry points, in order.
+	static const char *const DEFAULT_ROOTS[] = {"src/main.c", "main.c"};
+	for (usize i = 0; i < sizeof(DEFAULT_ROOTS) / sizeof(DEFAULT_ROOTS[0]); ++i) {
+		if (fs_file_exists(rnstr_path(&a, project_dir, DEFAULT_ROOTS[i], NULL))) {
+			return DEFAULT_ROOTS[i];
+		}
+	}
 	return NULL;
 }
 
@@ -115,52 +108,43 @@ collect_module_includes(Arena *a, const Module *mod, const char *project_dir, us
 	}
 }
 
-// Resolved source paths of one target.
+// Resolved source paths of one target, held in the build's arena.
 typedef struct {
 	const char **items;
 	usize		 count;
 	usize		 cap;
 } StrList;
 
-static void strlist_free(StrList *l)
-{
-	free(l->items);
-	l->items = NULL;
-	l->count = 0;
-	l->cap = 0;
-}
-
-static bool strlist_push(Arena *a, StrList *l, const char *s)
+static Result strlist_push(Arena *a, StrList *l, const char *s)
 {
 	if (l->count == l->cap) {
-		usize ncap = l->cap ? l->cap * 2 : 32;
-		const char **ni = realloc(l->items, ncap * sizeof(const char *));
-		if (!ni)
-			return false;
-		l->items = ni;
-		l->cap = ncap;
+		usize cap = l->cap ? l->cap * 2 : 32;
+		const char **items = arena_alloc(a, cap * sizeof(*items));
+		if (!items) {
+			return Err(ERR_OUT_OF_MEMORY, (int)(cap * sizeof(*items)));
+		}
+		if (l->count) {
+			memcpy(items, l->items, l->count * sizeof(*items));
+		}
+		l->items = items;
+		l->cap = cap;
 	}
 	l->items[l->count++] = rnstr_dup(a, s);
-	return true;
+	return Ok(NULL);
 }
 
 static Result collect_glob(
 	Arena *a, const char *project_dir, const char *src, ErrorCode no_match, const char *owner,
 	StrList *src_list
 ) {
-	char pattern[PATH_MAX];
-	snprintf(pattern, sizeof(pattern), "%s/%s", project_dir, src);
-
 	glob_t g;
-	if (glob(pattern, 0, NULL, &g)) {
+	if (glob(rnstr_path(a, project_dir, src, NULL), 0, NULL, &g)) {
 		return Err(no_match, owner, src);
 	}
 	defer(globfree, &g);
 
 	for (usize k = 0; k < (usize)g.gl_pathc; ++k) {
-		if (!strlist_push(a, src_list, g.gl_pathv[k])) {
-			return Err(ERR_OUT_OF_MEMORY, (int)sizeof(char *));
-		}
+		Try(strlist_push(a, src_list, g.gl_pathv[k]));
 	}
 	return Ok(NULL);
 }
@@ -451,7 +435,7 @@ static Result build_library(
 
 	arena_scratch(a, 16 * 1024);
 
-	StrList srcs __attribute__((cleanup(strlist_free))) = {0};
+	StrList srcs = {0};
 	Try(collect_target_sources(&a, lib->name, lib->sources, lib->mods, env->project_dir, &srcs));
 	if (!srcs.count) {
 		return Err(ERR_TARGET_ZERO_SOURCES, lib->name);
@@ -516,7 +500,7 @@ static Result build_executable(
 
 	arena_scratch(a, 16 * 1024);
 
-	StrList srcs __attribute__((cleanup(strlist_free))) = {0};
+	StrList srcs = {0};
 	Try(collect_target_sources(&a, exe->name, exe->sources, exe->mods, env->project_dir, &srcs));
 
 	// If the root wasn't already matched by a glob, append it.
@@ -526,8 +510,8 @@ static Result build_executable(
 		for (usize k = 0; k < srcs.count && !found; ++k) {
 			found = strcmp(srcs.items[k], full_root_path) == 0;
 		}
-		if (!found && !strlist_push(&a, &srcs, full_root_path)) {
-			return Err(ERR_OUT_OF_MEMORY, (int)sizeof(char *));
+		if (!found) {
+			Try(strlist_push(&a, &srcs, full_root_path));
 		}
 	}
 
@@ -567,7 +551,7 @@ Result build_target(
 	// Profiles label directories and shell commands — forbid anything
 	// that could inject into either.
 	if (profile && profile[0] && !is_valid_profile(profile)) {
-		return Err("invalid profile name '%s'", profile);
+		return Err(ERR_INVALID_PROFILE, profile);
 	}
 
 	// Normalize to an absolute path so source, object and output paths do not

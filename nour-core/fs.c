@@ -132,6 +132,15 @@ bool fs_mtime(const char *path, struct timespec *out)
 	return true;
 }
 
+bool fs_is_up_to_date(const char *output, const char *input)
+{
+	struct timespec out, in;
+	if (!fs_mtime(output, &out) || !fs_mtime(input, &in)) {
+		return false;
+	}
+	return out.tv_sec > in.tv_sec || (out.tv_sec == in.tv_sec && out.tv_nsec >= in.tv_nsec);
+}
+
 Result fs_read_file(Arena *a, const char *path, char **out)
 {
 	FILE *f = fopen(path, "rb");

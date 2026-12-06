@@ -113,7 +113,7 @@ static Result scaffold_project(const char *name, const char *base_dir)
 Result cmd_new(Context *ctx)
 {
 	if (ctx->n_args < 1) {
-		return Err("'new' requires a project name. Usage: %s new <name>", ctx->cli->name);
+		return Err(ERR_MISSING_NAME, "new", ctx->cli->name, "new");
 	}
 
 	const char *project_name = ctx->args[0];
@@ -180,169 +180,144 @@ static const char *resolve_profile(Context *ctx)
 	return is_release ? "release" : "debug";
 }
 
-static Result execute_project_build(
-	const char *project_dir, const char *target_name, const char *profile, char *out_bin,
-	usize out_bin_cap
-) {
-	arena_scratch(a, 8192);
+typedef struct {
+	f64 preprocess_ms;
+	f64 load_ms;
+} ManifestTiming;
 
-	const char *nour_path = rnstr_sprintf(&a, "%s/project.nour", project_dir);
-	const char *dot_nour_dir = rnstr_sprintf(&a, "%s/.nour", project_dir);
-	const char *c_path = rnstr_sprintf(&a, "%s/.nour/project.nour.c", project_dir);
-	const char *so_path = rnstr_sprintf(&a, "%s/.nour/libnour.so", project_dir);
-
+/* Preprocesses project.nour into .nour/project.nour.c and compiles that into
+ * .nour/libnour.so. Each is rewritten only when it changes, so repeated
+ * commands keep the shared object and skip the compile. */
+static Result
+prepare_manifest(Arena *a, const char *project_dir, ManifestTiming *timing, const char **out_so)
+{
+	const char *nour_path = rnstr_path(a, project_dir, "project.nour", NULL);
 	if (!fs_file_exists(nour_path)) {
 		return Err(ERR_FILE_NOT_FOUND, nour_path);
 	}
+	const char *dot_nour = rnstr_path(a, project_dir, ".nour", NULL);
+	const char *c_path = rnstr_path(a, dot_nour, "project.nour.c", NULL);
+	const char *so_path = rnstr_path(a, dot_nour, "libnour.so", NULL);
+	Try(fs_create_dir(dot_nour));
 
-	f64 total_start = time_ms();
-	Try(fs_create_dir(dot_nour_dir));
+	f64 start = time_ms();
+	char *generated = NULL;
+	Try(preprocess_file(nour_path, &generated));
+	defer(free, generated);
 
-	f64 t0 = time_ms();
-
-	// Preprocess to a scratch file and only replace the manifest .c when its
-	// content actually changed; likewise, skip recompiling the shared object
-	// when it is newer than the manifest source. This keeps the dlopen cache
-	// warm so repeated commands don't pay the compile+link tax every time.
-	const char *tmp_c_path = rnstr_sprintf(&a, "%s.tmp", c_path);
-	Try(preprocess(nour_path, tmp_c_path));
-
-	bool c_changed = true;
-	{
-		char buf_a[4096], buf_b[4096];
-		FILE *fa = fopen(c_path, "rb");
-		FILE *fb = fopen(tmp_c_path, "rb");
-		if (fa) {
-			defer(fclose, fa);
-			if (fb) {
-				defer(fclose, fb);
-				bool equal = true;
-				for (;;) {
-					usize na = fread(buf_a, 1, sizeof(buf_a), fa);
-					usize nb = fread(buf_b, 1, sizeof(buf_b), fb);
-					if (na != nb || memcmp(buf_a, buf_b, na) != 0) {
-						equal = (na == 0 && nb == 0);
-						break;
-					}
-					if (na == 0) {
-						break;
-					}
-				}
-				c_changed = !equal;
-			}
-		}
+	char *existing = NULL;
+	Result read = fs_read_file(a, c_path, &existing);
+	result_free(&read); // a missing file is simply written
+	bool changed = !read.ok || strcmp(existing, generated) != 0;
+	if (changed) {
+		Try(fs_write_file_atomic(a, c_path, generated));
 	}
+	timing->preprocess_ms = time_ms() - start;
 
-	if (c_changed) {
-		if (rename(tmp_c_path, c_path) != 0) {
-			return Err("failed to update manifest '%s'", c_path);
-		}
-	} else {
-		remove(tmp_c_path);
-	}
-	f64 pre_ms = time_ms() - t0;
-
-	bool needs_compile = c_changed || !fs_file_exists(so_path);
-	if (!needs_compile) {
-		struct stat st_c, st_so;
-		if (stat(so_path, &st_so) == 0 && stat(c_path, &st_c) == 0 &&
-			st_so.st_mtime >= st_c.st_mtime) {
-			needs_compile = false;
-		} else {
-			needs_compile = true;
-		}
-	}
-
-	t0 = time_ms();
-	if (needs_compile) {
+	start = time_ms();
+	if (changed || !fs_is_up_to_date(so_path, c_path)) {
 		Try(compile_manifest(c_path, so_path));
 	}
-	f64 comp_ms = time_ms() - t0;
+	timing->load_ms = time_ms() - start;
+
+	*out_so = so_path;
+	return Ok(NULL);
+}
+
+// The target named `name`; `*out` stays NULL when no name is given.
+static Result find_target(const Project *proj, const char *name, Target **out)
+{
+	*out = NULL;
+	if (!name || !name[0]) {
+		return Ok(NULL);
+	}
+	for (void **t = proj->targets; t && *t; ++t) {
+		if (strcmp(((Target *)*t)->name, name) == 0) {
+			*out = (Target *)*t;
+			return Ok(NULL);
+		}
+	}
+	return Err(ERR_TARGET_NOT_FOUND, name, proj->name);
+}
+
+// What `nour clean` removes besides .nour itself. Best effort: a build is not
+// failed for it.
+static void record_clean_list(Arena *a, const char *project_dir, const Project *proj)
+{
+	const char *path = rnstr_path(a, project_dir, ".nour", "clean", NULL);
+	Result r = fs_write_file(path, rnstr_sprintf(a, "%s\n.nour\n", project_build_dir(proj)));
+	result_free(&r);
+}
+
+/* The executable `nour run` starts: the named target, or the project's only
+ * executable. `*out_bin` stays NULL when there is none. */
+static Result run_target_path(
+	Arena *a, const Project *proj, const char *project_dir, const char *profile,
+	const Target *named, const char **out_bin
+) {
+	*out_bin		   = NULL;
+	const char *target = named ? named->name : NULL;
+	if (!target) {
+		usize executables = 0;
+		for (void **t = proj->targets; t && *t; ++t) {
+			if (((Target *)*t)->kind == T_EXECUTABLE) {
+				executables++;
+				target = ((Target *)*t)->name;
+			}
+		}
+		if (executables > 1) {
+			return Err(ERR_AMBIGUOUS_EXEC, proj->name);
+		}
+	}
+	if (target) {
+		char out_dir[128];
+		project_out_dir(out_dir, sizeof(out_dir), proj, profile);
+		*out_bin = rnstr_path(a, project_dir, out_dir, target, NULL);
+	}
+	return Ok(NULL);
+}
+
+/* Builds the project. With `out_bin`, also resolves the executable to run, held
+ * in `a`. */
+static Result execute_project_build(
+	Arena *a, const char *project_dir, const char *target_name, const char *profile,
+	const char **out_bin
+) {
+	f64 total_start = time_ms();
+
+	ManifestTiming timing;
+	const char *so_path = NULL;
+	Try(prepare_manifest(a, project_dir, &timing, &so_path));
 
 	Project *proj = Unwrap(load_manifest(so_path));
 	defer(unload_manifest);
 
-	Target *matched_target = NULL;
-	if (target_name && target_name[0]) {
-		if (proj->targets) {
-			for (void **t = proj->targets; *t; ++t) {
-				Target *tgt = (Target *)*t;
-				if (strcmp(tgt->name, target_name) == 0) {
-					matched_target = tgt;
-					break;
-				}
-			}
-		}
-		if (!matched_target) {
-			return Err(ERR_TARGET_NOT_FOUND, target_name, proj->name);
-		}
-		if (out_bin && matched_target->kind != T_EXECUTABLE) {
-			return Err(ERR_NOT_EXECUTABLE, target_name);
-		}
+	Target *named = NULL;
+	Try(find_target(proj, target_name, &named));
+	if (named && out_bin && named->kind != T_EXECUTABLE) {
+		return Err(ERR_NOT_EXECUTABLE, target_name);
 	}
 
 	printf(
 		"\n  %s%sBuilding%s %s%s%s v%s [%s]\n", th.bold, th.teal, th.reset, th.white, proj->name,
-		th.reset, proj->version ? proj->version : NOUR_VERSION, profile ? profile : "debug"
+		th.reset, proj->version ? proj->version : NOUR_VERSION, profile_name(profile)
 	);
+	ui_tree_step(false, "preprocess manifest", timing.preprocess_ms);
+	ui_tree_step(false, "load manifest [libnour.so]", timing.load_ms);
 
-	ui_tree_step(false, "preprocess manifest", pre_ms);
-	ui_tree_step(false, "load manifest [libnour.so]", comp_ms);
+	f64 start = time_ms();
+	Try(build_target(proj, project_dir, target_name, profile));
+	ui_tree_step(true, "compile targets", time_ms() - start);
 
-	t0 = time_ms();
-	Result res = build_target(proj, project_dir, target_name, profile);
-	f64 build_ms = time_ms() - t0;
-
-	if (!res.ok) {
-		return res;
-	}
-
-	ui_tree_step(true, "compile targets", build_ms);
-
-	f64 total_duration = time_ms() - total_start;
-	char dur_str[32];
-	ui_format_duration(dur_str, sizeof(dur_str), total_duration);
+	char duration[32];
+	ui_format_duration(duration, sizeof(duration), time_ms() - total_start);
 	printf("\n");
-	ui_success("Finished build in %s", dur_str);
+	ui_success("Finished build in %s", duration);
 
-	// Record clean manifest in .nour directory
-	const char *clean_file = rnstr_sprintf(&a, "%s/.nour/clean", project_dir);
-	FILE *cf = fopen(clean_file, "w");
-	if (cf) {
-		defer(fclose, cf);
-		fprintf(cf, "%s\n.nour\n", project_build_dir(proj));
+	record_clean_list(a, project_dir, proj);
+	if (out_bin) {
+		Try(run_target_path(a, proj, project_dir, profile, named, out_bin));
 	}
-
-	if (out_bin && out_bin_cap > 0) {
-		out_bin[0] = '\0';
-		char out_dir_buf[128];
-		project_out_dir(out_dir_buf, sizeof(out_dir_buf), proj, profile);
-		const char *bdir = out_dir_buf;
-		const char *resolved_target = NULL;
-
-		if (matched_target) {
-			resolved_target = matched_target->name;
-		} else if (proj->targets) {
-			usize exec_count = 0;
-			for (void **t = proj->targets; *t; ++t) {
-				Target *tgt = (Target *)*t;
-				if (tgt->kind == T_EXECUTABLE) {
-					exec_count++;
-					resolved_target = tgt->name;
-				}
-			}
-			if (exec_count > 1) {
-				return Err(ERR_AMBIGUOUS_EXEC, proj->name);
-			}
-		}
-
-		if (resolved_target) {
-			const char *bin_path = rnstr_path(&a, project_dir, bdir, resolved_target, NULL);
-			strncpy(out_bin, bin_path, out_bin_cap - 1);
-			out_bin[out_bin_cap - 1] = '\0';
-		}
-	}
-
 	return Ok(NULL);
 }
 
@@ -354,8 +329,9 @@ Result cmd_build(Context *ctx)
 	if (ctx->n_args > 0)
 		project_dir = ctx->args[0];
 
+	arena_scratch(a, 4096);
 	return execute_project_build(
-		project_dir, (target_name && target_name[0]) ? target_name : NULL, profile, NULL, 0
+		&a, project_dir, (target_name && target_name[0]) ? target_name : NULL, profile, NULL
 	);
 }
 
@@ -369,29 +345,18 @@ Result cmd_run(Context *ctx)
 		project_dir = ctx->args[0];
 	}
 
-	char bin_path[PATH_MAX] = {0};
-	Try(execute_project_build(project_dir, target_name, profile, bin_path, sizeof(bin_path)));
-
-	if (!bin_path[0]) {
+	arena_scratch(a, 4096);
+	const char *bin_path = NULL;
+	Try(execute_project_build(&a, project_dir, target_name, profile, &bin_path));
+	if (!bin_path) {
 		return Err(ERR_NO_EXE_TARGET, project_dir);
 	}
 
-	arena_scratch(a, 2048);
 	strbuf_open(&a);
-	strbuf_printf(&a, "\"%s\"", bin_path);
-
+	strbuf_append(&a, sh_quote(&a, bin_path));
 	for (u32 i = 0; i < ctx->n_forwarded; ++i) {
-		const char *arg = ctx->forwarded_args[i];
-		strbuf_append(&a, " \"");
-		for (const char *p = arg; *p; ++p) {
-			if (*p == '"' || *p == '\\' || *p == '$' || *p == '`') {
-				strbuf_putc(&a, '\\');
-			}
-			strbuf_putc(&a, *p);
-		}
-		strbuf_putc(&a, '"');
+		strbuf_printf(&a, " %s", sh_quote(&a, ctx->forwarded_args[i]));
 	}
-
 	const char *cmd_line = strbuf_finish(&a);
 	ui_running(cmd_line);
 	i32 ret = system(cmd_line);
@@ -425,6 +390,20 @@ static bool is_safe_rel_path(const char *rel)
 	return true;
 }
 
+// Removes `path` and reports it. A failure is counted, not fatal: one locked
+// file must not stop the rest of the clean.
+static void remove_reported(const char *path, usize *failures)
+{
+	bool is_dir = fs_dir_exists(path);
+	Result r = is_dir ? fs_remove_dir(path) : fs_remove_file(path);
+	if (r.ok) {
+		ui_status("Removed", "%s%s", path, is_dir ? "/" : "");
+	} else {
+		(*failures)++;
+		result_free(&r);
+	}
+}
+
 Result cmd_clean(Context *ctx)
 {
 	const char *project_dir = flag(ctx, "dir", ".");
@@ -432,69 +411,42 @@ Result cmd_clean(Context *ctx)
 		project_dir = ctx->args[0];
 
 	arena_scratch(a, 4096);
-
 	usize failures = 0;
 
-	const char *clean_manifest = rnstr_sprintf(&a, "%s/.nour/clean", project_dir);
-	FILE *f = fopen(clean_manifest, "r");
-	if (f) {
-		defer(fclose, f);
-		char entry[PATH_MAX];
-		while (fgets(entry, sizeof(entry), f)) {
-			StrView trimmed = sv_trim(sv_fromc(entry));
-			if (sv_empty(trimmed))
-				continue;
+	// The build directories the last build recorded.
+	char *listed = NULL;
+	Result read = fs_read_file(&a, rnstr_path(&a, project_dir, ".nour", "clean", NULL), &listed);
+	result_free(&read); // nothing recorded: nothing listed to remove
+	StrView rest = sv_fromc(read.ok ? listed : "");
+	while (!sv_empty(rest)) {
+		StrView line;
+		sv_split(rest, '\n', &line, &rest);
+		line = sv_trim(line);
+		if (sv_empty(line)) {
+			continue;
+		}
 
-			char *rel = rnstr_sprintf(&a, "%.*s", (int)trimmed.len, trimmed.data);
-			if (!is_safe_rel_path(rel)) {
-				return Err("refusing to remove unsafe path '%s' listed in clean", rel);
-			}
-
-			const char *tpath =
-				rnstr_sprintf(&a, "%s/%.*s", project_dir, (int)trimmed.len, trimmed.data);
-
-			if (fs_dir_exists(tpath)) {
-				Result r = fs_remove_dir(tpath);
-				if (r.ok)
-					ui_status("Removed", "%s/", tpath);
-				else {
-					failures++;
-					result_free(&r); // do not leak the malloc'd message
-				}
-			} else if (fs_file_exists(tpath)) {
-				remove(tpath);
-				ui_status("Removed", "%s", tpath);
-			}
+		const char *rel = rnstr_sv_dup(&a, line);
+		if (!is_safe_rel_path(rel)) {
+			return Err(ERR_UNSAFE_PATH, rel, ".nour/clean");
+		}
+		const char *path = rnstr_path(&a, project_dir, rel, NULL);
+		if (fs_dir_exists(path) || fs_file_exists(path)) {
+			remove_reported(path, &failures);
 		}
 	}
 
-	const char *dot_nour_dir = rnstr_sprintf(&a, "%s/.nour", project_dir);
-	if (fs_dir_exists(dot_nour_dir)) {
-		Result r = fs_remove_dir(dot_nour_dir);
-		if (r.ok)
-			ui_status("Removed", "%s/", dot_nour_dir);
-		else {
-			failures++;
-			result_free(&r); // do not leak the malloc'd message
+	static const char *const ALWAYS[] = {".nour", "build"};
+	for (usize i = 0; i < sizeof(ALWAYS) / sizeof(ALWAYS[0]); ++i) {
+		const char *path = rnstr_path(&a, project_dir, ALWAYS[i], NULL);
+		if (fs_dir_exists(path)) {
+			remove_reported(path, &failures);
 		}
 	}
 
-	const char *default_build_dir = rnstr_sprintf(&a, "%s/build", project_dir);
-	if (fs_dir_exists(default_build_dir)) {
-		Result r = fs_remove_dir(default_build_dir);
-		if (r.ok)
-			ui_status("Removed", "%s/", default_build_dir);
-		else {
-			failures++;
-			result_free(&r); // do not leak the malloc'd message
-		}
+	if (failures) {
+		return Err(ERR_CLEAN_FAILED, failures);
 	}
-
-	// One locked file (opened in an editor, etc.) must not stop the rest of
-	// the clean; report and fail only at the end.
-	if (failures)
-		return Err("failed to remove %zu directories during clean", failures);
-
 	return Ok(NULL);
 }
 

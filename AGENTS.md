@@ -80,6 +80,7 @@ Result fs_write_file(const char *path, const char *content)
 - `just test` runs unit tests with ASan and UBSan. `just test-all` adds the CLI suite.
 - The test recipes in `justfile` list core sources by hand: add new `.c` files there.
 - Unit tests use `tests/test.h`: `TEST(Suite, name)`, `TMPDIR_AUTO(td)`, `ASSERT_*`.
+- Build, cache and gc tests share `tests/support.{h,c}`: a compiler wrapper that logs each call (`logging_cc`, `cc_calls`, `BUILD_EXPECT`), `write_test_file` and `run_built`. Add helpers there rather than to a suite.
 
 ## Commits
 

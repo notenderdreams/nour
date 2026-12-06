@@ -1,0 +1,163 @@
+#include "support.h"
+#include "builder.h"
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <sys/wait.h>
+#include <unistd.h>
+
+void write_test_file(const char *dir, const char *relpath, const char *content)
+{
+	char full[512];
+	snprintf(full, sizeof(full), "%s/%s", dir, relpath);
+
+	char *slash = strrchr(full, '/');
+	if (slash) {
+		*slash = '\0';
+		char mkdir_cmd[600];
+		snprintf(mkdir_cmd, sizeof(mkdir_cmd), "mkdir -p \"%s\"", full);
+		(void)system(mkdir_cmd);
+		*slash = '/';
+	}
+
+	FILE *f = fopen(full, "w");
+	if (!f)
+		abort();
+	defer(fclose, f);
+	fputs(content, f);
+}
+
+LoggingCc logging_cc(const char *dir)
+{
+	LoggingCc w;
+	snprintf(w.cc, sizeof(w.cc), "%s/logcc.sh", dir);
+	snprintf(w.log, sizeof(w.log), "%s/cc.log", dir);
+
+	// `--version` is the identity probe: answered from ccver, never logged.
+	char script[3600];
+	snprintf(
+		script, sizeof(script),
+		"#!/bin/sh\n"
+		"if [ \"$1\" = --version ]; then cat \"%s/ccver\"; exit 0; fi\n"
+		"echo \"$*\" >> \"%s\"\n"
+		"[ -n \"$NOUR_TEST_SLEEP\" ] && sleep \"$NOUR_TEST_SLEEP\"\n"
+		"cc \"$@\" || exit 1\n"
+		// Hooks for failure tests, active only while the variables are set.
+		"case \" $* \" in *\" -c \"*)\n"
+		"  [ -n \"$NOUR_TEST_APPEND\" ] && echo '/* edited */' >> \"$NOUR_TEST_APPEND\"\n"
+		"  [ -n \"$NOUR_TEST_KILL\" ] && kill -9 \"$NOUR_TEST_KILL\"\n"
+		"esac\n"
+		"exit 0\n",
+		dir, w.log
+	);
+	write_test_file(dir, "ccver", "fakecc 1.0\n");
+	write_test_file(dir, "logcc.sh", script);
+	if (chmod(w.cc, 0755))
+		abort();
+	return w;
+}
+
+CcCalls cc_calls(const LoggingCc *w)
+{
+	CcCalls c = {0};
+	FILE *f = fopen(w->log, "r");
+	if (!f)
+		return c;
+	defer(fclose, f);
+
+	char line[4096];
+	while (fgets(line, sizeof(line), f)) {
+		if (strstr(line, " -c ") || strncmp(line, "-c ", 3) == 0) {
+			c.compiles++;
+			if (strstr(line, "-fPIC"))
+				c.pic_compiles++;
+		} else {
+			c.links++;
+			snprintf(c.link, sizeof(c.link), "%s", line);
+		}
+	}
+	return c;
+}
+
+/* Builds once and reports only the compiler calls made by that build. */
+CcCalls build_calls(const Project *proj, const char *dir, const LoggingCc *w, Result *res)
+{
+	remove(w->log);
+	*res = build_project(proj, dir);
+	return cc_calls(w);
+}
+
+i32 run_built(const char *dir, const char *relpath)
+{
+	char cmd[700];
+	snprintf(cmd, sizeof(cmd), "\"%s/%s\"", dir, relpath);
+	i32 status = system(cmd);
+	return WIFEXITED(status) ? WEXITSTATUS(status) : -1;
+}
+
+bool run_sh(const char *fmt, const char *dir)
+{
+	char cmd[1200];
+	snprintf(cmd, sizeof(cmd), fmt, dir);
+	return system(cmd) == 0;
+}
+
+Linked linked(const char *dir, const char *relpath)
+{
+	char path[700];
+	snprintf(path, sizeof(path), "%s/%s", dir, relpath);
+
+	Linked l = {0};
+	struct stat st;
+	if (readlink(path, l.target, sizeof(l.target) - 1) > 0 && stat(path, &st) == 0) {
+		l.inode = st.st_ino;
+	}
+	return l;
+}
+
+bool is_link(const char *dir, const char *relpath)
+{
+	return linked(dir, relpath).inode != 0;
+}
+
+usize cache_files(const char *dir)
+{
+	char cmd[700];
+	snprintf(cmd, sizeof(cmd), "find \"%s/.nour/cache\" -type f | wc -l", dir);
+	FILE *p = popen(cmd, "r");
+	usize n = 0;
+	if (p) {
+		if (fscanf(p, "%zu", &n) != 1)
+			n = 0;
+		pclose(p);
+	}
+	return n;
+}
+
+/* Runs a build and returns what it printed to stdout. */
+const char *build_output(const Project *proj, const char *dir, char *buf, usize cap)
+{
+	char path[700];
+	snprintf(path, sizeof(path), "%s/stdout.txt", dir);
+	fflush(stdout);
+	i32 saved = dup(fileno(stdout));
+	FILE *f = freopen(path, "w", stdout);
+	if (!f)
+		abort();
+	Result r = build_project(proj, dir);
+	result_free(&r);
+	fflush(stdout);
+	dup2(saved, fileno(stdout));
+	close(saved);
+
+	usize n = 0;
+	FILE *in = fopen(path, "r");
+	if (in) {
+		n = fread(buf, 1, cap - 1, in);
+		fclose(in);
+	}
+	buf[n] = '\0';
+	return buf;
+}
