@@ -27,11 +27,6 @@ self: build
 test: build
 	./bin/nour test
 
-test-cli: build
-	./tests/test_cli.sh
-
-test-all: test test-cli
-
 test-bless: build
 	NOUR_TEST_BLESS=1 ./bin/nour test -f 'Snapshots.*'
 

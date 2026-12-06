@@ -77,12 +77,12 @@ Result fs_write_file(const char *path, const char *content)
 ## Build and test
 
 - `just build` bootstraps `bin/nour`. `just self` makes Nour build itself.
-- `just test` runs the unit tests through `nour test` (the `unit` Test in `project.nour`), with ASan and UBSan. `just test-all` adds the CLI suite. `bin/nour test -f 'Suite.*'` runs one suite.
+- `just test` runs the unit tests through `nour test` (the `unit` Test in `project.nour`), with ASan and UBSan. The CLI is tested from C too (`tests/test_cli*.c`, through `run_cli` in `tests/support.c`), so this is the whole suite. `bin/nour test -f 'Suite.*'` runs one suite.
 - Each `tests/test_*.c` builds into its own binary from nour's sources, minus `nour-cli/main.c`. A new core `.c` file is picked up with no extra step.
 - Unit tests include `tests/test.h`: the shipped `<nour/test.h>` (`TEST(Suite, name)`, `ASSERT_*`, `EXPECT_*`) plus Nour's helpers (`TMPDIR_AUTO(td)`, `ASSERT_RESULT_OK`, `TEST_SILENT`). A failing `ASSERT_*` leaves the case with `longjmp`, so cleanups in that case do not run.
 - Snapshot fixtures live in `tests/fixtures/`. `just test-bless` rewrites their `expected.c`.
 - How `Test`, `<nour/test.h>` and `nour test` work: `docs/testing.md`.
-- Build, cache and gc tests share `tests/support.{h,c}`: a compiler wrapper that logs each call (`logging_cc`, `cc_calls`, `BUILD_EXPECT`), `write_test_file` and `run_built`. Add helpers there rather than to a suite.
+- Build, cache, gc and CLI tests share `tests/support.{h,c}`: a compiler wrapper that logs each call (`logging_cc`, `cc_calls`, `BUILD_EXPECT`), `write_test_file` and `run_built`. Add helpers there rather than to a suite.
 
 ## Commits
 
