@@ -8,6 +8,7 @@
 #include <string.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
+#include <signal.h>
 #include <unistd.h>
 
 static void write_test_file(const char *dir, const char *relpath, const char *content)
@@ -44,13 +45,19 @@ static LoggingCc logging_cc(const char *dir)
 	snprintf(w.log, sizeof(w.log), "%s/cc.log", dir);
 
 	// `--version` is the identity probe: answered from ccver, never logged.
-	char script[2800];
+	char script[3600];
 	snprintf(
 		script, sizeof(script),
 		"#!/bin/sh\n"
 		"if [ \"$1\" = --version ]; then cat \"%s/ccver\"; exit 0; fi\n"
 		"echo \"$*\" >> \"%s\"\n"
-		"exec cc \"$@\"\n",
+		"cc \"$@\" || exit 1\n"
+		// Hooks for failure tests, active only while the variables are set.
+		"case \" $* \" in *\" -c \"*)\n"
+		"  [ -n \"$NOUR_TEST_APPEND\" ] && echo '/* edited */' >> \"$NOUR_TEST_APPEND\"\n"
+		"  [ -n \"$NOUR_TEST_KILL\" ] && kill -9 \"$NOUR_TEST_KILL\"\n"
+		"esac\n"
+		"exit 0\n",
 		dir, w.log
 	);
 	write_test_file(dir, "ccver", "fakecc 1.0\n");
@@ -461,7 +468,10 @@ TEST(Builder, generated_config_header_and_profiles)
 
 	// Verify header was generated on disk
 	char header_path[512];
-	snprintf(header_path, sizeof(header_path), "%s/.nour/nour/config.h", td.path);
+	snprintf(
+		header_path, sizeof(header_path), "%s/.nour/config/staging/config_bin/nour/config.h",
+		td.path
+	);
 	ASSERT_TRUE(access(header_path, F_OK) == 0);
 
 	// Verify compiled binary runs and all assertions in main() passed
@@ -1426,4 +1436,189 @@ TEST(Cache, static_chain_and_prebuilt_ldflag_inputs_relink)
 	);
 	BUILD_EXPECT_CALLS(0, 1);
 	ASSERT_EQ(run_built(td.path, "build/debug/app"), 23);
+}
+
+// Declares `lib` and `exe` in the caller's scope: their arrays must outlive the helper.
+#define TWO_TARGETS(dir)                                                                   \
+	write_test_file(                                                                       \
+		(dir), "lib/lib.c",                                                                \
+		"#include <nour/config.h>\nint ver(void) { return NOUR_VERSION_MAJOR; }\n"         \
+	);                                                                                     \
+	write_test_file((dir), "main.c", "int ver(void); int main(void) { return ver(); }\n"); \
+	Library lib = {                                                                        \
+		.kind	 = T_LIBRARY,                                                              \
+		.name	 = "ver",                                                                  \
+		.type	 = STATIC,                                                                 \
+		.sources = (const char *[]){"lib/*.c", NULL},                                      \
+	};                                                                                     \
+	Executable exe = EXE("app", "main.c");                                                 \
+	exe.deps	   = (void *[])                                                            \
+	{                                                                                      \
+		&lib, NULL                                                                         \
+	}
+
+TEST(Cache, damaged_store_entries_are_rebuilt)
+{
+	TMPDIR_AUTO(td);
+	LoggingCc w = logging_cc(td.path);
+	TWO_TARGETS(td.path);
+	Project proj = {
+		.name = "P", .version = "3.0.0", .cc = w.cc, .targets = (void *[]){&lib, &exe, NULL}
+	};
+
+	BUILD_EXPECT(2);
+	ASSERT_EQ(run_built(td.path, "build/debug/app"), 3);
+
+	// Emptied object: recompiled.
+	ASSERT_TRUE(
+		run_sh("find \"%s/.nour/cache\" -name 'main.*.o' -exec sh -c ': > \"$0\"' {} \\;", td.path)
+	);
+	BUILD_EXPECT(1);
+	ASSERT_EQ(run_built(td.path, "build/debug/app"), 3);
+
+	// Emptied archive and executable: rebuilt in place.
+	ASSERT_TRUE(run_sh(": > \"%s/build/debug/libver.a\"", td.path));
+	ASSERT_TRUE(run_sh(": > \"%s/build/debug/app\"", td.path));
+	BUILD_EXPECT_CALLS(0, 1);
+	ASSERT_EQ(run_built(td.path, "build/debug/app"), 3);
+
+	// A dependency record that is not one: treated as a miss, not an error.
+	ASSERT_TRUE(run_sh(
+		"find \"%s/.nour/cache\" -name '*.d' -exec sh -c 'echo garbage > \"$0\"' {} \\;", td.path
+	));
+	BUILD_EXPECT(2);
+	BUILD_EXPECT(0);
+}
+
+TEST(Cache, interrupted_build_is_rerunnable_despite_leftovers)
+{
+	TMPDIR_AUTO(td);
+	LoggingCc w = logging_cc(td.path);
+	TWO_TARGETS(td.path);
+	Project proj = {
+		.name = "P", .version = "3.0.0", .cc = w.cc, .targets = (void *[]){&lib, &exe, NULL}
+	};
+
+	// A build killed right after a compile finished, before it was stored.
+	pid_t child = fork();
+	ASSERT_TRUE(child >= 0);
+	if (child == 0) {
+		char pid[32];
+		snprintf(pid, sizeof(pid), "%ld", (long)getpid());
+		setenv("NOUR_TEST_KILL", pid, 1);
+		Result r = build_project(&proj, td.path);
+		_exit(r.ok ? 0 : 1);
+	}
+	i32 status = 0;
+	ASSERT_EQ(waitpid(child, &status, 0), child);
+	ASSERT_TRUE(WIFSIGNALED(status));
+	ASSERT_TRUE(run_sh("test -n \"$(find \"%s/.nour/cache\" -name '*.tmp.*')\"", td.path));
+
+	BUILD_EXPECT(2);
+	ASSERT_EQ(run_built(td.path, "build/debug/app"), 3);
+	BUILD_EXPECT_CALLS(0, 0);
+}
+
+TEST(Cache, edit_during_compile_is_not_stored_and_is_reported)
+{
+	TMPDIR_AUTO(td);
+	LoggingCc w = logging_cc(td.path);
+
+	write_test_file(td.path, "h.h", "#define VAL 1\n");
+	write_test_file(td.path, "main.c", "#include \"h.h\"\nint main(void) { return VAL; }\n");
+	Executable exe = EXE("app", "main.c");
+	Project proj = {.name = "P", .cc = w.cc, .targets = (void *[]){&exe, NULL}};
+
+	// First build: nothing is known about this source's headers yet.
+	char header[600];
+	snprintf(header, sizeof(header), "%s/h.h", td.path);
+	setenv("NOUR_TEST_APPEND", header, 1);
+	Result r;
+	build_calls(&proj, td.path, &w, &r);
+	ASSERT_RESULT_ERR_CONTAINS(r, "h.h' changed while compiling");
+	unsetenv("NOUR_TEST_APPEND");
+	ASSERT_TRUE(
+		run_sh("test -z \"$(find \"%s/.nour/cache\" -name '*.o' -o -name '*.d')\"", td.path)
+	);
+
+	BUILD_EXPECT(1);
+	BUILD_EXPECT(0);
+
+	// Known source edited during its recompile.
+	write_test_file(td.path, "h.h", "#define VAL 2\n");
+	char source[600];
+	snprintf(source, sizeof(source), "%s/main.c", td.path);
+	setenv("NOUR_TEST_APPEND", source, 1);
+	build_calls(&proj, td.path, &w, &r);
+	ASSERT_RESULT_ERR_CONTAINS(r, "main.c' changed while compiling");
+	unsetenv("NOUR_TEST_APPEND");
+
+	BUILD_EXPECT(1);
+	ASSERT_EQ(run_built(td.path, "build/debug/app"), 2);
+}
+
+TEST(Cache, concurrent_builds_leave_valid_outputs)
+{
+	TMPDIR_AUTO(td);
+	LoggingCc w = logging_cc(td.path);
+	TWO_TARGETS(td.path);
+	Executable second = EXE("second", "main.c");
+	second.deps = (void *[]){&lib, NULL};
+	Project proj = {
+			 .name	  = "P",
+			 .version = "3.0.0",
+			 .cc	  = w.cc,
+			 .targets = (void *[]){&lib, &exe, &second, NULL},
+	 };
+
+	for (i32 round = 0; round < 3; ++round) {
+		ASSERT_TRUE(run_sh("cd \"%s\" && rm -rf .nour build", td.path));
+		pid_t kids[4];
+		for (usize i = 0; i < 4; ++i) {
+			kids[i] = fork();
+			ASSERT_TRUE(kids[i] >= 0);
+			if (kids[i] == 0) {
+				Result r = build_project(&proj, td.path);
+				_exit(r.ok ? 0 : 1);
+			}
+		}
+		for (usize i = 0; i < 4; ++i) {
+			i32 status = 0;
+			ASSERT_EQ(waitpid(kids[i], &status, 0), kids[i]);
+			ASSERT_TRUE(WIFEXITED(status) && WEXITSTATUS(status) == 0);
+		}
+		ASSERT_EQ(run_built(td.path, "build/debug/app"), 3);
+		ASSERT_EQ(run_built(td.path, "build/debug/second"), 3);
+		BUILD_EXPECT_CALLS(0, 0);
+	}
+}
+
+TEST(Cache, repeated_builds_stay_noops_and_sources_keep_a_fixed_order)
+{
+	TMPDIR_AUTO(td);
+	LoggingCc w = logging_cc(td.path);
+
+	// Created out of order on purpose.
+	write_test_file(td.path, "src/z.c", "int z(void) { return 0; }\n");
+	write_test_file(td.path, "src/main.c", "int main(void) { return 0; }\n");
+	write_test_file(td.path, "src/a.c", "int a(void) { return 0; }\n");
+	write_test_file(td.path, "src/m.c", "int m(void) { return 0; }\n");
+	Executable exe = EXE("app", "src/*.c");
+	Project proj = {.name = "P", .cc = w.cc, .targets = (void *[]){&exe, NULL}};
+
+	BUILD_EXPECT_CALLS(4, 1);
+
+	FILE *f = fopen(w.log, "r");
+	ASSERT_TRUE(f != NULL);
+	char log[8192] = {0};
+	usize n = fread(log, 1, sizeof(log) - 1, f);
+	fclose(f);
+	log[n] = '\0';
+	const char *pa = strstr(log, "src/a.c"), *pm = strstr(log, "src/m.c");
+	const char *pmain = strstr(log, "src/main.c"), *pz = strstr(log, "src/z.c");
+	ASSERT_TRUE(pa && pm && pmain && pz && pa < pm && pm < pmain && pmain < pz);
+
+	for (i32 i = 0; i < 15; ++i) {
+		BUILD_EXPECT_CALLS(0, 0);
+	}
 }

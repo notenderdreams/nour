@@ -14,29 +14,30 @@
 #include <string.h>
 #include <unistd.h>
 
+// Each target and profile gets its own generated header, so building one never
+// rewrites what another is compiling against.
+static const char *
+config_include_dir(Arena *a, const char *project_dir, const char *profile, const char *target)
+{
+	const char *prof = (profile && profile[0]) ? profile : "debug";
+	return rnstr_path(a, project_dir, ".nour", "config", prof, target, NULL);
+}
+
 Result generate_config_header(
 	const Project *proj, const Target *target, const char *project_dir, const char *profile
 ) {
 	arena_scratch(a, 4096);
 
-	const char *dot_nour = rnstr_sprintf(&a, "%s/.nour", project_dir);
-	Result r = fs_create_dir(dot_nour);
-	if (!r.ok)
-		return r;
-
-	const char *dot_nour_inc = rnstr_sprintf(&a, "%s/.nour/nour", project_dir);
-	r = fs_create_dir(dot_nour_inc);
-	if (!r.ok)
-		return r;
-
-	const char *header_path = rnstr_sprintf(&a, "%s/.nour/nour/config.h", project_dir);
-
 	const char *proj_name = (proj->name && proj->name[0]) ? proj->name : "app";
+	const char *tgt_name = (target && target->name) ? target->name : proj_name;
+	const char *include_dir = config_include_dir(&a, project_dir, profile, tgt_name);
+	Try(fs_create_dir(rnstr_path(&a, include_dir, "nour", NULL)));
+	const char *header_path = rnstr_path(&a, include_dir, "nour", "config.h", NULL);
+
 	const char *proj_ver = (proj->version && proj->version[0]) ? proj->version : "0.1.0";
 	char od_buf[96];
 	project_out_dir(od_buf, sizeof(od_buf), proj, profile);
 	const char *build_dir = od_buf;
-	const char *tgt_name = (target && target->name) ? target->name : proj_name;
 	const char *tgt_kind = (target && target->kind == T_LIBRARY) ? "library" : "executable";
 
 	// Resolve profile and sanitize to uppercase macro
@@ -70,7 +71,14 @@ Result generate_config_header(
 		}
 	}
 
-	return fs_write_file(header_path, content);
+	// Renamed into place so a concurrent build never reads a half-written header.
+	const char *tmp = rnstr_sprintf(&a, "%s.tmp.%ld", header_path, (long)getpid());
+	Try(fs_write_file(tmp, content));
+	defer(remove, tmp);
+	if (rename(tmp, header_path)) {
+		return Err(ERR_FILE_WRITE, header_path);
+	}
+	return Ok(NULL);
 }
 
 static const char *resolve_executable_root(const Executable *exe, const char *project_dir)
@@ -218,7 +226,8 @@ static void append_profile_flags(Arena *a, const char *profile)
 	// through NOUR_BUILD_PROFILE / NOUR_PROFILE_<NAME> macros only.
 }
 
-static void append_lib_compile_flags(Arena *a, const Library *lib, const char *project_dir)
+static void
+append_lib_compile_flags(Arena *a, const Library *lib, const char *project_dir, const char *profile)
 {
 	if (lib->cflags) {
 		for (const char **f = lib->cflags; *f; ++f) {
@@ -226,7 +235,7 @@ static void append_lib_compile_flags(Arena *a, const Library *lib, const char *p
 		}
 	}
 
-	strbuf_printf(a, " -I%s", sh_quote(a, rnstr_path(a, project_dir, ".nour", NULL)));
+	strbuf_printf(a, " -I%s", sh_quote(a, config_include_dir(a, project_dir, profile, lib->name)));
 
 	if (lib->includes) {
 		for (const char **inc = lib->includes; *inc; ++inc) {
@@ -438,7 +447,7 @@ static Result build_library(
 
 	// -fPIC for static libraries too: they may be linked into a shared one.
 	strbuf_open(&a);
-	append_lib_compile_flags(&a, lib, project_dir);
+	append_lib_compile_flags(&a, lib, project_dir, profile);
 	append_public_flags(&a, trans, project_dir);
 	append_profile_flags(&a, profile);
 	strbuf_printf(&a, " -fPIC");
@@ -527,8 +536,10 @@ static Result build_executable(
 		}
 	}
 
-	// Generated header include path (.nour)
-	strbuf_printf(&a, " -I%s", sh_quote(&a, rnstr_path(&a, project_dir, ".nour", NULL)));
+	// Generated header include path
+	strbuf_printf(
+		&a, " -I%s", sh_quote(&a, config_include_dir(&a, project_dir, profile, exe->name))
+	);
 
 	// Includes
 	if (exe->includes) {
