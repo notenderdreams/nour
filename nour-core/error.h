@@ -68,6 +68,8 @@ typedef enum {
 	ERR_MISSING_NAME,
 	ERR_UNSAFE_PATH,
 	ERR_CLEAN_FAILED,
+	ERR_TEST_IN_TARGETS,
+	ERR_NOT_A_TEST,
 	ERR_MAX,
 } ErrorCode;
 
@@ -137,6 +139,8 @@ __attribute__((unused)) static const char *const messages[] = {
 	[ERR_MISSING_NAME] = "'%s' requires a project name. Usage: %s %s <name>",
 	[ERR_UNSAFE_PATH] = "refusing to remove unsafe path '%s' listed in %s",
 	[ERR_CLEAN_FAILED] = "failed to remove %zu directories during clean",
+	[ERR_TEST_IN_TARGETS] = "'%s' is a Test: list it in .tests, not .targets",
+	[ERR_NOT_A_TEST] = "'%s' in .tests is not a Test",
 };
 
 #define error_messages messages
