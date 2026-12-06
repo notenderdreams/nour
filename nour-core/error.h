@@ -61,6 +61,13 @@ typedef enum {
 	ERR_COMPILER_ID,
 	ERR_DEP_CHANGED,
 	ERR_DEP_VANISHED,
+	ERR_INVALID_PROFILE,
+	ERR_TARGET_UNNAMED,
+	ERR_NULL_ARG,
+	ERR_MEMORY_STREAM,
+	ERR_MISSING_NAME,
+	ERR_UNSAFE_PATH,
+	ERR_CLEAN_FAILED,
 	ERR_MAX,
 } ErrorCode;
 
@@ -100,9 +107,9 @@ __attribute__((unused)) static const char *const messages[] = {
 	[ERR_NOT_EXECUTABLE] = "target '%s' is not an executable",
 	[ERR_NO_EXE_TARGET] = "no executable target found to run in project '%s'",
 	[ERR_MODULE_NO_MATCH] = "Module '%s': no files found matching '%s'",
-	[ERR_UNKNOWN_FLAG] = "unknown flag '--%s'",
-	[ERR_FLAG_REQUIRES_VAL] = "'--%s' requires a value",
-	[ERR_FLAG_EXPECTS_INT] = "'--%s' expects integer",
+	[ERR_UNKNOWN_FLAG] = "unknown flag '--%.*s'",
+	[ERR_FLAG_REQUIRES_VAL] = "'--%.*s' requires a value",
+	[ERR_FLAG_EXPECTS_INT] = "'--%.*s' expects integer",
 	[ERR_UNKNOWN_SHORT_FLAG] = "unknown flag '-%c'",
 	[ERR_SHORT_REQUIRES_VAL] = "'-%c' requires a value",
 	[ERR_SHORT_EXPECTS_INT] = "'-%c' expects integer",
@@ -123,6 +130,13 @@ __attribute__((unused)) static const char *const messages[] = {
 	[ERR_COMPILER_ID] = "cannot identify compiler '%s': %s",
 	[ERR_DEP_CHANGED] = "'%s' changed while compiling; run the build again",
 	[ERR_DEP_VANISHED] = "a dependency of '%s' disappeared while compiling",
+	[ERR_INVALID_PROFILE] = "invalid profile name '%s'",
+	[ERR_TARGET_UNNAMED] = "target declaration at index %zu has no name",
+	[ERR_NULL_ARG] = "null argument passed to %s",
+	[ERR_MEMORY_STREAM] = "cannot open an in-memory stream: %s",
+	[ERR_MISSING_NAME] = "'%s' requires a project name. Usage: %s %s <name>",
+	[ERR_UNSAFE_PATH] = "refusing to remove unsafe path '%s' listed in %s",
+	[ERR_CLEAN_FAILED] = "failed to remove %zu directories during clean",
 };
 
 #define error_messages messages

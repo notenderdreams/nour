@@ -487,3 +487,35 @@ TEST(Preprocessor, empty_and_multiline_declarations_are_untouched)
 		"Module m = {\n};\nProject P = {\n    .targets = { &m },\n};\n"
 	);
 }
+
+TEST(Preprocessor, every_path_on_a_long_line_in_an_included_manifest_is_rewritten)
+{
+	TMPDIR_AUTO(td);
+
+	// 100 sources on one line, well past any fixed-size table.
+	char mod[8192];
+	usize used = (usize)snprintf(mod, sizeof(mod), "Module m = {\n    .sources = { ");
+	for (i32 i = 0; i < 100; ++i) {
+		used += (usize)snprintf(mod + used, sizeof(mod) - used, "\"f%d.c\", ", i);
+	}
+	snprintf(mod + used, sizeof(mod) - used, "},\n};\n");
+	write_test_file(td.path, "sub/mod.nour", mod);
+	write_test_file(
+		td.path, "project.nour", "#include \"sub/mod.nour\"\nProject P = { .targets = { &m } };\n"
+	);
+
+	arena_scratch(a, 4096);
+	const char *in_path = rnstr_sprintf(&a, "%s/project.nour", td.path);
+	const char *out_path = rnstr_sprintf(&a, "%s/out.c", td.path);
+	ASSERT_RESULT_OK(preprocess(in_path, out_path));
+
+	char content[16384] = {0};
+	FILE *f = fopen(out_path, "r");
+	ASSERT_NOT_NULL(f);
+	defer(fclose, f);
+	content[fread(content, 1, sizeof(content) - 1, f)] = '\0';
+
+	ASSERT_STR_CONTAINS(content, "\"sub/f0.c\"");
+	ASSERT_STR_CONTAINS(content, "\"sub/f99.c\"");
+	ASSERT_TRUE(strstr(content, "\"f99.c\"") == NULL);
+}
