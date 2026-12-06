@@ -20,17 +20,18 @@ typedef struct {
 Result cache_compiler_id(Arena *a, const char *cc, const char **out_id);
 
 // Yields a stored object for each source, compiling only those whose key is
-// missing. `out_objs` receives `count` paths; `out_reused` the number of hits.
+// missing. `out_objs` and `out_deps` (its dependency record) receive `count`
+// paths; `out_reused` the number of hits.
 Result cache_objects(
 	Arena *a, const CacheScope *scope, const char *flags, const char **srcs, usize count,
-	const char **out_objs, usize *out_reused
+	const char **out_objs, const char **out_deps, usize *out_reused
 );
 
 /* Points `out_path` at a stored static archive of `objs`, creating it only when
- * no archive of exactly these members exists. */
+ * no archive of exactly these members exists. `out_entry` is the stored file. */
 Result cache_archive(
 	Arena *a, const CacheScope *scope, const char *archive_name, const char **objs, usize count,
-	const char *out_path, bool *out_reused
+	const char *out_path, bool *out_reused, const char **out_entry
 );
 
 typedef struct {
@@ -49,5 +50,19 @@ typedef struct {
 /* Points `out_path` at a stored executable or shared library, linking only when
  * none was built from exactly these inputs. */
 Result cache_link(
-	Arena *a, const CacheScope *scope, const LinkJob *job, const char *out_path, bool *out_reused
+	Arena *a, const CacheScope *scope, const LinkJob *job, const char *out_path, bool *out_reused,
+	const char **out_entry
 );
+
+/* Records what a successful build of the target used: its objects, their
+ * dependency records and the final artifact. Only `cache_gc` reads this; it
+ * never decides what needs rebuilding. */
+Result cache_commit(
+	Arena *a, const CacheScope *scope, const char **objs, const char **deps, usize count,
+	const char *artifact
+);
+
+/* Deletes cache entries no target's last successful build used, temporary files
+ * of dead processes, and the pre-cache object directory. Targets without a
+ * record are left alone. Do not run it during a build. */
+Result cache_gc(const char *project_dir, usize *out_removed);

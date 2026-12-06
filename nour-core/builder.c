@@ -327,6 +327,7 @@ static void append_dep_linkargs(
 
 typedef struct {
 	const char **paths;
+	const char **deps; // each object's dependency record
 	const char	*quoted; // shell-quoted and space-separated, with a leading space
 	usize		 count;
 	usize		 reused;
@@ -338,7 +339,10 @@ static Result compile_objects(
 ) {
 	out->count = srcs->count;
 	out->paths = arena_alloc(a, srcs->count * sizeof(*out->paths));
-	Try(cache_objects(a, scope, flags, srcs->items, srcs->count, out->paths, &out->reused));
+	out->deps = arena_alloc(a, srcs->count * sizeof(*out->deps));
+	Try(cache_objects(
+		a, scope, flags, srcs->items, srcs->count, out->paths, out->deps, &out->reused
+	));
 
 	strbuf_open(a);
 	for (usize k = 0; k < out->count; ++k) {
@@ -407,7 +411,9 @@ static Result link_target(
 				 .num_dep_outputs = num_deps,
 	 };
 	bool reused = false;
-	Try(cache_link(a, scope, &job, out_path, &reused));
+	const char *entry = NULL;
+	Try(cache_link(a, scope, &job, out_path, &reused, &entry));
+	Try(cache_commit(a, scope, objs->paths, objs->deps, objs->count, entry));
 	report_target(scope->target, objs, reused ? "reused link" : "linked");
 	return Ok(NULL);
 }
@@ -479,7 +485,9 @@ static Result build_library(
 
 	// Static archives defer their own deps to the final executable link.
 	bool reused = false;
-	Try(cache_archive(&a, &scope, out_name, objs.paths, objs.count, out_path, &reused));
+	const char *entry = NULL;
+	Try(cache_archive(&a, &scope, out_name, objs.paths, objs.count, out_path, &reused, &entry));
+	Try(cache_commit(&a, &scope, objs.paths, objs.deps, objs.count, entry));
 	report_target(lib->name, &objs, reused ? "reused archive" : "archived");
 	return Ok(NULL);
 }

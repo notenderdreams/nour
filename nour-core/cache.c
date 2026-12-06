@@ -7,8 +7,10 @@
 #include "hash.h"
 #include "utils.h"
 
+#include <dirent.h>
 #include <errno.h>
 #include <limits.h>
+#include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -191,7 +193,7 @@ typedef struct {
 
 static Result cached_object(
 	Arena *a, const CacheScope *scope, const Store *store, const char *flags, const char *src,
-	const char **out_obj, bool *out_hit
+	const char **out_obj, const char **out_dep, bool *out_hit
 ) {
 	usize root_len = strlen(scope->project_dir);
 	const char *rel = (strncmp(src, scope->project_dir, root_len) == 0 && src[root_len] == '/') ?
@@ -226,6 +228,7 @@ static Result cached_object(
 			const char *obj = rnstr_sprintf(a, "%s/%s.%s.o", store->objects, stem, key);
 			if (entry_ok(obj)) {
 				*out_obj = obj;
+				*out_dep = depfile;
 				*out_hit = true;
 				return Ok(NULL);
 			}
@@ -269,6 +272,7 @@ static Result cached_object(
 	}
 
 	*out_obj = obj;
+	*out_dep = depfile;
 	*out_hit = false;
 	return Ok(NULL);
 }
@@ -282,7 +286,7 @@ static const char *target_dir(Arena *a, const CacheScope *scope)
 
 Result cache_objects(
 	Arena *a, const CacheScope *scope, const char *flags, const char **srcs, usize count,
-	const char **out_objs, usize *out_reused
+	const char **out_objs, const char **out_deps, usize *out_reused
 ) {
 	const char *dir = target_dir(a, scope);
 	Store store = {
@@ -295,7 +299,7 @@ Result cache_objects(
 	*out_reused = 0;
 	for (usize i = 0; i < count; ++i) {
 		bool hit = false;
-		Try(cached_object(a, scope, &store, flags, srcs[i], &out_objs[i], &hit));
+		Try(cached_object(a, scope, &store, flags, srcs[i], &out_objs[i], &out_deps[i], &hit));
 		*out_reused += hit;
 	}
 	return Ok(NULL);
@@ -333,7 +337,8 @@ static const char *path_base(const char *path)
  * at it. A missing entry is built by `<before> <temporary path><after>`. */
 static Result publish_artifact(
 	Arena *a, const CacheScope *scope, const char *subdir, const char *out_name, const char *key,
-	const char *before, const char *after, const char *out_path, bool *out_reused
+	const char *before, const char *after, const char *out_path, bool *out_reused,
+	const char **out_entry
 ) {
 	const char *dir = rnstr_path(a, target_dir(a, scope), subdir, NULL);
 	Try(fs_create_dir(dir));
@@ -360,6 +365,7 @@ static Result publish_artifact(
 		}
 	}
 
+	*out_entry = entry;
 	return publish_link(a, entry, out_path);
 }
 
@@ -370,7 +376,7 @@ static int by_base_name(const void *a, const void *b)
 
 Result cache_archive(
 	Arena *a, const CacheScope *scope, const char *archive_name, const char **objs, usize count,
-	const char *out_path, bool *out_reused
+	const char *out_path, bool *out_reused, const char **out_entry
 ) {
 	// Object names carry their keys, so the sorted names identify the members.
 	const char **members = arena_alloc(a, count * sizeof(*members));
@@ -392,12 +398,13 @@ Result cache_archive(
 
 	return publish_artifact(
 		a, scope, "archives", archive_name, hasher_hex(a, &h), "ar rcs", member_args, out_path,
-		out_reused
+		out_reused, out_entry
 	);
 }
 
 Result cache_link(
-	Arena *a, const CacheScope *scope, const LinkJob *job, const char *out_path, bool *out_reused
+	Arena *a, const CacheScope *scope, const LinkJob *job, const char *out_path, bool *out_reused,
+	const char **out_entry
 ) {
 	Hasher h;
 	hasher_init(&h);
@@ -438,6 +445,187 @@ Result cache_link(
 
 	const char *subdir = job->mode[0] ? "shared" : "links";
 	return publish_artifact(
-		a, scope, subdir, job->out_name, hasher_hex(a, &h), before, after, out_path, out_reused
+		a, scope, subdir, job->out_name, hasher_hex(a, &h), before, after, out_path, out_reused,
+		out_entry
 	);
+}
+
+#define LIVE_FILE "live"
+
+static const char *relative_to(const char *dir, const char *path)
+{
+	usize n = strlen(dir);
+	return (strncmp(path, dir, n) == 0 && path[n] == '/') ? path + n + 1 : NULL;
+}
+
+Result cache_commit(
+	Arena *a, const CacheScope *scope, const char **objs, const char **deps, usize count,
+	const char *artifact
+) {
+	const char *dir = target_dir(a, scope);
+
+	strbuf_open(a);
+	const char *rel = relative_to(dir, artifact);
+	if (rel) {
+		strbuf_printf(a, "%s\n", rel);
+	}
+	for (usize i = 0; i < count; ++i) {
+		for (usize k = 0; k < 2; ++k) {
+			rel = relative_to(dir, k ? deps[i] : objs[i]);
+			if (rel) {
+				strbuf_printf(a, "%s\n", rel);
+			}
+		}
+	}
+	const char *text = strbuf_finish(a);
+
+	// Renamed into place: a reader never sees half a list.
+	const char *live = rnstr_sprintf(a, "%s/%s", dir, LIVE_FILE);
+	const char *tmp = rnstr_sprintf(a, "%s.tmp.%ld", live, (long)getpid());
+	Try(fs_write_file(tmp, text));
+	defer(remove, tmp);
+	if (rename(tmp, live)) {
+		return Err(ERR_FILE_WRITE, live);
+	}
+	return Ok(NULL);
+}
+
+static int by_string(const void *a, const void *b)
+{
+	return strcmp(*(const char *const *)a, *(const char *const *)b);
+}
+
+// Names `<stem>.tmp.<pid>[.ext]`: stale when no such process runs.
+static bool is_dead_temporary(const char *name)
+{
+	const char *t = strstr(name, ".tmp.");
+	if (!t) {
+		return false;
+	}
+	long pid = strtol(t + 5, NULL, 10);
+	if (pid <= 0) {
+		return true;
+	}
+	return kill((pid_t)pid, 0) != 0 && errno == ESRCH;
+}
+
+static bool has_temporary_marker(const char *name)
+{
+	return strstr(name, ".tmp.") != NULL;
+}
+
+static Result remove_entry(const char *path, usize *removed)
+{
+	if (remove(path)) {
+		return Err("cannot remove '%s': %s", path, strerror(errno));
+	}
+	(*removed)++;
+	return Ok(NULL);
+}
+
+static Result gc_target(Arena *a, const char *dir, usize *removed)
+{
+	static const char *const SUBDIRS[] = {"objects", "deps", "archives", "links", "shared"};
+
+	// The last successful build's list, sorted for lookup. None: nothing is
+	// known to be unused, so only temporaries are swept.
+	char *text = NULL;
+	const char **live = NULL;
+	usize num_live = 0;
+	bool have_live = false;
+	Result read = read_text(a, rnstr_sprintf(a, "%s/%s", dir, LIVE_FILE), &text);
+	result_free(&read); // a missing list is expected, not an error
+	if (read.ok) {
+		have_live = true;
+		for (char *line = text; *line;) {
+			char *end = strchr(line, '\n');
+			if (!end) {
+				break;
+			}
+			*end			 = '\0';
+			live = realloc(live, (num_live + 1) * sizeof(*live));
+			live[num_live++] = line;
+			line = end + 1;
+		}
+		qsort(live, num_live, sizeof(*live), by_string);
+	}
+
+	Result result = Ok(NULL);
+	DIR *top = opendir(dir);
+	for (struct dirent *e; top && result.ok && (e = readdir(top));) {
+		if (has_temporary_marker(e->d_name) && is_dead_temporary(e->d_name)) {
+			result = remove_entry(rnstr_sprintf(a, "%s/%s", dir, e->d_name), removed);
+		}
+	}
+	if (top) {
+		closedir(top);
+	}
+
+	for (usize s = 0; s < sizeof(SUBDIRS) / sizeof(SUBDIRS[0]) && result.ok; ++s) {
+		const char *sub = rnstr_sprintf(a, "%s/%s", dir, SUBDIRS[s]);
+		DIR *d = opendir(sub);
+		for (struct dirent *e; d && result.ok && (e = readdir(d));) {
+			if (e->d_name[0] == '.') {
+				continue;
+			}
+			const char *rel = rnstr_sprintf(a, "%s/%s", SUBDIRS[s], e->d_name);
+			bool stale;
+			if (has_temporary_marker(e->d_name)) {
+				stale = is_dead_temporary(e->d_name);
+			} else {
+				stale = have_live && !bsearch(&rel, live, num_live, sizeof(*live), by_string);
+			}
+			if (stale) {
+				result = remove_entry(rnstr_sprintf(a, "%s/%s", dir, rel), removed);
+			}
+		}
+		if (d) {
+			closedir(d);
+		}
+	}
+
+	free(live);
+	return result;
+}
+
+Result cache_gc(const char *project_dir, usize *out_removed)
+{
+	arena_scratch(a, 16 * 1024);
+	*out_removed = 0;
+
+	// Left by builds from before objects were stored in the cache.
+	const char *legacy = rnstr_sprintf(&a, "%s/.nour/obj", project_dir);
+	if (fs_dir_exists(legacy)) {
+		Try(fs_remove_dir(legacy));
+		(*out_removed)++;
+	}
+
+	const char *root = rnstr_sprintf(&a, "%s/.nour/cache", project_dir);
+	DIR *profiles = opendir(root);
+	for (struct dirent *p; profiles && (p = readdir(profiles));) {
+		if (p->d_name[0] == '.') {
+			continue;
+		}
+		const char *profile_dir = rnstr_sprintf(&a, "%s/%s", root, p->d_name);
+		DIR *targets = opendir(profile_dir);
+		for (struct dirent *t; targets && (t = readdir(targets));) {
+			if (t->d_name[0] == '.') {
+				continue;
+			}
+			Result r =
+				gc_target(&a, rnstr_sprintf(&a, "%s/%s", profile_dir, t->d_name), out_removed);
+			if (!r.ok) {
+				closedir(targets);
+				closedir(profiles);
+				return r;
+			}
+		}
+		if (targets) {
+			closedir(targets);
+		}
+	}
+	if (profiles) {
+		closedir(profiles);
+	}
+	return Ok(NULL);
 }

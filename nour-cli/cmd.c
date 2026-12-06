@@ -1,6 +1,7 @@
 #include "cmd.h"
 #include "arena.h"
 #include "builder.h"
+#include "cache.h"
 #include "fs.h"
 #include "loader.h"
 #include "parser.h"
@@ -61,6 +62,16 @@ Command run_cmd = {
 		"Builds then runs the target binary.\nPass '--' to forward arguments to the executable.",
 	.action = cmd_run,
 	.flags	= BUILD_FLAGS,
+};
+
+Command gc_cmd = {
+	.name	= "gc",
+	.usage	= "Remove unused build cache entries",
+	.action = cmd_gc,
+	.flags	= {
+		 {"dir", 'C', FLAG_STR, .val.s = ".", "project directory", "<path>"},
+		 FLAG_END,
+	 },
 };
 
 Command clean_cmd = {
@@ -484,5 +495,21 @@ Result cmd_clean(Context *ctx)
 	if (failures)
 		return Err("failed to remove %zu directories during clean", failures);
 
+	return Ok(NULL);
+}
+
+Result cmd_gc(Context *ctx)
+{
+	const char *project_dir = flag(ctx, "dir", ".");
+	if (ctx->n_args > 0)
+		project_dir = ctx->args[0];
+
+	usize removed = 0;
+	Try(cache_gc(project_dir, &removed));
+
+	if (removed)
+		ui_status("Removed", "%zu unused cache entries", removed);
+	else
+		ui_info("Nothing to remove");
 	return Ok(NULL);
 }

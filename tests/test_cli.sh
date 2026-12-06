@@ -71,6 +71,7 @@ test_assert "nour -v" 0 "'${NOUR_BIN}' -v" "nour v0.1.0"
 # 2. Subcommand Help
 test_assert "nour build --help" 0 "'${NOUR_BIN}' build --help" "build — Compile the project"
 test_assert "nour run --help" 0 "'${NOUR_BIN}' run --help" "run — Builds then runs"
+test_assert "nour gc --help" 0 "'${NOUR_BIN}' gc --help" "gc — "
 test_assert "nour clean --help" 0 "'${NOUR_BIN}' clean --help" "clean — Remove build artifacts"
 test_assert "nour new --help" 0 "'${NOUR_BIN}' new --help" "new — Create a new project directory"
 
@@ -176,6 +177,9 @@ test_assert "chain rebuild reuses links" 0 "'${NOUR_BIN}' build '${APP_DIR}'" "a
 echo 'int val(void) { return 2; }' > "${APP_DIR}/lib/val.c"
 test_assert "chain edit relinks dependent" 0 "'${NOUR_BIN}' build '${APP_DIR}'" "app: 1/1 objects reused, linked"
 test_assert "chain runs with new library" 0 "'${NOUR_BIN}' run '${APP_DIR}'" "VAL=2"
+test_assert "gc removes stale entries" 0 "'${NOUR_BIN}' gc '${APP_DIR}'" "Removed"
+test_assert "build after gc reuses everything" 0 "'${NOUR_BIN}' build '${APP_DIR}'" "app: 1/1 objects reused, reused link"
+test_assert "gc again removes nothing" 0 "'${NOUR_BIN}' gc '${APP_DIR}'" "Nothing to remove"
 
 # Summary
 echo -e "\n──────────────────────────────────────────────────────"
