@@ -61,8 +61,9 @@ graph is walked and nothing is marked.
    old one. Rename the object and the depfile into place.
 
 A header that gains an include is therefore tracked from the same build. A
-first build has no depfile and is always a miss. A header in a `-I` directory
-is tracked; system headers are not.
+first build has no depfile and is always a miss. Which headers count is the compiler's
+call: every header it lists is hashed, including ones found through `-I` outside
+the project, except those it treats as system headers.
 
 ## Failure behaviour
 
