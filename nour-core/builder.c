@@ -725,7 +725,7 @@ static Result build_test(
 	memcpy(deps, objects.depfiles, num_shared * sizeof(*deps));
 
 	CachedArtifact *artifacts = arena_alloc(&a, files.count * sizeof(*artifacts));
-	usize relinked = 0;
+	usize reused = 0;
 	for (usize i = 0; i < files.count; ++i) {
 		objs[num_shared] = objects.objects[num_shared + i];
 		deps[num_shared] = objects.depfiles[num_shared + i];
@@ -741,7 +741,7 @@ static Result build_test(
 			 .ldflags	  = test->ldflags,
 		 };
 		Try(link_target(&a, env, &scope, &req, &one, trans, &artifacts[i]));
-		relinked += !artifacts[i].reused;
+		reused += artifacts[i].reused;
 
 		out->items[out->count++] = (TestBinary){
 			.test	= test,
@@ -752,8 +752,7 @@ static Result build_test(
 
 	Try(cache_commit(&a, &scope, &objects, artifacts, files.count));
 	report_target(
-		test->name, &objects,
-		rnstr_sprintf(&a, "%zu/%zu test binaries linked", relinked, files.count)
+		test->name, &objects, rnstr_sprintf(&a, "%zu/%zu test links reused", reused, files.count)
 	);
 	return Ok(NULL);
 }

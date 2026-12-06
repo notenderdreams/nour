@@ -327,6 +327,9 @@ Result testrun(
 		}
 	}
 
+	if (opts->list) {
+		return Ok(NULL);
+	}
 	Try(run_files(a, &env, out));
 	count(out);
 	return Ok(NULL);

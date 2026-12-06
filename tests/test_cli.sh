@@ -181,6 +181,40 @@ test_assert "gc removes stale entries" 0 "'${NOUR_BIN}' gc '${APP_DIR}'" "Remove
 test_assert "build after gc reuses everything" 0 "'${NOUR_BIN}' build '${APP_DIR}'" "app: 1/1 objects reused, reused link"
 test_assert "gc again removes nothing" 0 "'${NOUR_BIN}' gc '${APP_DIR}'" "Nothing to remove"
 
+# nour test
+test_assert "nour test --help" 0 "'${NOUR_BIN}' test --help" "test — Builds every Test"
+test_assert "test without tests" 2 "'${NOUR_BIN}' test -C '${APP_DIR}'" "" "declares no tests"
+
+T_DIR="${TEMP_DIR}/test_cmd"
+mkdir -p "${T_DIR}/src" "${T_DIR}/tests" "${T_DIR}/data"
+printf '%s\n' 'Executable app = {' '    .root = "src/main.c",' '    .sources = { "src/*.c" },' '};' \
+    'Test unit = {' '    .sources = { "tests/*.c" },' '    .deps = { &app },' '    .data = "data",' '};' \
+    'Project T = {' '    .targets = { &app },' '    .tests = { &unit },' '};' > "${T_DIR}/project.nour"
+echo 'int twice(int x) { return 2 * x; }' > "${T_DIR}/src/twice.c"
+echo 'int twice(int x); int main(void) { return twice(0); }' > "${T_DIR}/src/main.c"
+echo 'hi' > "${T_DIR}/data/note.txt"
+printf '%s\n' '#include <nour/test.h>' 'int twice(int x);' \
+    'TEST(math, twice) { ASSERT_EQ(twice(2), 4); }' \
+    'TEST(math, data) { char *t = test_read_file("note.txt"); ASSERT_STR_EQ(t, "hi\n"); free(t); }' \
+    'TEST(math, args) { ASSERT_EQ(nour_test_argc(), 1); ASSERT_STR_EQ(nour_test_argv()[0], "x y"); }' \
+    > "${T_DIR}/tests/a_math.c"
+printf '%s\n' '#include <nour/test.h>' 'TEST(broken, fails) { EXPECT_EQ(1, 2); }' > "${T_DIR}/tests/b_broken.c"
+
+test_assert "test reports a failure" 1 "'${NOUR_BIN}' test -C '${T_DIR}' -- 'x y'" "1 failed"
+test_assert "test shows where it failed" 1 "'${NOUR_BIN}' test -C '${T_DIR}' -- 'x y'" "tests/b_broken.c:2  expected 1 == 2"
+test_assert "test filter passes" 0 "'${NOUR_BIN}' test -C '${T_DIR}' -f 'math.t*'" "1 test: 1 passed"
+test_assert "test args after --" 0 "'${NOUR_BIN}' test -C '${T_DIR}' -f 'math.*' -- 'x y'" "3 passed"
+test_assert "test args missing" 1 "'${NOUR_BIN}' test -C '${T_DIR}' -f 'math.*'" "2 passed, 1 failed"
+test_assert "test filter matching nothing" 1 "'${NOUR_BIN}' test -C '${T_DIR}' -f 'nope'" "" "no test matched 'nope'"
+test_assert "test --list" 0 "'${NOUR_BIN}' test -C '${T_DIR}' --list" "broken.fails"
+test_assert "test --fail-fast" 1 "'${NOUR_BIN}' test -C '${T_DIR}' -j 1 --fail-fast -f 'broken.*'" "1 failed"
+test_assert "test named target" 0 "'${NOUR_BIN}' test unit -C '${T_DIR}' -f 'math.data'" "1 passed"
+test_assert "test unknown target" 2 "'${NOUR_BIN}' test nope -C '${T_DIR}'" "" "'nope' not found"
+test_assert "test plain output" 0 "! (NO_COLOR=1 '${NOUR_BIN}' test -C '${T_DIR}' -- 'x y' || true) | grep -q \$'\\033'"
+echo 'int x = ;' > "${T_DIR}/tests/c_bad.c"
+test_assert "test build failure" 2 "'${NOUR_BIN}' test -C '${T_DIR}'" "" "error:"
+rm "${T_DIR}/tests/c_bad.c"
+
 # Summary
 echo -e "\n──────────────────────────────────────────────────────"
 if [[ ${FAILED} -eq 0 ]]; then

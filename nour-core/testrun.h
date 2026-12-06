@@ -57,6 +57,7 @@ typedef struct {
 	const char		  *filter; // glob over suite.name
 	u32				   jobs; // 0 uses every CPU
 	bool			   fail_fast;
+	bool			   list; // only name the cases: nothing runs
 	const char *const *args; // passed after `--`; NULL-terminated, or NULL
 } TestOptions;
 
