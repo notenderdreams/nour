@@ -71,6 +71,7 @@ test_assert "nour -v" 0 "'${NOUR_BIN}' -v" "nour v0.1.0"
 # 2. Subcommand Help
 test_assert "nour build --help" 0 "'${NOUR_BIN}' build --help" "build — Compile the project"
 test_assert "nour run --help" 0 "'${NOUR_BIN}' run --help" "run — Builds then runs"
+test_assert "nour gc --help" 0 "'${NOUR_BIN}' gc --help" "gc — "
 test_assert "nour clean --help" 0 "'${NOUR_BIN}' clean --help" "clean — Remove build artifacts"
 test_assert "nour new --help" 0 "'${NOUR_BIN}' new --help" "new — Create a new project directory"
 
@@ -93,6 +94,7 @@ test_assert "new duplicate rejection" 1 "cd '${NEW_DIR}' && '${NOUR_BIN}' new te
 test_assert "build new project" 0 "'${NOUR_BIN}' build '${NEW_DIR}/test_app'" "Finished build"
 test_assert "build artifact exists" 0 "test -x '${NEW_DIR}/test_app/build/debug/test_app' && test -f '${NEW_DIR}/test_app/.nour/libnour.so'"
 test_assert "run project" 0 "'${NOUR_BIN}' run '${NEW_DIR}/test_app'" "Hello, test_app!"
+test_assert "rebuild reuses objects" 0 "'${NOUR_BIN}' build '${NEW_DIR}/test_app' >/dev/null && '${NOUR_BIN}' build '${NEW_DIR}/test_app'" "1/1 objects reused"
 test_assert "clean project" 0 "'${NOUR_BIN}' clean '${NEW_DIR}/test_app'" "Removed"
 test_assert "clean removed build directory" 0 "! test -d '${NEW_DIR}/test_app/build' && ! test -d '${NEW_DIR}/test_app/.nour'"
 
@@ -148,6 +150,36 @@ int main(void) {
 EOF
 
 test_assert "run nested mod.nour project" 0 "'${NOUR_BIN}' run '${NESTED_DIR}'" "NESTED_RESULT: 84"
+
+# Static library archive reuse
+LIB_DIR="${TEMP_DIR}/lib_test"
+mkdir -p "${LIB_DIR}/src"
+# The preprocessor needs declarations spread over lines.
+printf '%s\n' 'Library nums = {' '    .type = STATIC,' '    .sources = { "src/*.c" },' '};' \
+    'Project LibCLI = {' '    .targets = { &nums },' '};' > "${LIB_DIR}/project.nour"
+echo 'int one(void) { return 1; }' > "${LIB_DIR}/src/one.c"
+
+test_assert "first build archives" 0 "'${NOUR_BIN}' build '${LIB_DIR}'" "0/1 objects reused, archived"
+test_assert "rebuild reuses archive" 0 "'${NOUR_BIN}' build '${LIB_DIR}'" "1/1 objects reused, reused archive"
+
+# Build, edit, build across a dependency
+APP_DIR="${TEMP_DIR}/chain_test"
+mkdir -p "${APP_DIR}/lib" "${APP_DIR}/src"
+printf '%s\n' 'Library val = {' '    .type = SHARED,' '    .sources = { "lib/*.c" },' '};' \
+    'Executable app = {' '    .root = "src/main.c",' '    .deps = { &val },' '};' \
+    'Project Chain = {' '    .targets = { &val, &app },' '};' > "${APP_DIR}/project.nour"
+echo 'int val(void) { return 1; }' > "${APP_DIR}/lib/val.c"
+printf '%s\n' '#include <stdio.h>' 'int val(void);' \
+    'int main(void) { printf("VAL=%d\n", val()); return 0; }' > "${APP_DIR}/src/main.c"
+
+test_assert "chain first build links" 0 "'${NOUR_BIN}' build '${APP_DIR}'" "app: 0/1 objects reused, linked"
+test_assert "chain rebuild reuses links" 0 "'${NOUR_BIN}' build '${APP_DIR}'" "app: 1/1 objects reused, reused link"
+echo 'int val(void) { return 2; }' > "${APP_DIR}/lib/val.c"
+test_assert "chain edit relinks dependent" 0 "'${NOUR_BIN}' build '${APP_DIR}'" "app: 1/1 objects reused, linked"
+test_assert "chain runs with new library" 0 "'${NOUR_BIN}' run '${APP_DIR}'" "VAL=2"
+test_assert "gc removes stale entries" 0 "'${NOUR_BIN}' gc '${APP_DIR}'" "Removed"
+test_assert "build after gc reuses everything" 0 "'${NOUR_BIN}' build '${APP_DIR}'" "app: 1/1 objects reused, reused link"
+test_assert "gc again removes nothing" 0 "'${NOUR_BIN}' gc '${APP_DIR}'" "Nothing to remove"
 
 # Summary
 echo -e "\n──────────────────────────────────────────────────────"

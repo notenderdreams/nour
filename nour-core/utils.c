@@ -28,7 +28,6 @@ bool is_valid_profile(const char *name)
 
 bool is_valid_name(const char *name)
 {
-
 	if (!name || (!isalpha((unsigned char)*name) && *name != '_'))
 		return false;
 	for (const char *p = name + 1; *p; ++p) {
@@ -102,4 +101,13 @@ const char *sh_quote(Arena *a, const char *s)
 	*p++ = '\'';
 	*p	 = '\0';
 	return out;
+}
+
+const char *quote_paths(Arena *a, const char **paths, usize count)
+{
+	strbuf_open(a);
+	for (usize i = 0; i < count; ++i) {
+		strbuf_printf(a, " %s", sh_quote(a, paths[i]));
+	}
+	return strbuf_finish(a);
 }

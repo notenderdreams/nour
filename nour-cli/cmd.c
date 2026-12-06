@@ -1,6 +1,7 @@
 #include "cmd.h"
 #include "arena.h"
 #include "builder.h"
+#include "cache.h"
 #include "fs.h"
 #include "loader.h"
 #include "parser.h"
@@ -61,6 +62,16 @@ Command run_cmd = {
 		"Builds then runs the target binary.\nPass '--' to forward arguments to the executable.",
 	.action = cmd_run,
 	.flags	= BUILD_FLAGS,
+};
+
+Command gc_cmd = {
+	.name	= "gc",
+	.usage	= "Remove unused build cache entries",
+	.action = cmd_gc,
+	.flags	= {
+		 {"dir", 'C', FLAG_STR, .val.s = ".", "project directory", "<path>"},
+		 FLAG_END,
+	 },
 };
 
 Command clean_cmd = {
@@ -446,8 +457,10 @@ Result cmd_clean(Context *ctx)
 				Result r = fs_remove_dir(tpath);
 				if (r.ok)
 					ui_status("Removed", "%s/", tpath);
-				else
+				else {
 					failures++;
+					result_free(&r); // do not leak the malloc'd message
+				}
 			} else if (fs_file_exists(tpath)) {
 				remove(tpath);
 				ui_status("Removed", "%s", tpath);
@@ -460,8 +473,10 @@ Result cmd_clean(Context *ctx)
 		Result r = fs_remove_dir(dot_nour_dir);
 		if (r.ok)
 			ui_status("Removed", "%s/", dot_nour_dir);
-		else
+		else {
 			failures++;
+			result_free(&r); // do not leak the malloc'd message
+		}
 	}
 
 	const char *default_build_dir = rnstr_sprintf(&a, "%s/build", project_dir);
@@ -469,8 +484,10 @@ Result cmd_clean(Context *ctx)
 		Result r = fs_remove_dir(default_build_dir);
 		if (r.ok)
 			ui_status("Removed", "%s/", default_build_dir);
-		else
+		else {
 			failures++;
+			result_free(&r); // do not leak the malloc'd message
+		}
 	}
 
 	// One locked file (opened in an editor, etc.) must not stop the rest of
@@ -478,5 +495,21 @@ Result cmd_clean(Context *ctx)
 	if (failures)
 		return Err("failed to remove %zu directories during clean", failures);
 
+	return Ok(NULL);
+}
+
+Result cmd_gc(Context *ctx)
+{
+	const char *project_dir = flag(ctx, "dir", ".");
+	if (ctx->n_args > 0)
+		project_dir = ctx->args[0];
+
+	usize removed = 0;
+	Try(cache_gc(project_dir, &removed));
+
+	if (removed)
+		ui_status("Removed", "%zu unused cache entries", removed);
+	else
+		ui_info("Nothing to remove");
 	return Ok(NULL);
 }

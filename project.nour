@@ -4,8 +4,17 @@
 Executable nour = {
 	.root     = "nour-cli/main.c",
 	.mods     = { &core, &cli },
-	.includes = { "include" },
-	.defines  = { "_POSIX_C_SOURCE=200809L" },
+	.sources  = { "third_party/blake3/*.c" },
+	.includes = { "include", "third_party/blake3" },
+	.defines  = {
+		"_POSIX_C_SOURCE=200809L",
+		// Vendored BLAKE3: portable implementation only.
+		"BLAKE3_NO_SSE2",
+		"BLAKE3_NO_SSE41",
+		"BLAKE3_NO_AVX2",
+		"BLAKE3_NO_AVX512",
+		"BLAKE3_USE_NEON=0",
+	},
 	.cflags   = {
 		"-O2",
 		"-Wall",

@@ -4,6 +4,7 @@
 -Iinclude
 -Inour-core
 -Inour-cli
+-Ithird_party/blake3
 -Itests
 -Wall
 -Wextra

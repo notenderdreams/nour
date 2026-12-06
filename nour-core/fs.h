@@ -1,9 +1,38 @@
 #pragma once
 
+#include "arena.h"
 #include "types.h"
+
+#include <time.h>
 
 bool   fs_file_exists(const char *path);
 bool   fs_dir_exists(const char *path);
 Result fs_create_dir(const char *path);
 Result fs_write_file(const char *path, const char *content);
 Result fs_remove_dir(const char *path);
+
+bool   fs_file_nonempty(const char *path);
+bool   fs_mtime(const char *path, struct timespec *out);
+Result fs_read_file(Arena *a, const char *path, char **out);
+Result fs_remove_file(const char *path); // a missing file is fine
+Result fs_rename(const char *from, const char *to);
+Result fs_read_link(Arena *a, const char *path, const char **out);
+
+// Writes through a temporary name and renames, so a reader never sees half a file.
+Result fs_write_file_atomic(Arena *a, const char *path, const char *content);
+
+/* Points the symlink `link_path` at `target` in one step, creating it at `tmp`
+ * first. `*out_changed` is false when it already pointed there. When `tmp` is on
+ * another filesystem, the link is made beside `link_path` instead. */
+Result fs_swap_link(
+	Arena *a, const char *target, const char *link_path, const char *tmp, bool *out_changed
+);
+
+/* Temporary files are named `<final path>.tmp.<pid>` of the process writing
+ * them. A stale one belongs to a process that no longer runs. */
+const char *fs_temp_path(Arena *a, const char *final_path);
+bool		fs_is_temp(const char *name);
+bool		fs_is_stale_temp(const char *name);
+
+// Names in a directory, sorted, without "." and "..". A missing directory is empty.
+Result fs_list_dir(Arena *a, const char *path, const char ***out_names, usize *out_count);

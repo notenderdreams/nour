@@ -5,6 +5,7 @@
 #include "types.h"
 
 #include <stdio.h>
+#include <string.h>
 
 static inline const char *project_build_dir(const Project *proj)
 {
@@ -20,6 +21,21 @@ static inline usize project_out_dir(char *dst, usize cap, const Project *proj, c
 	const char *prof = (profile && profile[0]) ? profile : "debug";
 	return (usize)snprintf(dst, cap, "%s/%s", base, prof);
 }
+
+// The profile to build when none is named.
+static inline const char *profile_name(const char *profile)
+{
+	return (profile && profile[0]) ? profile : "debug";
+}
+
+static inline const char *path_basename(const char *path)
+{
+	const char *slash = strrchr(path, '/');
+	return slash ? slash + 1 : path;
+}
+
+// Shell-quoted paths, each preceded by a space, ready to follow a command.
+const char *quote_paths(Arena *a, const char **paths, usize count);
 
 const char *section_banner(const char *name);
 bool		is_valid_name(const char *name);

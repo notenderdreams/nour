@@ -1,0 +1,381 @@
+#include "cache.h"
+#include "cache_internal.h"
+#include "depfile.h"
+#include "fs.h"
+#include "hash.h"
+#include "utils.h"
+
+#include <errno.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <time.h>
+
+Result cache_compiler_id(Arena *a, const char *cc, const char **out_id)
+{
+	// The command may carry arguments, so it is not quoted.
+	FILE *p = popen(rnstr_sprintf(a, "%s --version", cc), "r");
+	if (!p) {
+		return Err(ERR_COMPILER_ID, cc, strerror(errno));
+	}
+
+	char version[4096];
+	usize len = fread(version, 1, sizeof(version), p);
+	while (fgetc(p) != EOF) {
+		// drain so the child never sees a broken pipe
+	}
+	if (pclose(p)) {
+		return Err(ERR_COMPILER_ID, cc, "'--version' failed");
+	}
+
+	Hasher h;
+	hasher_init(&h);
+	hasher_feed_str(&h, "cc", cc);
+	hasher_feed(&h, "cc-version", version, len);
+	*out_id = hasher_hex(a, &h);
+	return Ok(NULL);
+}
+
+const char *cache_target_dir(Arena *a, const CacheScope *scope)
+{
+	const char *kind = (scope->kind == CACHE_LIBRARY) ? "lib" : "exe";
+	return rnstr_path(
+		a, scope->project_dir, ".nour", "cache", scope->profile,
+		rnstr_sprintf(a, "%s-%s", kind, scope->target), NULL
+	);
+}
+
+// Entries are renamed into place whole, so an empty one was damaged afterwards.
+static bool entry_is_intact(const char *path)
+{
+	return fs_file_nonempty(path);
+}
+
+static bool is_later(const struct timespec *t, const struct timespec *than)
+{
+	return t->tv_sec > than->tv_sec || (t->tv_sec == than->tv_sec && t->tv_nsec >= than->tv_nsec);
+}
+
+/* ─── Objects ─── */
+
+typedef struct {
+	const char *object_key; // NULL when a listed dependency no longer exists
+	const char *closure_id; // identifies the set of dependencies alone
+} DependencyKeys;
+
+/* The object key: `base` plus every dependency the depfile lists.
+ *
+ * With `compile_start`, a dependency modified since then is an error: the
+ * compiler may have read it either side of the edit, so the object cannot be
+ * trusted to match its key. The check runs after every dependency is hashed. An
+ * edit before that point is caught here; one after it leaves the key describing
+ * what the compiler read, which is still correct. */
+static Result dependency_keys(
+	Arena *a, Hasher base, const char *depfile, const struct timespec *compile_start,
+	DependencyKeys *out
+) {
+	*out = (DependencyKeys){0};
+
+	const char **deps = NULL;
+	usize count = 0;
+	Try(depfile_read(a, depfile, &deps, &count));
+
+	Hasher closure;
+	hasher_init(&closure);
+	for (usize i = 0; i < count; ++i) {
+		if (!fs_file_exists(deps[i])) {
+			return Ok(NULL);
+		}
+		hasher_feed_str(&base, "dep-path", deps[i]);
+		Try(hasher_feed_path(&base, "dep", deps[i]));
+		hasher_feed_str(&closure, "dep-path", deps[i]);
+	}
+
+	if (compile_start) {
+		struct timespec end;
+		clock_gettime(CLOCK_REALTIME, &end);
+		for (usize i = 0; i < count; ++i) {
+			struct timespec modified;
+			// A timestamp beyond `end` is a skewed clock, not an edit we raced with.
+			if (fs_mtime(deps[i], &modified) && is_later(&modified, compile_start) &&
+				is_later(&end, &modified)) {
+				return Err(ERR_DEP_CHANGED, deps[i]);
+			}
+		}
+	}
+
+	out->object_key = hasher_hex(a, &base);
+	out->closure_id = hasher_hex(a, &closure);
+	return Ok(NULL);
+}
+
+// Plain assembly is not preprocessed, so the compiler writes no depfile for it.
+static bool is_unpreprocessed_assembly(const char *path)
+{
+	usize n = strlen(path);
+	return n > 2 && strcmp(path + n - 2, ".s") == 0;
+}
+
+static const char *file_stem(Arena *a, const char *path)
+{
+	const char *name = path_basename(path);
+	const char *dot = strrchr(name, '.');
+	return rnstr_sprintf(a, "%.*s", (int)(dot ? (usize)(dot - name) : strlen(name)), name);
+}
+
+static const char *project_relative(const CacheScope *scope, const char *path)
+{
+	usize root_len = strlen(scope->project_dir);
+	bool inside = strncmp(path, scope->project_dir, root_len) == 0 && path[root_len] == '/';
+	return inside ? path + root_len + 1 : path;
+}
+
+typedef struct {
+	const char	*objects; // directories of the target's store
+	const char	*deps;
+	const char **dep_names; // what `deps` held when the build started
+	usize		 num_dep_names;
+} StoreDirs;
+
+typedef struct {
+	const char *object;
+	const char *depfile;
+	bool		reused;
+} ObjectEntry;
+
+static const char *object_path(Arena *a, const StoreDirs *store, const char *stem, const char *key)
+{
+	return rnstr_path(a, store->objects, rnstr_sprintf(a, "%s.%s.o", stem, key), NULL);
+}
+
+static Result cached_object(
+	Arena *a, const CacheScope *scope, const StoreDirs *store, const char *flags, const char *src,
+	ObjectEntry *out
+) {
+	const char *stem = file_stem(a, src);
+
+	Hasher base;
+	hasher_init(&base);
+	hasher_feed_str(&base, "compiler", scope->compiler_id);
+	hasher_feed_str(&base, "profile", scope->profile);
+	hasher_feed_str(&base, "flags", flags);
+	hasher_feed_str(&base, "source-path", project_relative(scope, src));
+	Try(hasher_feed_path(&base, "source", src));
+
+	// Depfiles are named by what is known before compiling, then by the header
+	// set they record. One source can have several, so undoing an edit that
+	// changed its includes finds the older one.
+	const char *depfile_prefix = rnstr_sprintf(a, "%s.%s.", stem, hasher_hex(a, &base));
+	for (usize i = 0; i < store->num_dep_names; ++i) {
+		const char *name = store->dep_names[i];
+		if (strncmp(name, depfile_prefix, strlen(depfile_prefix)) || fs_is_temp(name)) {
+			continue;
+		}
+
+		const char *depfile = rnstr_path(a, store->deps, name, NULL);
+		DependencyKeys keys;
+		Result known = dependency_keys(a, base, depfile, NULL, &keys);
+		if (!known.ok) {
+			result_free(&known); // unreadable or malformed record: ignore it
+			continue;
+		}
+		if (keys.object_key) {
+			const char *object = object_path(a, store, stem, keys.object_key);
+			if (entry_is_intact(object)) {
+				*out = (ObjectEntry){.object = object, .depfile = depfile, .reused = true};
+				return Ok(NULL);
+			}
+		}
+	}
+
+	// Whatever a failed step leaves behind; after the renames these are gone.
+	const char *tmp_object = fs_temp_path(a, rnstr_path(a, store->objects, stem, NULL));
+	const char *tmp_depfile = fs_temp_path(a, rnstr_path(a, store->deps, stem, NULL));
+	defer(remove, tmp_object);
+	defer(remove, tmp_depfile);
+
+	// The command may carry arguments, so `cc` is not quoted.
+	const char *cmd = rnstr_sprintf(
+		a, "%s -c %s -o %s -MMD -MF %s %s", scope->cc, sh_quote(a, src), sh_quote(a, tmp_object),
+		sh_quote(a, tmp_depfile), flags
+	);
+	struct timespec compile_start;
+	clock_gettime(CLOCK_REALTIME, &compile_start);
+	if (system(cmd)) {
+		return Err(ERR_BUILD_FAILED, scope->target);
+	}
+
+	if (!fs_file_exists(tmp_depfile) && is_unpreprocessed_assembly(src)) {
+		Try(fs_write_file(tmp_depfile, "asm:\n"));
+	}
+
+	// Key from the closure this compile saw, never the previous one.
+	DependencyKeys keys;
+	Try(dependency_keys(a, base, tmp_depfile, &compile_start, &keys));
+	if (!keys.object_key) {
+		return Err(ERR_DEP_VANISHED, src);
+	}
+
+	const char *object = object_path(a, store, stem, keys.object_key);
+	const char *depfile = rnstr_path(
+		a, store->deps, rnstr_sprintf(a, "%s%s.d", depfile_prefix, keys.closure_id), NULL
+	);
+	Try(fs_rename(tmp_object, object));
+	Try(fs_rename(tmp_depfile, depfile));
+
+	*out = (ObjectEntry){.object = object, .depfile = depfile, .reused = false};
+	return Ok(NULL);
+}
+
+Result cache_objects(
+	Arena *a, const CacheScope *scope, const char *flags, const char **srcs, usize count,
+	CachedObjects *out
+) {
+	const char *dir = cache_target_dir(a, scope);
+	StoreDirs	store = {
+		  .objects = rnstr_path(a, dir, "objects", NULL),
+		  .deps	   = rnstr_path(a, dir, "deps", NULL),
+	  };
+	Try(fs_create_dir(store.objects));
+	Try(fs_create_dir(store.deps));
+	Try(fs_list_dir(a, store.deps, &store.dep_names, &store.num_dep_names));
+
+	*out = (CachedObjects){
+		.objects  = arena_alloc(a, count * sizeof(*out->objects)),
+		.depfiles = arena_alloc(a, count * sizeof(*out->depfiles)),
+		.count	  = count,
+	};
+	for (usize i = 0; i < count; ++i) {
+		ObjectEntry entry;
+		Try(cached_object(a, scope, &store, flags, srcs[i], &entry));
+		out->objects[i] = entry.object;
+		out->depfiles[i] = entry.depfile;
+		out->reused += entry.reused;
+	}
+	return Ok(NULL);
+}
+
+/* ─── Archives and links ─── */
+
+typedef struct {
+	const char *subdir; // within the target's store
+	const char *out_name; // file name of the output, which the entry's name derives from
+	const char *key;
+	const char *command; // runs up to the file being made
+	const char *operands; // follows it
+} Publication;
+
+/* Ensures <target dir>/<subdir>/<stem>.<key><ext> exists, built by `command
+ * <temporary path> operands`, and points `out_path` at it. */
+static Result publish_artifact(
+	Arena *a, const CacheScope *scope, const Publication *pub, const char *out_path,
+	CachedArtifact *out
+) {
+	const char *dir = rnstr_path(a, cache_target_dir(a, scope), pub->subdir, NULL);
+	Try(fs_create_dir(dir));
+
+	const char *ext = strrchr(pub->out_name, '.');
+	ext = ext ? ext : "";
+	const char *stem =
+		rnstr_sprintf(a, "%.*s", (int)(strlen(pub->out_name) - strlen(ext)), pub->out_name);
+	const char *entry = rnstr_path(a, dir, rnstr_sprintf(a, "%s.%s%s", stem, pub->key, ext), NULL);
+
+	bool existed = entry_is_intact(entry);
+	if (!existed) {
+		const char *tmp = fs_temp_path(a, entry);
+		// `ar rcs` updates in place: a leftover would donate stale members.
+		Try(fs_remove_file(tmp));
+		defer(remove, tmp);
+
+		const char *cmd =
+			rnstr_sprintf(a, "%s %s%s", pub->command, sh_quote(a, tmp), pub->operands);
+		if (system(cmd)) {
+			return Err(ERR_BUILD_FAILED, scope->target);
+		}
+		Try(fs_rename(tmp, entry));
+	}
+
+	// The link is made in the cache, where `nour gc` sweeps leftovers.
+	const char *tmp_link =
+		fs_temp_path(a, rnstr_path(a, cache_target_dir(a, scope), path_basename(out_path), NULL));
+	bool link_changed = false;
+	Try(fs_swap_link(a, entry, out_path, tmp_link, &link_changed));
+
+	// A link that had to be repaired is a miss, though nothing was rebuilt.
+	*out = (CachedArtifact){.entry = entry, .reused = existed && !link_changed};
+	return Ok(NULL);
+}
+
+static int by_base_name(const void *x, const void *y)
+{
+	return strcmp(path_basename(*(const char *const *)x), path_basename(*(const char *const *)y));
+}
+
+Result cache_archive(
+	Arena *a, const CacheScope *scope, const char *archive_name, const CachedObjects *objects,
+	const char *out_path, CachedArtifact *out
+) {
+	// Object names carry their keys, so the sorted names identify the members.
+	const char **members = arena_alloc(a, objects->count * sizeof(*members));
+	memcpy(members, objects->objects, objects->count * sizeof(*members));
+	qsort(members, objects->count, sizeof(*members), by_base_name);
+
+	Hasher h;
+	hasher_init(&h);
+	hasher_feed_str(&h, "kind", "static");
+	hasher_feed_str(&h, "name", scope->target);
+	for (usize i = 0; i < objects->count; ++i) {
+		hasher_feed_str(&h, "member", path_basename(members[i]));
+	}
+
+	Publication pub = {
+		.subdir	  = "archives",
+		.out_name = archive_name,
+		.key	  = hasher_hex(a, &h),
+		.command  = "ar rcs",
+		.operands = quote_paths(a, members, objects->count),
+	};
+	return publish_artifact(a, scope, &pub, out_path, out);
+}
+
+Result cache_link(
+	Arena *a, const CacheScope *scope, const LinkJob *job, const char *out_path, CachedArtifact *out
+) {
+	Hasher h;
+	hasher_init(&h);
+	hasher_feed_str(&h, "compiler", scope->compiler_id);
+	hasher_feed_str(&h, "profile", scope->profile);
+	hasher_feed_str(&h, "kind", (job->kind == LINK_SHARED) ? "shared" : "executable");
+	hasher_feed_str(&h, "driver-args", job->driver_args);
+	hasher_feed_str(&h, "flags", job->flags);
+	hasher_feed_str(&h, "args", job->args);
+	for (usize i = 0; i < job->objects->count; ++i) {
+		hasher_feed_str(&h, "object", path_basename(job->objects->objects[i]));
+	}
+
+	// A dependency's output links to a name carrying its key.
+	for (usize i = 0; i < job->num_dep_outputs; ++i) {
+		const char *artifact = NULL;
+		Try(fs_read_link(a, job->dep_outputs[i], &artifact));
+		hasher_feed_str(&h, "dependency", path_basename(artifact));
+	}
+
+	// Files handed to the linker by name, such as a prebuilt archive.
+	for (usize i = 0; i < job->num_ldflags; ++i) {
+		if (fs_file_exists(job->ldflags[i])) {
+			Try(hasher_feed_path(&h, "ldflag-file", job->ldflags[i]));
+		}
+	}
+
+	// The command may carry arguments, so `cc` is not quoted.
+	Publication pub = {
+		.subdir	  = (job->kind == LINK_SHARED) ? "shared" : "links",
+		.out_name = job->out_name,
+		.key	  = hasher_hex(a, &h),
+		.command  = rnstr_sprintf(a, "%s %s %s -o", scope->cc, job->driver_args, job->flags),
+		.operands = rnstr_sprintf(
+			a, "%s%s", quote_paths(a, job->objects->objects, job->objects->count), job->args
+		),
+	};
+	return publish_artifact(a, scope, &pub, out_path, out);
+}
