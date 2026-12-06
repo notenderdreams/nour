@@ -1,0 +1,97 @@
+#pragma once
+
+/* Shared by the build, cache and gc suites: temporary projects built through the
+ * public build calls with a compiler wrapper that logs each call. */
+
+#include "test.h"
+#include "nour.h"
+#include "types.h"
+
+#include <sys/types.h>
+
+void write_test_file(const char *dir, const char *relpath, const char *content);
+
+/* Compiler wrapper for the build seam: logs each call, then runs the real cc. */
+typedef struct {
+	char cc[600];
+	char log[600];
+} LoggingCc;
+
+LoggingCc logging_cc(const char *dir);
+
+/* Reads logged calls, split into compiles (`-c`) and everything else (links). */
+typedef struct {
+	usize compiles;
+	usize links;
+	usize pic_compiles;
+	char  link[4096]; // last link call
+} CcCalls;
+
+CcCalls cc_calls(const LoggingCc *w);
+
+/* Builds once and reports only the compiler calls made by that build. */
+CcCalls build_calls(const Project *proj, const char *dir, const LoggingCc *w, Result *res);
+
+#define BUILD_EXPECT(n_compiles)                         \
+	do {                                                 \
+		Result	r;                                       \
+		CcCalls c = build_calls(&proj, td.path, &w, &r); \
+		ASSERT_RESULT_OK(r);                             \
+		ASSERT_EQ(c.compiles, (n_compiles));             \
+	} while (0)
+
+i32 run_built(const char *dir, const char *relpath);
+
+bool run_sh(const char *fmt, const char *dir);
+
+#define EXE(name_, ...)                                                    \
+	{                                                                      \
+		.kind = T_EXECUTABLE, .name = (name_), .sources = (const char *[]) \
+		{                                                                  \
+			__VA_ARGS__, NULL                                              \
+		}                                                                  \
+	}
+
+/* Where an output link points and which file is there: a rebuilt artifact gets
+ * a new inode even under the same name. */
+typedef struct {
+	char  target[1024];
+	ino_t inode;
+} Linked;
+
+Linked linked(const char *dir, const char *relpath);
+
+bool is_link(const char *dir, const char *relpath);
+
+#define BUILD_EXPECT_CALLS(n_compiles, n_links)          \
+	do {                                                 \
+		Result	r;                                       \
+		CcCalls c = build_calls(&proj, td.path, &w, &r); \
+		ASSERT_RESULT_OK(r);                             \
+		ASSERT_EQ(c.compiles, (n_compiles));             \
+		ASSERT_EQ(c.links, (n_links));                   \
+	} while (0)
+
+// Declares `lib` and `exe` in the caller's scope: their arrays must outlive the helper.
+#define TWO_TARGETS(dir)                                                                   \
+	write_test_file(                                                                       \
+		(dir), "lib/lib.c",                                                                \
+		"#include <nour/config.h>\nint ver(void) { return NOUR_VERSION_MAJOR; }\n"         \
+	);                                                                                     \
+	write_test_file((dir), "main.c", "int ver(void); int main(void) { return ver(); }\n"); \
+	Library lib = {                                                                        \
+		.kind	 = T_LIBRARY,                                                              \
+		.name	 = "ver",                                                                  \
+		.type	 = STATIC,                                                                 \
+		.sources = (const char *[]){"lib/*.c", NULL},                                      \
+	};                                                                                     \
+	Executable exe = EXE("app", "main.c");                                                 \
+	exe.deps	   = (void *[])                                                            \
+	{                                                                                      \
+		&lib, NULL                                                                         \
+	}
+
+usize cache_files(const char *dir);
+
+/* Runs a build and returns what it printed to stdout. */
+const char *build_output(const Project *proj, const char *dir, char *buf, usize cap);

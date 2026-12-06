@@ -1,28 +1,8 @@
 #include "test.h"
+#include "support.h"
 #include "parser.h"
 #include "arena.h"
 #include <sys/stat.h>
-
-static void write_test_file(const char *dir, const char *relpath, const char *content)
-{
-	char full[512];
-	snprintf(full, sizeof(full), "%s/%s", dir, relpath);
-
-	char *slash = strrchr(full, '/');
-	if (slash) {
-		*slash = '\0';
-		char mkdir_cmd[600];
-		snprintf(mkdir_cmd, sizeof(mkdir_cmd), "mkdir -p \"%s\"", full);
-		(void)system(mkdir_cmd);
-		*slash = '/';
-	}
-
-	FILE *f = fopen(full, "w");
-	if (!f)
-		abort();
-	defer(fclose, f);
-	fputs(content, f);
-}
 
 TEST(Preprocessor, root_rewritten_in_included_manifest)
 {
