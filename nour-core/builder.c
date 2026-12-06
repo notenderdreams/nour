@@ -614,6 +614,10 @@ Result build_target(
 		project_dir = abs_dir; // keep original if the dir vanished mid-run
 	}
 
+	// Held for the whole build so `nour gc` cannot run under it.
+	CacheLock lock __attribute__((cleanup(cache_unlock))) = CACHE_LOCK_NONE;
+	Try(cache_lock_build(project_dir, &lock));
+
 	char prof_buf[96];
 	project_out_dir(prof_buf, sizeof(prof_buf), proj, profile);
 

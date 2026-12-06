@@ -52,6 +52,7 @@ static LoggingCc logging_cc(const char *dir)
 		"#!/bin/sh\n"
 		"if [ \"$1\" = --version ]; then cat \"%s/ccver\"; exit 0; fi\n"
 		"echo \"$*\" >> \"%s\"\n"
+		"[ -n \"$NOUR_TEST_SLEEP\" ] && sleep \"$NOUR_TEST_SLEEP\"\n"
 		"cc \"$@\" || exit 1\n"
 		// Hooks for failure tests, active only while the variables are set.
 		"case \" $* \" in *\" -c \"*)\n"
@@ -1852,4 +1853,41 @@ TEST(Cache, a_repaired_output_link_is_reported_as_a_miss)
 	ASSERT_TRUE(strstr(out, "reused archive") == NULL);
 	ASSERT_TRUE(strstr(out, "nums: 1/1 objects reused, archived") != NULL);
 	ASSERT_TRUE(strstr(build_output(&proj, td.path, out, sizeof(out)), "reused archive") != NULL);
+}
+
+TEST(Gc, refuses_while_a_build_is_running)
+{
+	TMPDIR_AUTO(td);
+	LoggingCc w = logging_cc(td.path);
+	TWO_TARGETS(td.path);
+	Project proj = {
+		.name = "P", .version = "3.0.0", .cc = w.cc, .targets = (void *[]){&lib, &exe, NULL}
+	};
+
+	pid_t child = fork();
+	ASSERT_TRUE(child >= 0);
+	if (child == 0) {
+		setenv("NOUR_TEST_SLEEP", "2", 1);
+		Result r = build_project(&proj, td.path);
+		_exit(r.ok ? 0 : 1);
+	}
+
+	usleep(700 * 1000); // the child is inside its first compile by now
+	usize removed = 0;
+	ASSERT_RESULT_ERR_CONTAINS(cache_gc(td.path, &removed), "a build is running");
+
+	i32 status = 0;
+	ASSERT_EQ(waitpid(child, &status, 0), child);
+	ASSERT_TRUE(WIFEXITED(status) && WEXITSTATUS(status) == 0);
+	ASSERT_RESULT_OK(cache_gc(td.path, &removed));
+	BUILD_EXPECT_CALLS(0, 0);
+}
+
+TEST(Gc, does_nothing_where_nothing_was_built)
+{
+	TMPDIR_AUTO(td);
+	usize removed = 9;
+	ASSERT_RESULT_OK(cache_gc(td.path, &removed));
+	ASSERT_EQ(removed, 0);
+	ASSERT_TRUE(run_sh("test ! -e \"%s/.nour\"", td.path));
 }

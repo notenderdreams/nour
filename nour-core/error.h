@@ -56,6 +56,7 @@ typedef enum {
 	ERR_DUPLICATE_TARGET,
 	ERR_DEP_DEPTH,
 	ERR_AMBIGUOUS_EXEC,
+	ERR_BUILD_RUNNING,
 	ERR_MAX,
 } ErrorCode;
 
@@ -113,6 +114,7 @@ __attribute__((unused)) static const char *const messages[] = {
 	[ERR_DUPLICATE_TARGET] = "duplicate target name '%s'",
 	[ERR_DEP_DEPTH] = "dependency depth limit exceeded (max %d) at target '%s'",
 	[ERR_AMBIGUOUS_EXEC] = "multiple executable targets in project '%s'; specify one with --target",
+	[ERR_BUILD_RUNNING] = "a build is running in '%s'; try again when it finishes",
 };
 
 #define error_messages messages

@@ -62,6 +62,18 @@ Result cache_commit(
 	const char *artifact
 );
 
+/* Builds hold this shared while they write to the cache; `cache_gc` takes it
+ * exclusively, so it never deletes what a running build has stored but not yet
+ * recorded. Release by letting a `CacheLock` go out of scope. */
+typedef struct {
+	i32 fd;
+} CacheLock;
+
+#define CACHE_LOCK_NONE ((CacheLock){.fd = -1})
+
+Result cache_lock_build(const char *project_dir, CacheLock *out_lock);
+void   cache_unlock(CacheLock *lock);
+
 /* Deletes cache entries no target's last successful build used, temporary files
  * of dead processes, and the pre-cache object directory. Targets without a
  * record are left alone. Do not run it during a build. */
