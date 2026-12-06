@@ -568,6 +568,7 @@ Result cmd_test(Context *ctx)
 		"\n  %s%sTesting%s %s%s%s v%s [%s]\n", th.bold, th.teal, th.reset, th.white, proj->name,
 		th.reset, proj->version ? proj->version : NOUR_VERSION, profile_name(opts.profile)
 	);
+	fflush(stdout); // before any compiler output
 	TestSummary s;
 	Try(testrun(proj, project_dir, &opts, &a, &s));
 	record_clean_list(&a, project_dir, proj);

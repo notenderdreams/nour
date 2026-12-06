@@ -24,15 +24,8 @@ run: build
 self: build
 	./bin/nour build
 
-# Core sources the unit tests link against (everything in nour-core).
-core_src := "nour-core/arena.c nour-core/str.c nour-core/parser.c nour-core/embedded.c nour-core/loader.c nour-core/utils.c nour-core/builder.c nour-core/fs.c nour-core/deps.c nour-core/hash.c nour-core/cache.c nour-core/cache_gc.c nour-core/cache_lock.c nour-core/depfile.c nour-core/proc.c nour-core/testrun.c"
-
-test_flags := "-fsanitize=address,undefined -DFIXTURES_DIR='\"tests/fixtures\"'"
-
 test: build
-	mkdir -p bin
-	{{cc}} {{cflags}} {{blake3_flags}} {{test_flags}} -Inour-core -Itests -D_DARWIN_C_SOURCE=1 {{core_src}} {{blake3_src}} tests/*.c -o bin/nour_test {{ldflags}}
-	./bin/nour_test
+	./bin/nour test
 
 test-cli: build
 	./tests/test_cli.sh
@@ -40,9 +33,7 @@ test-cli: build
 test-all: test test-cli
 
 test-bless: build
-	mkdir -p bin
-	{{cc}} {{cflags}} {{blake3_flags}} {{test_flags}} -Inour-core -Itests -D_DARWIN_C_SOURCE=1 {{core_src}} {{blake3_src}} tests/*.c -o bin/nour_test {{ldflags}}
-	NOUR_TEST_BLESS=1 ./bin/nour_test
+	NOUR_TEST_BLESS=1 ./bin/nour test -f 'Snapshots.*'
 
 clean:
     rm -rf bin build sandbox/build nour tests/fixtures/*/actual.c .nour sandbox/.nour

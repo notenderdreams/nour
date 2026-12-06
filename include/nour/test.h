@@ -184,6 +184,7 @@ char *test_read_file(const char *name);
 
 #ifdef NOUR_TEST_MAIN
 
+#include <fcntl.h>
 #include <fnmatch.h>
 #include <stdarg.h>
 #include <time.h>
@@ -337,9 +338,14 @@ int main(int argc, char **argv)
 	nour_argc_ = argc - i;
 	nour_argv_ = argv + i;
 
+	// Taken for this binary alone: a process the tests start, such as another
+	// test binary, must not write into this report.
 	const char *fd = getenv("NOUR_TEST_REPORT");
 	if (fd && fd[0]) {
-		nour_report_ = fdopen(atoi(fd), "w");
+		int report_fd = atoi(fd);
+		fcntl(report_fd, F_SETFD, FD_CLOEXEC);
+		nour_report_ = fdopen(report_fd, "w");
+		unsetenv("NOUR_TEST_REPORT");
 	}
 
 	int passed = 0, failed = 0, skipped = 0;

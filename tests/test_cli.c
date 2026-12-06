@@ -22,6 +22,9 @@ static bool get_nour_bin(char *buf, usize cap)
 		return true;
 	if (realpath("../bin/nour", buf))
 		return true;
+	// `nour test` runs this inside tests/fixtures.
+	if (realpath("../../bin/nour", buf))
+		return true;
 	return false;
 }
 

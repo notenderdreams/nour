@@ -24,8 +24,27 @@ Executable nour = {
 	.ldflags  = { "-ldl" },
 };
 
+// Helpers shared by the build, cache and gc suites.
+Module test_support = {
+	.sources  = { "tests/support.c" },
+	.includes = { "tests" },
+};
+
+// Nour's own suites, run by `nour test`: each tests/test_*.c is its own binary,
+// built from nour's code without nour-cli/main.c.
+Test unit = {
+	.sources = { "tests/test_*.c" },
+	.mods    = { &test_support },
+	.deps    = { &nour },
+	.data    = "tests/fixtures",
+	.defines = { "_DARWIN_C_SOURCE=1" }, // mkdtemp and friends, hidden by _POSIX_C_SOURCE
+	.cflags  = { "-g", "-Wall", "-Wextra", "-std=c11", "-fsanitize=address,undefined" },
+	.ldflags = { "-fsanitize=address,undefined" },
+};
+
 Project Nour = {
 	.version   = "0.1.0",
 	.build_dir = "bin",
 	.targets   = { &nour },
+	.tests     = { &unit },
 };
