@@ -154,9 +154,9 @@ test_assert "run nested mod.nour project" 0 "'${NOUR_BIN}' run '${NESTED_DIR}'" 
 # Static library archive reuse
 LIB_DIR="${TEMP_DIR}/lib_test"
 mkdir -p "${LIB_DIR}/src"
-# The preprocessor needs declarations spread over lines.
-printf '%s\n' 'Library nums = {' '    .type = STATIC,' '    .sources = { "src/*.c" },' '};' \
-    'Project LibCLI = {' '    .targets = { &nums },' '};' > "${LIB_DIR}/project.nour"
+# Declarations written on one line.
+printf '%s\n' 'Library nums = { .type = STATIC, .sources = { "src/*.c" } };' \
+    'Project LibCLI = { .targets = { &nums } };' > "${LIB_DIR}/project.nour"
 echo 'int one(void) { return 1; }' > "${LIB_DIR}/src/one.c"
 
 test_assert "first build archives" 0 "'${NOUR_BIN}' build '${LIB_DIR}'" "0/1 objects reused, archived"
