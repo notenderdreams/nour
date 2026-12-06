@@ -332,15 +332,25 @@ Result cache_objects(
 }
 
 // Swaps `link_path` to point at `target` in one step; a no-op if it already does.
-static Result publish_link(Arena *a, const char *target, const char *link_path)
+// True when `link_path` is a symlink to `target`.
+static bool link_points_to(const char *link_path, const char *target)
 {
 	char	current[PATH_MAX];
 	ssize_t n = readlink(link_path, current, sizeof(current) - 1);
-	if (n > 0) {
-		current[n] = '\0';
-		if (strcmp(current, target) == 0) {
-			return Ok(NULL);
-		}
+	if (n <= 0) {
+		return false;
+	}
+	current[n] = '\0';
+	return strcmp(current, target) == 0;
+}
+
+// Swaps `link_path` to point at `target` in one step. `*out_changed` is false
+// when it already did.
+static Result publish_link(Arena *a, const char *target, const char *link_path, bool *out_changed)
+{
+	*out_changed = !link_points_to(link_path, target);
+	if (!*out_changed) {
+		return Ok(NULL);
 	}
 
 	const char *tmp = rnstr_sprintf(a, "%s.tmp.%ld", link_path, (long)getpid());
@@ -349,6 +359,9 @@ static Result publish_link(Arena *a, const char *target, const char *link_path)
 		Result r = Err(ERR_FILE_WRITE, link_path);
 		remove(tmp);
 		return r;
+	}
+	if (!link_points_to(link_path, target)) {
+		return Err(ERR_FILE_WRITE, link_path);
 	}
 	return Ok(NULL);
 }
@@ -392,7 +405,12 @@ static Result publish_artifact(
 	}
 
 	*out_entry = entry;
-	return publish_link(a, entry, out_path);
+
+	// A link that had to be repaired is a miss, though nothing was rebuilt.
+	bool link_changed = false;
+	Try(publish_link(a, entry, out_path, &link_changed));
+	*out_reused = *out_reused && !link_changed;
+	return Ok(NULL);
 }
 
 static int by_base_name(const void *a, const void *b)

@@ -1790,3 +1790,66 @@ TEST(Cache, reverting_a_header_that_changed_the_includes_reuses_the_object)
 	BUILD_EXPECT_CALLS(0, 0);
 	ASSERT_EQ(run_built(td.path, "build/debug/app"), 5);
 }
+
+/* Runs a build and returns what it printed to stdout. */
+static const char *build_output(const Project *proj, const char *dir, char *buf, usize cap)
+{
+	char path[700];
+	snprintf(path, sizeof(path), "%s/stdout.txt", dir);
+	fflush(stdout);
+	i32 saved = dup(fileno(stdout));
+	FILE *f = freopen(path, "w", stdout);
+	if (!f)
+		abort();
+	Result r = build_project(proj, dir);
+	result_free(&r);
+	fflush(stdout);
+	dup2(saved, fileno(stdout));
+	close(saved);
+
+	usize n = 0;
+	FILE *in = fopen(path, "r");
+	if (in) {
+		n = fread(buf, 1, cap - 1, in);
+		fclose(in);
+	}
+	buf[n] = '\0';
+	return buf;
+}
+
+TEST(Cache, a_repaired_output_link_is_reported_as_a_miss)
+{
+	TMPDIR_AUTO(td);
+	LoggingCc w = logging_cc(td.path);
+
+	write_test_file(td.path, "one.c", "int one(void) { return 1; }\n");
+	write_test_file(td.path, "main.c", "int one(void); int main(void) { return one(); }\n");
+	Library lib = {
+		.kind	 = T_LIBRARY,
+		.name	 = "nums",
+		.type	 = STATIC,
+		.sources = (const char *[]){"one.c", NULL},
+	};
+	Executable exe = EXE("app", "main.c");
+	exe.deps = (void *[]){&lib, NULL};
+	Project proj = {.name = "P", .cc = w.cc, .targets = (void *[]){&lib, &exe, NULL}};
+
+	char out[4096];
+	ASSERT_TRUE(
+		strstr(
+			build_output(&proj, td.path, out, sizeof(out)), "nums: 1/1 objects reused, archived"
+		) == NULL
+	);
+	ASSERT_TRUE(
+		strstr(
+			build_output(&proj, td.path, out, sizeof(out)),
+			"nums: 1/1 objects reused, reused archive"
+		) != NULL
+	);
+
+	ASSERT_TRUE(run_sh("ln -sf /nonexistent \"%s/build/debug/libnums.a\"", td.path));
+	build_output(&proj, td.path, out, sizeof(out));
+	ASSERT_TRUE(strstr(out, "reused archive") == NULL);
+	ASSERT_TRUE(strstr(out, "nums: 1/1 objects reused, archived") != NULL);
+	ASSERT_TRUE(strstr(build_output(&proj, td.path, out, sizeof(out)), "reused archive") != NULL);
+}
