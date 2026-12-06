@@ -212,8 +212,24 @@ Result deps_resolve_test(const Project *proj, const Test *test, Arena *a, DepPla
 		return Err(ERR_NOT_A_TEST, test->name ? test->name : "unnamed");
 	}
 
+	if (!test->name) {
+		return Err(ERR_TARGET_UNNAMED, (usize)0);
+	}
+
 	DepGraph graph = {0};
 	Try(build_graph(proj, a, &graph));
+
+	// Names pick output and generated-header directories, so a Test shares a
+	// name with no target and no other Test.
+	if (find_node(&graph, (const Target *)test)) {
+		return Err(ERR_DUPLICATE_TARGET, test->name);
+	}
+	for (void **t = proj->tests; t && *t; ++t) {
+		const Target *other = *t;
+		if (other != (const Target *)test && other->name && strcmp(other->name, test->name) == 0) {
+			return Err(ERR_DUPLICATE_TARGET, test->name);
+		}
+	}
 
 	Target **order = arena_alloc(a, (graph.count + 1) * sizeof(Target *));
 	usize order_len = 0;

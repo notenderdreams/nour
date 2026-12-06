@@ -548,3 +548,29 @@ TEST(Deps, non_test_in_tests_rejected)
 	ASSERT_STR_CONTAINS(r.error, "'app' in .tests is not a Test");
 	result_free(&r);
 }
+
+TEST(Deps, test_name_shared_with_a_target_or_test_rejected)
+{
+	arena_scratch(a, 4096);
+
+	Executable app = {.kind = T_EXECUTABLE, .name = "app"};
+	Test clash = {.kind = T_TEST, .name = "app"};
+	Test one = {.kind = T_TEST, .name = "unit"};
+	Test two = {.kind = T_TEST, .name = "unit"};
+	Project proj = {
+			.name	 = "P",
+			.targets = (void *[]){&app, NULL},
+			.tests	 = (void *[]){&clash, &one, &two, NULL},
+	};
+
+	DepPlan plan = {0};
+	Result	r = deps_resolve_test(&proj, &clash, &a, &plan);
+	ASSERT_FALSE(r.ok);
+	ASSERT_STR_CONTAINS(r.error, "duplicate target name 'app'");
+	result_free(&r);
+
+	r = deps_resolve_test(&proj, &two, &a, &plan);
+	ASSERT_FALSE(r.ok);
+	ASSERT_STR_CONTAINS(r.error, "duplicate target name 'unit'");
+	result_free(&r);
+}
