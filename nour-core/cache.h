@@ -10,6 +10,7 @@
 typedef enum {
 	CACHE_EXECUTABLE,
 	CACHE_LIBRARY,
+	CACHE_TEST,
 } CacheKind;
 
 typedef struct {
@@ -74,9 +75,11 @@ Result cache_link(
 );
 
 /* Records what a successful build of the target used. Only `cache_gc` reads
- * this; it never decides what needs rebuilding. */
+ * this; it never decides what needs rebuilding. A Test has one artifact per
+ * test file. */
 Result cache_commit(
-	Arena *a, const CacheScope *scope, const CachedObjects *objects, const CachedArtifact *artifact
+	Arena *a, const CacheScope *scope, const CachedObjects *objects,
+	const CachedArtifact *artifacts, usize num_artifacts
 );
 
 /* Builds hold this shared while they write to the cache; `cache_gc` takes it

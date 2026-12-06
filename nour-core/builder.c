@@ -37,7 +37,10 @@ Result generate_config_header(
 	char od_buf[96];
 	project_out_dir(od_buf, sizeof(od_buf), proj, profile);
 	const char *build_dir = od_buf;
-	const char *tgt_kind = (target && target->kind == T_LIBRARY) ? "library" : "executable";
+	const char *tgt_kind = !target					  ? "executable" :
+							target->kind == T_LIBRARY ? "library" :
+							target->kind == T_TEST	  ? "test" :
+														"executable";
 
 	// Resolve profile and sanitize to uppercase macro
 	const char *prof_str = profile_name(profile);
@@ -366,6 +369,7 @@ static void report_target(const char *target, const CachedObjects *objects, cons
 typedef struct {
 	LinkKind	 kind;
 	const char	*out_name;
+	const char	*out_path; // absolute; NULL puts the output at <out_dir>/<out_name>
 	const char	*driver_args;
 	const char	*flags;
 	const char **ldflags; // the target's own
@@ -374,7 +378,7 @@ typedef struct {
 // Links a target, or reuses the stored result of an identical link.
 static Result link_target(
 	Arena *a, const BuildEnv *env, const CacheScope *scope, const LinkRequest *req,
-	const CachedObjects *objects, const DepTransitive *trans
+	const CachedObjects *objects, const DepTransitive *trans, CachedArtifact *out
 ) {
 	// Dependency archives / shared libs / propagated ldflags go after the
 	// objects that reference them (GNU ld resolves left to right).
@@ -411,10 +415,19 @@ static Result link_target(
 		.dep_outputs	 = dep_outputs,
 		.num_dep_outputs = num_deps,
 	};
-	const char *out_path = rnstr_path(a, env->project_dir, env->out_dir, req->out_name, NULL);
+	const char *out_path = req->out_path ?
+							   req->out_path :
+							   rnstr_path(a, env->project_dir, env->out_dir, req->out_name, NULL);
+	return cache_link(a, scope, &job, out_path, out);
+}
+
+static Result link_and_commit(
+	Arena *a, const BuildEnv *env, const CacheScope *scope, const LinkRequest *req,
+	const CachedObjects *objects, const DepTransitive *trans
+) {
 	CachedArtifact artifact;
-	Try(cache_link(a, scope, &job, out_path, &artifact));
-	Try(cache_commit(a, scope, objects, &artifact));
+	Try(link_target(a, env, scope, req, objects, trans, &artifact));
+	Try(cache_commit(a, scope, objects, &artifact, 1));
 	report_target(scope->target, objects, artifact.reused ? "reused link" : "linked");
 	return Ok(NULL);
 }
@@ -473,13 +486,13 @@ static Result build_library(
 			.flags		 = flags,
 			.ldflags	 = lib->ldflags,
 		};
-		return link_target(&a, env, &scope, &req, &objects, trans);
+		return link_and_commit(&a, env, &scope, &req, &objects, trans);
 	}
 
 	// Static archives defer their own deps to the final executable link.
 	CachedArtifact artifact;
 	Try(cache_archive(&a, &scope, out_name, &objects, lib_out_path(&a, env, lib), &artifact));
-	Try(cache_commit(&a, &scope, &objects, &artifact));
+	Try(cache_commit(&a, &scope, &objects, &artifact, 1));
 	report_target(lib->name, &objects, artifact.reused ? "reused archive" : "archived");
 	return Ok(NULL);
 }
@@ -538,7 +551,228 @@ static Result build_executable(
 		.flags		 = flags,
 		.ldflags	 = exe->ldflags,
 	};
-	return link_target(&a, env, &scope, &req, &objects, trans);
+	return link_and_commit(&a, env, &scope, &req, &objects, trans);
+}
+
+/* ─── Tests ─── */
+
+static const char *source_stem(Arena *a, const char *path)
+{
+	const char *base = path_basename(path);
+	const char *dot = strrchr(base, '.');
+	return dot ? rnstr_sprintf(a, "%.*s", (int)(dot - base), base) : rnstr_dup(a, base);
+}
+
+static bool strlist_contains(const StrList *l, const char *s)
+{
+	for (usize i = 0; i < l->count; ++i) {
+		if (strcmp(l->items[i], s) == 0) {
+			return true;
+		}
+	}
+	return false;
+}
+
+// The Test's own modules, then those of each executable it tests.
+static Module **test_mods(Arena *a, const Test *test, const DepTransitive *trans)
+{
+	usize n = 0;
+	for (usize i = 0; test->mods && test->mods[i]; ++i) {
+		n++;
+	}
+	for (usize e = 0; e < trans->num_tested_exes; ++e) {
+		for (Module **m = trans->tested_exes[e]->mods; m && *m; ++m) {
+			n++;
+		}
+	}
+
+	Module **mods = arena_alloc(a, (n + 1) * sizeof(*mods));
+	usize k = 0;
+	for (usize i = 0; test->mods && test->mods[i]; ++i) {
+		mods[k++] = test->mods[i];
+	}
+	for (usize e = 0; e < trans->num_tested_exes; ++e) {
+		for (Module **m = trans->tested_exes[e]->mods; m && *m; ++m) {
+			mods[k++] = *m;
+		}
+	}
+	mods[k] = NULL;
+	return mods;
+}
+
+/* Code every test file of the Test links: its modules, and each tested
+ * executable's sources and modules without the root, whose main would clash
+ * with the test's own. */
+static Result collect_shared_sources(
+	Arena *a, const Test *test, const DepTransitive *trans, const char *project_dir,
+	const StrList *test_files, StrList *out
+) {
+	StrList all = {0};
+	Try(collect_target_sources(a, test->name, NULL, test->mods, project_dir, &all));
+	for (usize e = 0; e < trans->num_tested_exes; ++e) {
+		const Executable *exe = trans->tested_exes[e];
+		StrList exe_srcs = {0};
+		Try(collect_target_sources(a, exe->name, exe->sources, exe->mods, project_dir, &exe_srcs));
+		const char *root = resolve_executable_root(exe, project_dir);
+		const char *root_path = root ? rnstr_path(a, project_dir, root, NULL) : NULL;
+		for (usize i = 0; i < exe_srcs.count; ++i) {
+			if (!root_path || strcmp(exe_srcs.items[i], root_path) != 0) {
+				Try(strlist_push(a, &all, exe_srcs.items[i]));
+			}
+		}
+	}
+
+	for (usize i = 0; i < all.count; ++i) {
+		if (!strlist_contains(test_files, all.items[i]) && !strlist_contains(out, all.items[i])) {
+			Try(strlist_push(a, out, all.items[i]));
+		}
+	}
+	return Ok(NULL);
+}
+
+static Result build_test(
+	const Test *test, const Project *proj, const BuildEnv *env, const DepTransitive *trans,
+	Arena *out_arena, TestBinaries *out
+) {
+	Try(generate_config_header(proj, (const Target *)test, env->project_dir, env->profile));
+
+	if (!test->sources || !test->sources[0]) {
+		return Err(ERR_TARGET_NO_SOURCES, test->name);
+	}
+
+	arena_scratch(a, 16 * 1024);
+
+	StrList files = {0};
+	Try(collect_target_sources(&a, test->name, test->sources, NULL, env->project_dir, &files));
+	if (!files.count) {
+		return Err(ERR_TARGET_ZERO_SOURCES, test->name);
+	}
+
+	const char **stems = arena_alloc(&a, files.count * sizeof(*stems));
+	for (usize i = 0; i < files.count; ++i) {
+		stems[i] = source_stem(&a, files.items[i]);
+		for (usize j = 0; j < i; ++j) {
+			if (strcmp(stems[i], stems[j]) == 0) {
+				return Err(ERR_TEST_DUPLICATE_FILE, test->name, stems[i]);
+			}
+		}
+	}
+
+	StrList srcs = {0};
+	Try(collect_shared_sources(&a, test, trans, env->project_dir, &files, &srcs));
+	usize num_shared = srcs.count;
+	for (usize i = 0; i < files.count; ++i) {
+		Try(strlist_push(&a, &srcs, files.items[i]));
+	}
+
+	CompileInputs inputs = {
+		.cflags	  = test->cflags,
+		.includes = test->includes,
+		.defines  = test->defines,
+		.mods	  = test_mods(&a, test, trans),
+	};
+	const char *flags = compile_flags(&a, env, test->name, &inputs, trans, false);
+
+	CacheScope scope = cache_scope(env, CACHE_TEST, test->name);
+	CachedObjects objects;
+	Try(cache_objects(&a, &scope, flags, srcs.items, srcs.count, &objects));
+
+	const char *bin_dir = rnstr_path(&a, env->project_dir, env->out_dir, "tests", test->name, NULL);
+	Try(fs_create_dir(bin_dir));
+
+	TestBinary *items = arena_alloc(out_arena, (out->count + files.count) * sizeof(*items));
+	if (out->count) {
+		memcpy(items, out->items, out->count * sizeof(*items));
+	}
+	out->items = items;
+
+	// Each binary links the shared objects plus its own file's object.
+	const char **objs = arena_alloc(&a, (num_shared + 1) * sizeof(*objs));
+	const char **deps = arena_alloc(&a, (num_shared + 1) * sizeof(*deps));
+	memcpy(objs, objects.objects, num_shared * sizeof(*objs));
+	memcpy(deps, objects.depfiles, num_shared * sizeof(*deps));
+
+	CachedArtifact *artifacts = arena_alloc(&a, files.count * sizeof(*artifacts));
+	usize relinked = 0;
+	for (usize i = 0; i < files.count; ++i) {
+		objs[num_shared] = objects.objects[num_shared + i];
+		deps[num_shared] = objects.depfiles[num_shared + i];
+		CachedObjects one = {.objects = objs, .depfiles = deps, .count = num_shared + 1};
+
+		const char *path = rnstr_path(out_arena, bin_dir, stems[i], NULL);
+		LinkRequest req = {
+			 .kind		  = LINK_EXECUTABLE,
+			 .out_name	  = stems[i],
+			 .out_path	  = path,
+			 .driver_args = "",
+			 .flags		  = flags,
+			 .ldflags	  = test->ldflags,
+		 };
+		Try(link_target(&a, env, &scope, &req, &one, trans, &artifacts[i]));
+		relinked += !artifacts[i].reused;
+
+		out->items[out->count++] = (TestBinary){
+			.test	= test,
+			.source = rnstr_dup(out_arena, files.items[i]),
+			.path	= path,
+		};
+	}
+
+	Try(cache_commit(&a, &scope, &objects, artifacts, files.count));
+	report_target(
+		test->name, &objects,
+		rnstr_sprintf(&a, "%zu/%zu test binaries linked", relinked, files.count)
+	);
+	return Ok(NULL);
+}
+
+/* ─── Entry points ─── */
+
+/* What every build shares: a checked profile, an absolute project directory, the
+ * cache lock and the identified compiler. `abs_dir` holds the directory. */
+static Result begin_build(
+	Arena *a, const Project *proj, const char *project_dir, const char *profile,
+	char abs_dir[PATH_MAX], CacheLock *lock, BuildEnv *env
+) {
+	// Profiles label directories and shell commands — forbid anything
+	// that could inject into either.
+	if (profile && profile[0] && !is_valid_profile(profile)) {
+		return Err(ERR_INVALID_PROFILE, profile);
+	}
+
+	// Normalize to an absolute path so source, object and output paths do not
+	// depend on the working directory. Keep the original if it vanished mid-run.
+	if (!realpath(project_dir, abs_dir)) {
+		snprintf(abs_dir, PATH_MAX, "%s", project_dir);
+	}
+
+	// Held for the whole build so `nour gc` cannot run under it.
+	Try(cache_lock_build(abs_dir, lock));
+
+	// The compiler is identified once for the whole build.
+	build_env_init(env, proj, abs_dir, profile, NULL);
+	Try(cache_compiler_id(a, env->cc, &env->compiler_id));
+	return fs_create_dir(rnstr_path(a, abs_dir, env->out_dir, NULL));
+}
+
+static Result build_planned(const Project *proj, const BuildEnv *env, const DepPlan *plan)
+{
+	for (usize i = 0; i < plan->count; ++i) {
+		Target *target = plan->targets[i];
+		// ta owns the transitive flag data for this target's build.
+		arena_scratch(ta, 4096);
+		DepTransitive trans = {0};
+		Try(deps_collect_transitive(proj, target, &ta, &trans));
+
+		if (target->kind == T_EXECUTABLE) {
+			Try(build_executable((Executable *)target, proj, env, &trans));
+		} else if (target->kind == T_LIBRARY) {
+			Try(build_library((Library *)target, proj, env, &trans));
+		} else {
+			return Err(ERR_UNKNOWN_TARGET, target->name);
+		}
+	}
+	return Ok(NULL);
 }
 
 Result build_target(
@@ -548,59 +782,64 @@ Result build_target(
 		return Ok(NULL);
 	}
 
-	// Profiles label directories and shell commands — forbid anything
-	// that could inject into either.
-	if (profile && profile[0] && !is_valid_profile(profile)) {
-		return Err(ERR_INVALID_PROFILE, profile);
-	}
-
-	// Normalize to an absolute path so source, object and output paths do not
-	// depend on the working directory.
-	char abs_dir[PATH_MAX];
-	char resolved[PATH_MAX];
-	if (realpath(project_dir, resolved)) {
-		project_dir = resolved;
-	} else if (snprintf(abs_dir, sizeof(abs_dir), "%s", project_dir) >= 0) {
-		project_dir = abs_dir; // keep original if the dir vanished mid-run
-	}
-
-	// Held for the whole build so `nour gc` cannot run under it.
-	CacheLock lock __attribute__((cleanup(cache_unlock))) = CACHE_LOCK_NONE;
-	Try(cache_lock_build(project_dir, &lock));
-
 	arena_scratch(a, 1024);
-
-	// The compiler is identified once for the whole build.
+	char abs_dir[PATH_MAX];
+	CacheLock lock __attribute__((cleanup(cache_unlock))) = CACHE_LOCK_NONE;
 	BuildEnv env;
-	build_env_init(&env, proj, project_dir, profile, NULL);
-	const char *compiler_id = NULL;
-	Try(cache_compiler_id(&a, env.cc, &compiler_id));
-	env.compiler_id = compiler_id;
-
-	Try(fs_create_dir(rnstr_path(&a, project_dir, env.out_dir, NULL)));
+	Try(begin_build(&a, proj, project_dir, profile, abs_dir, &lock, &env));
 
 	DepPlan plan = {0};
 	Try(deps_resolve(proj, target_name, &a, &plan));
+	return build_planned(proj, &env, &plan);
+}
 
-	for (usize i = 0; i < plan.count; ++i) {
-		Target *target = plan.targets[i];
-		{
-			// ta owns the transitive flag data for this build; it must
-			// outlive the build_c call below.
-			arena_scratch(ta, 4096);
-			DepTransitive trans = {0};
-			Try(deps_collect_transitive(proj, target, &ta, &trans));
-
-			if (target->kind == T_EXECUTABLE) {
-				Try(build_executable((Executable *)target, proj, &env, &trans));
-			} else if (target->kind == T_LIBRARY) {
-				Try(build_library((Library *)target, proj, &env, &trans));
-			} else {
-				return Err(ERR_UNKNOWN_TARGET, target->name);
-			}
-		}
+Result build_tests(
+	const Project *proj, const char *project_dir, const char *test_name, const char *profile,
+	Arena *out_arena, TestBinaries *out
+) {
+	*out = (TestBinaries){0};
+	if (!proj->tests || !proj->tests[0]) {
+		return Err(ERR_NO_TESTS, proj->name);
 	}
 
+	arena_scratch(a, 4096);
+	char abs_dir[PATH_MAX];
+	CacheLock lock __attribute__((cleanup(cache_unlock))) = CACHE_LOCK_NONE;
+	BuildEnv env;
+	Try(begin_build(&a, proj, project_dir, profile, abs_dir, &lock, &env));
+
+	bool found = false;
+	for (void **t = proj->tests; *t; ++t) {
+		const Test *test = *t;
+		if (test_name && test_name[0] && (!test->name || strcmp(test->name, test_name) != 0)) {
+			continue;
+		}
+		found = true;
+
+		arena_scratch(ta, 4096);
+		DepPlan plan = {0};
+		Try(deps_resolve_test(proj, test, &ta, &plan));
+
+		// Only libraries are built: a tested executable's code is compiled into
+		// the test binaries, and its own link is not needed.
+		usize n = 0;
+		for (usize i = 0; i < plan.count; ++i) {
+			if (plan.targets[i]->kind == T_LIBRARY) {
+				plan.targets[n++] = plan.targets[i];
+			}
+		}
+		plan.count = n;
+		Try(build_planned(proj, &env, &plan));
+
+		DepTransitive trans = {0};
+		Try(deps_collect_transitive(proj, (const Target *)test, &ta, &trans));
+
+		Try(build_test(test, proj, &env, &trans, out_arena, out));
+	}
+
+	if (!found) {
+		return Err(ERR_TARGET_NOT_FOUND, test_name, proj->name);
+	}
 	return Ok(NULL);
 }
 

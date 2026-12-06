@@ -70,6 +70,8 @@ typedef enum {
 	ERR_CLEAN_FAILED,
 	ERR_TEST_IN_TARGETS,
 	ERR_NOT_A_TEST,
+	ERR_NO_TESTS,
+	ERR_TEST_DUPLICATE_FILE,
 	ERR_MAX,
 } ErrorCode;
 
@@ -141,6 +143,8 @@ __attribute__((unused)) static const char *const messages[] = {
 	[ERR_CLEAN_FAILED] = "failed to remove %zu directories during clean",
 	[ERR_TEST_IN_TARGETS] = "'%s' is a Test: list it in .tests, not .targets",
 	[ERR_NOT_A_TEST] = "'%s' in .tests is not a Test",
+	[ERR_NO_TESTS] = "project '%s' declares no tests; add a Test to .tests",
+	[ERR_TEST_DUPLICATE_FILE] = "Test '%s': two test files are named '%s'",
 };
 
 #define error_messages messages

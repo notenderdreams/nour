@@ -38,7 +38,12 @@ Result cache_compiler_id(Arena *a, const char *cc, const char **out_id)
 
 const char *cache_target_dir(Arena *a, const CacheScope *scope)
 {
-	const char *kind = (scope->kind == CACHE_LIBRARY) ? "lib" : "exe";
+	static const char *const KINDS[] = {
+		[CACHE_EXECUTABLE] = "exe",
+		[CACHE_LIBRARY] = "lib",
+		[CACHE_TEST] = "test",
+	};
+	const char *kind = KINDS[scope->kind];
 	return rnstr_path(
 		a, scope->project_dir, ".nour", "cache", scope->profile,
 		rnstr_sprintf(a, "%s-%s", kind, scope->target), NULL
