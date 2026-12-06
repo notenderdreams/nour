@@ -11,8 +11,10 @@ Result fs_create_dir(const char *path);
 Result fs_write_file(const char *path, const char *content);
 Result fs_remove_dir(const char *path);
 
-bool   fs_file_nonempty(const char *path);
-bool   fs_mtime(const char *path, struct timespec *out);
+bool fs_file_nonempty(const char *path);
+bool fs_mtime(const char *path, struct timespec *out);
+// True when `output` exists and was modified no earlier than `input`.
+bool   fs_is_up_to_date(const char *output, const char *input);
 Result fs_read_file(Arena *a, const char *path, char **out);
 Result fs_remove_file(const char *path); // a missing file is fine
 Result fs_rename(const char *from, const char *to);

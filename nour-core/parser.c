@@ -532,14 +532,19 @@ Result preprocess_str(const char *input_str, char **output_str)
 	return Ok(*output_str);
 }
 
-Result preprocess(const char *input_path, const char *output_path)
+Result preprocess_file(const char *input_path, char **out_text)
 {
 	arena_scratch(a, 4096);
 	char *input = NULL;
 	Try(fs_read_file(&a, input_path, &input));
+	return preprocess_to_string(input_path, input, out_text);
+}
 
+Result preprocess(const char *input_path, const char *output_path)
+{
+	arena_scratch(a, 4096);
 	char *output = NULL;
-	Result r = preprocess_to_string(input_path, input, &output);
+	Result r = preprocess_file(input_path, &output);
 	if (!r.ok) {
 		// No stale output from an earlier run should outlive a failed one.
 		Result removed = fs_remove_file(output_path);
