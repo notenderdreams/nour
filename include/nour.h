@@ -8,10 +8,12 @@ typedef struct Executable Executable;
 typedef struct Library	  Library;
 typedef struct Project	  Project;
 typedef struct Module	  Module;
+typedef struct Test		  Test;
 
 typedef enum {
 	T_EXECUTABLE,
 	T_LIBRARY,
+	T_TEST,
 } TargetKind;
 
 typedef enum {
@@ -59,10 +61,25 @@ struct Library {
 	void	   **deps;
 };
 
+// Each source matched by `sources` builds into its own test binary.
+struct Test {
+	TargetKind	 kind;
+	const char	*name;
+	const char **sources;
+	const char **includes;
+	const char **defines;
+	Module	   **mods;
+	const char **cflags;
+	const char **ldflags;
+	void	   **deps;
+	const char	*data;
+};
+
 struct Project {
 	const char *name;
 	const char *version;
 	const char *cc;
 	const char *build_dir;
 	void	  **targets;
+	void	  **tests;
 };

@@ -1,0 +1,16 @@
+Executable app = {
+	.root    = "src/main.c",
+	.sources = { "src/*.c" },
+};
+
+Test unit = {
+	.sources = { "tests/test_*.c" },
+	.deps    = { &app },
+	.data    = "tests/fixtures",
+	.cflags  = { "-fsanitize=address" },
+};
+
+Project TestProject = {
+	.targets = { &app },
+	.tests   = { &unit },
+};

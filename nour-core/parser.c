@@ -76,7 +76,8 @@ static void emit_banner(Preprocessor *pp, const Source *src)
 static bool is_declaration_start(StrView sv)
 {
 	return sv_starts(sv, SV("Executable ")) || sv_starts(sv, SV("Library ")) ||
-		   sv_starts(sv, SV("Module ")) || sv_starts(sv, SV("Project "));
+		   sv_starts(sv, SV("Test ")) || sv_starts(sv, SV("Module ")) ||
+		   sv_starts(sv, SV("Project "));
 }
 
 static void append_field(Arena *a, const char *start, usize len, bool terminated)
@@ -243,6 +244,9 @@ static bool handle_declaration(Preprocessor *pp, const char *line, Result *err)
 	} else if (sv_starts(sv, SV("Library "))) {
 		type = SV("Library");
 		kind = "T_LIBRARY";
+	} else if (sv_starts(sv, SV("Test "))) {
+		type = SV("Test");
+		kind = "T_TEST";
 	} else if (sv_starts(sv, SV("Module "))) {
 		type = SV("Module");
 	} else if (sv_starts(sv, SV("Project "))) {
@@ -282,7 +286,8 @@ static bool handle_declaration(Preprocessor *pp, const char *line, Result *err)
 
 static const char *get_array_cast(StrView line)
 {
-	if (sv_contains(line, SV(".targets")) || sv_contains(line, SV(".deps")))
+	if (sv_contains(line, SV(".targets")) || sv_contains(line, SV(".tests")) ||
+		sv_contains(line, SV(".deps")))
 		return "(void*[])";
 	if (sv_contains(line, SV(".mods")))
 		return "(Module*[])";
@@ -456,7 +461,8 @@ static Result preprocess_line(Preprocessor *pp, const Source *src, char *line)
 	}
 
 	// Scalar path fields (`.root = "main.c",`) follow the same rewrite as arrays.
-	if (in_subdirectory(src) && sv_contains(trimmed, SV(".root")) && strchr(line, '"')) {
+	bool scalar_path = sv_starts(trimmed, SV(".root")) || sv_starts(trimmed, SV(".data"));
+	if (in_subdirectory(src) && scalar_path && strchr(line, '"')) {
 		line = rewrite_paths(pp->a, line, src->rel_dir);
 	}
 	fputs(line, pp->out);
