@@ -32,7 +32,7 @@ Fallible functions return `Result` (`ok`, `value`, `error`).
 - A new error code needs both an `ErrorCode` entry before `ERR_MAX` and a message in `messages[]` in `error.h`. Arguments must match the message's format specifiers; the compiler does not check them.
 - `Try(expr)` returns early on failure. `Unwrap(expr)` does the same and yields `value`.
 - The error string is heap-allocated. Whoever handles a failed `Result` instead of returning it calls `result_free(&r)`.
-- The CLI layer prints errors with `ui_error`. Core code returns them.
+- The CLI layer prints errors with `ui_error`. Core code returns them. The one exception is `report_target` in `builder.c`, which prints each target's build status line.
 - Add `PRINTF_FMT(fmt, args)` to new printf-like functions.
 
 ```c
@@ -65,7 +65,7 @@ Result fs_write_file(const char *path, const char *content)
 
 ### System access
 
-- Use the `fs_*` helpers for files and directories.
+- Use the `fs_*` helpers for files, directories and links (read, remove, rename, list, atomic write). Add one to `fs.c` rather than calling `opendir`, `rename` or `stat` directly.
 - Quote every path or user-supplied value that reaches a shell command with `sh_quote`.
 
 ### Formatting
