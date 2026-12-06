@@ -347,20 +347,29 @@ static bool link_points_to(const char *link_path, const char *target)
 }
 
 // Swaps `link_path` to point at `target` in one step. `*out_changed` is false
-// when it already did.
-static Result publish_link(Arena *a, const char *target, const char *link_path, bool *out_changed)
-{
+// when it already did. The new link is made at `tmp` first: inside the cache,
+// where `nour gc` sweeps leftovers, unless the output directory is on another
+// filesystem and the rename cannot cross to it.
+static Result publish_link(
+	Arena *a, const char *target, const char *link_path, const char *tmp, bool *out_changed
+) {
 	*out_changed = !link_points_to(link_path, target);
 	if (!*out_changed) {
 		return Ok(NULL);
 	}
 
-	const char *tmp = rnstr_sprintf(a, "%s.tmp.%ld", link_path, (long)getpid());
 	remove(tmp);
 	if (symlink(target, tmp) || rename(tmp, link_path)) {
-		Result r = Err(ERR_FILE_WRITE, link_path);
+		bool crossing = errno == EXDEV;
 		remove(tmp);
-		return r;
+		if (crossing) {
+			tmp = rnstr_sprintf(a, "%s.tmp.%ld", link_path, (long)getpid());
+			remove(tmp);
+		}
+		if (!crossing || symlink(target, tmp) || rename(tmp, link_path)) {
+			remove(tmp);
+			return Err(ERR_FILE_WRITE, link_path);
+		}
 	}
 	if (!link_points_to(link_path, target)) {
 		return Err(ERR_FILE_WRITE, link_path);
@@ -410,7 +419,9 @@ static Result publish_artifact(
 
 	// A link that had to be repaired is a miss, though nothing was rebuilt.
 	bool link_changed = false;
-	Try(publish_link(a, entry, out_path, &link_changed));
+	const char *tmp_link =
+		rnstr_sprintf(a, "%s/%s.tmp.%ld", target_dir(a, scope), out_name, (long)getpid());
+	Try(publish_link(a, entry, out_path, tmp_link, &link_changed));
 	*out_reused = *out_reused && !link_changed;
 	return Ok(NULL);
 }
@@ -666,6 +677,34 @@ static Result gc_target(Arena *a, const char *dir, usize *removed)
 	return result;
 }
 
+// Temporary files of dead builds in .nour/config/<profile>/<target>/nour.
+static Result gc_generated_headers(Arena *a, const char *project_dir, usize *removed)
+{
+	const char *root = rnstr_path(a, project_dir, ".nour", "config", NULL);
+
+	const char **profiles = NULL;
+	usize num_profiles = 0;
+	Try(fs_list_dir(a, root, &profiles, &num_profiles));
+	for (usize p = 0; p < num_profiles; ++p) {
+		const char	*profile_dir = rnstr_path(a, root, profiles[p], NULL);
+		const char **targets = NULL;
+		usize num_targets = 0;
+		Try(fs_list_dir(a, profile_dir, &targets, &num_targets));
+		for (usize t = 0; t < num_targets; ++t) {
+			const char	*dir = rnstr_path(a, profile_dir, targets[t], "nour", NULL);
+			const char **names = NULL;
+			usize num_names = 0;
+			Try(fs_list_dir(a, dir, &names, &num_names));
+			for (usize n = 0; n < num_names; ++n) {
+				if (is_dead_temporary(names[n])) {
+					Try(remove_entry(rnstr_path(a, dir, names[n], NULL), removed));
+				}
+			}
+		}
+	}
+	return Ok(NULL);
+}
+
 Result cache_gc(const char *project_dir, usize *out_removed)
 {
 	arena_scratch(a, 16 * 1024);
@@ -685,6 +724,8 @@ Result cache_gc(const char *project_dir, usize *out_removed)
 		Try(fs_remove_dir(legacy));
 		(*out_removed)++;
 	}
+
+	Try(gc_generated_headers(&a, project_dir, out_removed));
 
 	const char *root = rnstr_sprintf(&a, "%s/.nour/cache", project_dir);
 	DIR *profiles = opendir(root);

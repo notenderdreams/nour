@@ -1891,3 +1891,24 @@ TEST(Gc, does_nothing_where_nothing_was_built)
 	ASSERT_EQ(removed, 0);
 	ASSERT_TRUE(run_sh("test ! -e \"%s/.nour\"", td.path));
 }
+
+TEST(Gc, sweeps_generated_header_leftovers_of_dead_processes)
+{
+	TMPDIR_AUTO(td);
+	LoggingCc w = logging_cc(td.path);
+	TWO_TARGETS(td.path);
+	Project proj = {
+		.name = "P", .version = "3.0.0", .cc = w.cc, .targets = (void *[]){&lib, &exe, NULL}
+	};
+	BUILD_EXPECT(2);
+
+	// Left by a process that died between writing and renaming.
+	write_test_file(td.path, ".nour/config/debug/app/nour/config.h.tmp.99999999", "x");
+	write_test_file(td.path, ".nour/cache/debug/exe-app/app.tmp.99999999", "x");
+
+	usize removed = 0;
+	ASSERT_RESULT_OK(cache_gc(td.path, &removed));
+	ASSERT_EQ(removed, 2);
+	ASSERT_TRUE(run_sh("test -z \"$(find \"%s/.nour\" -name '*.tmp.*')\"", td.path));
+	BUILD_EXPECT_CALLS(0, 0);
+}
