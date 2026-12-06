@@ -320,6 +320,9 @@ static void nour_guarded_hooks_(const char *suite, bool teardown)
 
 int main(int argc, char **argv)
 {
+	// Line-buffered even into a file, so what a case printed survives its crash.
+	setvbuf(stdout, NULL, _IOLBF, 0);
+
 	const char *filter = NULL;
 	bool list = false;
 	int i = 1;
