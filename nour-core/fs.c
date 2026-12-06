@@ -2,6 +2,7 @@
 #include "arena.h"
 #include "utils.h"
 
+#include <dirent.h>
 #include <errno.h>
 #include <limits.h>
 #include <stdio.h>
@@ -63,5 +64,43 @@ Result fs_remove_dir(const char *path)
 	if (ret != 0) {
 		return Err(ERR_FILE_REMOVE, path);
 	}
+	return Ok(NULL);
+}
+
+static int by_name(const void *x, const void *y)
+{
+	return strcmp(*(const char *const *)x, *(const char *const *)y);
+}
+
+Result fs_list_dir(Arena *a, const char *path, const char ***out_names, usize *out_count)
+{
+	*out_names = NULL;
+	*out_count = 0;
+
+	DIR *d = opendir(path);
+	if (!d) {
+		return (errno == ENOENT) ? Ok(NULL) : Err(ERR_FILE_READ, path, strerror(errno));
+	}
+
+	usize cap = 16;
+	const char **names = arena_alloc(a, cap * sizeof(*names));
+	usize count = 0;
+	for (struct dirent *e; (e = readdir(d));) {
+		if (strcmp(e->d_name, ".") == 0 || strcmp(e->d_name, "..") == 0) {
+			continue;
+		}
+		if (count == cap) {
+			const char **grown = arena_alloc(a, cap * 2 * sizeof(*grown));
+			memcpy(grown, names, count * sizeof(*names));
+			names = grown;
+			cap *= 2;
+		}
+		names[count++] = rnstr_dup(a, e->d_name);
+	}
+	closedir(d);
+
+	qsort(names, count, sizeof(*names), by_name);
+	*out_names = names;
+	*out_count = count;
 	return Ok(NULL);
 }

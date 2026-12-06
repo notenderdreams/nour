@@ -1763,3 +1763,30 @@ TEST(Gc, removes_the_legacy_object_directory)
 	ASSERT_NE(access(td.path, F_OK), -1);
 	ASSERT_TRUE(run_sh("test ! -e \"%s/.nour/obj\"", td.path));
 }
+
+TEST(Cache, reverting_a_header_that_changed_the_includes_reuses_the_object)
+{
+	TMPDIR_AUTO(td);
+	LoggingCc w = logging_cc(td.path);
+
+	const char *original = "#define VAL 1\n";
+	write_test_file(td.path, "h.h", original);
+	write_test_file(td.path, "extra.h", "#define EXTRA 5\n");
+	write_test_file(td.path, "main.c", "#include \"h.h\"\nint main(void) { return VAL; }\n");
+	Executable exe = EXE("app", "main.c");
+	Project proj = {.name = "P", .cc = w.cc, .targets = (void *[]){&exe, NULL}};
+
+	BUILD_EXPECT(1);
+	write_test_file(td.path, "h.h", "#include \"extra.h\"\n#define VAL EXTRA\n");
+	BUILD_EXPECT(1);
+	ASSERT_EQ(run_built(td.path, "build/debug/app"), 5);
+
+	write_test_file(td.path, "h.h", original);
+	BUILD_EXPECT_CALLS(0, 0);
+	ASSERT_EQ(run_built(td.path, "build/debug/app"), 1);
+
+	// And forward again, without compiling.
+	write_test_file(td.path, "h.h", "#include \"extra.h\"\n#define VAL EXTRA\n");
+	BUILD_EXPECT_CALLS(0, 0);
+	ASSERT_EQ(run_built(td.path, "build/debug/app"), 5);
+}

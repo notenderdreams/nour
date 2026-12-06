@@ -142,9 +142,11 @@ modified_between(const char *path, const struct timespec *start, const struct ti
  * what the compiler read, which is still correct. */
 static Result dependency_key(
 	Arena *a, Hasher base, const char *depfile, const struct timespec *compile_start,
-	const char **out_key
+	const char **out_key, const char **out_closure_id
 ) {
 	*out_key = NULL;
+	Hasher closure;
+	hasher_init(&closure);
 
 	char *text = NULL;
 	Try(read_text(a, depfile, &text));
@@ -168,6 +170,7 @@ static Result dependency_key(
 		}
 		feed_str(&base, "dep-path", dep);
 		Try(hasher_feed_path(&base, "dep", dep));
+		feed_str(&closure, "dep-path", dep);
 		deps[count++] = dep;
 	}
 
@@ -182,6 +185,9 @@ static Result dependency_key(
 	}
 
 	*out_key = hasher_hex(a, &base);
+	if (out_closure_id) {
+		*out_closure_id = hasher_hex(a, &closure);
+	}
 	return Ok(NULL);
 }
 
@@ -199,8 +205,10 @@ static bool is_plain_assembly(const char *path)
 }
 
 typedef struct {
-	const char *objects; // directories of the target's store
-	const char *deps;
+	const char	*objects; // directories of the target's store
+	const char	*deps;
+	const char **dep_names; // what `deps` held when the build started
+	usize		 num_dep_names;
 } Store;
 
 static Result cached_object(
@@ -226,24 +234,28 @@ static Result cached_object(
 	feed_str(&base, "source-path", rel);
 	Try(hasher_feed_path(&base, "source", src));
 
-	// The depfile is found by what is known before compiling.
-	const char *depfile = rnstr_sprintf(a, "%s/%s.%s.d", store->deps, stem, hasher_hex(a, &base));
-
-	if (fs_file_exists(depfile)) {
-		const char *key = NULL;
-		Result known = dependency_key(a, base, depfile, NULL, &key);
-		if (!known.ok) {
-			result_free(&known); // unreadable or malformed record: compile again
-			key = NULL;
+	// Depfiles are named by what is known before compiling, then by the header
+	// set they record. One source can have several, so undoing an edit that
+	// changed its includes finds the older one.
+	const char *depfile_prefix = rnstr_sprintf(a, "%s.%s.", stem, hasher_hex(a, &base));
+	for (usize i = 0; i < store->num_dep_names; ++i) {
+		const char *name = store->dep_names[i];
+		if (strncmp(name, depfile_prefix, strlen(depfile_prefix)) || strstr(name, ".tmp.")) {
+			continue;
 		}
-		if (key) {
-			const char *obj = rnstr_sprintf(a, "%s/%s.%s.o", store->objects, stem, key);
-			if (entry_ok(obj)) {
-				*out_obj = obj;
-				*out_dep = depfile;
-				*out_hit = true;
-				return Ok(NULL);
-			}
+		const char *depfile = rnstr_path(a, store->deps, name, NULL);
+		const char *key = NULL;
+		Result known = dependency_key(a, base, depfile, NULL, &key, NULL);
+		if (!known.ok) {
+			result_free(&known); // unreadable or malformed record: ignore it
+			continue;
+		}
+		const char *obj = key ? rnstr_sprintf(a, "%s/%s.%s.o", store->objects, stem, key) : NULL;
+		if (obj && entry_ok(obj)) {
+			*out_obj = obj;
+			*out_dep = depfile;
+			*out_hit = true;
+			return Ok(NULL);
 		}
 	}
 
@@ -270,10 +282,12 @@ static Result cached_object(
 
 	// Key from the closure this compile saw, never the previous one.
 	const char *key = NULL;
-	Try(dependency_key(a, base, tmp_dep, &compile_start, &key));
+	const char *closure_id = NULL;
+	Try(dependency_key(a, base, tmp_dep, &compile_start, &key, &closure_id));
 	if (!key) {
 		return Err("a dependency of '%s' disappeared while compiling", src);
 	}
+	const char *depfile = rnstr_sprintf(a, "%s/%s%s.d", store->deps, depfile_prefix, closure_id);
 	const char *obj = rnstr_sprintf(a, "%s/%s.%s.o", store->objects, stem, key);
 	if (rename(tmp_obj, obj)) {
 		return Err(ERR_FILE_WRITE, obj);
@@ -306,6 +320,7 @@ Result cache_objects(
 	  };
 	Try(fs_create_dir(store.objects));
 	Try(fs_create_dir(store.deps));
+	Try(fs_list_dir(a, store.deps, &store.dep_names, &store.num_dep_names));
 
 	*out_reused = 0;
 	for (usize i = 0; i < count; ++i) {
