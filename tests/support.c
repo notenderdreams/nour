@@ -5,6 +5,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <limits.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
@@ -160,4 +161,71 @@ const char *build_output(const Project *proj, const char *dir, char *buf, usize 
 	}
 	buf[n] = '\0';
 	return buf;
+}
+
+// bin/nour, looked up from the repo root or from tests/fixtures, where `nour test` runs.
+static bool get_nour_bin(char *buf)
+{
+	if (realpath("bin/nour", buf))
+		return true;
+	if (realpath("./nour", buf))
+		return true;
+	if (realpath("../bin/nour", buf))
+		return true;
+	if (realpath("../../bin/nour", buf))
+		return true;
+	return false;
+}
+
+bool run_cli(const char *cwd, const char *args, CliOutput *out)
+{
+	char nour_bin[PATH_MAX];
+	if (!get_nour_bin(nour_bin)) {
+		return false;
+	}
+
+	char out_file[PATH_MAX], err_file[PATH_MAX];
+	snprintf(out_file, sizeof(out_file), "/tmp/nour_out_%d.txt", getpid());
+	snprintf(err_file, sizeof(err_file), "/tmp/nour_err_%d.txt", getpid());
+
+	char cmd[4096];
+	if (cwd && cwd[0]) {
+		snprintf(
+			cmd, sizeof(cmd), "cd \"%s\" && \"%s\" %s > \"%s\" 2> \"%s\"", cwd, nour_bin,
+			args ? args : "", out_file, err_file
+		);
+	} else {
+		snprintf(
+			cmd, sizeof(cmd), "\"%s\" %s > \"%s\" 2> \"%s\"", nour_bin, args ? args : "", out_file,
+			err_file
+		);
+	}
+
+	i32 status = system(cmd);
+	if (WIFEXITED(status)) {
+		out->exit_code = WEXITSTATUS(status);
+	} else {
+		out->exit_code = -1;
+	}
+
+	out->stdout_str[0] = '\0';
+	out->stderr_str[0] = '\0';
+
+	FILE *f = fopen(out_file, "r");
+	if (f) {
+		defer(fclose, f);
+		usize n = fread(out->stdout_str, 1, sizeof(out->stdout_str) - 1, f);
+		out->stdout_str[n] = '\0';
+	}
+	unlink(out_file);
+
+	f = fopen(err_file, "r");
+	if (f) {
+		defer(fclose, f);
+		usize n = fread(out->stderr_str, 1, sizeof(out->stderr_str) - 1, f);
+		out->stderr_str[n] = '\0';
+	}
+	unlink(err_file);
+
+	return true;
 }

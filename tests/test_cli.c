@@ -1,4 +1,7 @@
 #include "test.h"
+#include "support.h"
+#include "arena.h"
+#include "fs.h"
 #include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -6,77 +9,6 @@
 #include <sys/stat.h>
 #include <sys/wait.h>
 #include <unistd.h>
-
-typedef struct {
-	i32	 exit_code;
-	char stdout_str[8192];
-	char stderr_str[8192];
-} CliOutput;
-
-static bool get_nour_bin(char *buf, usize cap)
-{
-	(void)cap;
-	if (realpath("bin/nour", buf))
-		return true;
-	if (realpath("./nour", buf))
-		return true;
-	if (realpath("../bin/nour", buf))
-		return true;
-	return false;
-}
-
-static bool run_cli(const char *cwd, const char *args, CliOutput *out)
-{
-	char nour_bin[PATH_MAX];
-	if (!get_nour_bin(nour_bin, sizeof(nour_bin))) {
-		return false;
-	}
-
-	char out_file[PATH_MAX], err_file[PATH_MAX];
-	snprintf(out_file, sizeof(out_file), "/tmp/nour_out_%d.txt", getpid());
-	snprintf(err_file, sizeof(err_file), "/tmp/nour_err_%d.txt", getpid());
-
-	char cmd[4096];
-	if (cwd && cwd[0]) {
-		snprintf(
-			cmd, sizeof(cmd), "cd \"%s\" && \"%s\" %s > \"%s\" 2> \"%s\"", cwd, nour_bin,
-			args ? args : "", out_file, err_file
-		);
-	} else {
-		snprintf(
-			cmd, sizeof(cmd), "\"%s\" %s > \"%s\" 2> \"%s\"", nour_bin, args ? args : "", out_file,
-			err_file
-		);
-	}
-
-	i32 status = system(cmd);
-	if (WIFEXITED(status)) {
-		out->exit_code = WEXITSTATUS(status);
-	} else {
-		out->exit_code = -1;
-	}
-
-	out->stdout_str[0] = '\0';
-	out->stderr_str[0] = '\0';
-
-	FILE *f = fopen(out_file, "r");
-	if (f) {
-		defer(fclose, f);
-		usize n = fread(out->stdout_str, 1, sizeof(out->stdout_str) - 1, f);
-		out->stdout_str[n] = '\0';
-	}
-	unlink(out_file);
-
-	f = fopen(err_file, "r");
-	if (f) {
-		defer(fclose, f);
-		usize n = fread(out->stderr_str, 1, sizeof(out->stderr_str) - 1, f);
-		out->stderr_str[n] = '\0';
-	}
-	unlink(err_file);
-
-	return true;
-}
 
 TEST(CLI, help_flag)
 {
@@ -108,6 +40,9 @@ TEST(CLI, version_flag)
 	ASSERT_TRUE(run_cli(NULL, "-V", &out_short));
 	ASSERT_EQ(out_short.exit_code, 0);
 	ASSERT_STR_CONTAINS(out_short.stdout_str, "nour v0.1.0");
+	ASSERT_TRUE(run_cli(NULL, "-v", &out_short));
+	ASSERT_EQ(out_short.exit_code, 0);
+	ASSERT_STR_CONTAINS(out_short.stdout_str, "nour v0.1.0");
 }
 
 TEST(CLI, command_help)
@@ -126,6 +61,14 @@ TEST(CLI, command_help)
 	ASSERT_TRUE(run_cli(NULL, "clean --help", &out));
 	ASSERT_EQ(out.exit_code, 0);
 	ASSERT_STR_CONTAINS(out.stdout_str, "clean — Remove build artifacts");
+
+	ASSERT_TRUE(run_cli(NULL, "gc --help", &out));
+	ASSERT_EQ(out.exit_code, 0);
+	ASSERT_STR_CONTAINS(out.stdout_str, "gc — ");
+
+	ASSERT_TRUE(run_cli(NULL, "new --help", &out));
+	ASSERT_EQ(out.exit_code, 0);
+	ASSERT_STR_CONTAINS(out.stdout_str, "new — Create a new project directory");
 }
 
 TEST(CLI, unknown_command)
@@ -178,6 +121,10 @@ TEST(CLI, new_scaffolds_project)
 	ASSERT_TRUE(access(manifest_path, F_OK) == 0);
 	ASSERT_TRUE(access(main_path, F_OK) == 0);
 	ASSERT_TRUE(access(gitignore_path, F_OK) == 0);
+	arena_scratch(a, 4096);
+	char *gitignore = NULL;
+	ASSERT_RESULT_OK(fs_read_file(&a, gitignore_path, &gitignore));
+	ASSERT_STR_CONTAINS(gitignore, ".nour/");
 
 	// Running new with the same name again should fail with an error
 	CliOutput out_duplicate;
@@ -234,6 +181,10 @@ TEST(CLI, build_run_and_clean_workflow)
 	char so_file[512];
 	snprintf(so_file, sizeof(so_file), "%s/calc_app/.nour/libnour.so", td.path);
 	ASSERT_TRUE(access(so_file, F_OK) == 0);
+
+	ASSERT_TRUE(run_cli(td.path, "build calc_app", &out));
+	ASSERT_EQ(out.exit_code, 0);
+	ASSERT_STR_CONTAINS(out.stdout_str, "1/1 objects reused");
 
 	// 3. Run
 	ASSERT_TRUE(run_cli(td.path, "run calc_app", &out));
@@ -580,4 +531,64 @@ TEST(CLI, build_and_run_nested_modules)
 	ASSERT_TRUE(run_cli(td.path, "run nested_cli_app", &out));
 	ASSERT_EQ(out.exit_code, 0);
 	ASSERT_STR_CONTAINS(out.stdout_str, "RESULT: 37");
+}
+
+TEST(CLI, static_library_archive_is_reused)
+{
+	TMPDIR_AUTO(td);
+	// Declarations written on one line.
+	write_test_file(
+		td.path, "project.nour",
+		"Library nums = { .type = STATIC, .sources = { \"src/*.c\" } };\n"
+		"Project LibCLI = { .targets = { &nums } };\n"
+	);
+	write_test_file(td.path, "src/one.c", "int one(void) { return 1; }\n");
+
+	CliOutput out;
+	ASSERT_TRUE(run_cli(td.path, "build", &out));
+	ASSERT_EQ(out.exit_code, 0);
+	ASSERT_STR_CONTAINS(out.stdout_str, "0/1 objects reused, archived");
+
+	ASSERT_TRUE(run_cli(td.path, "build", &out));
+	ASSERT_EQ(out.exit_code, 0);
+	ASSERT_STR_CONTAINS(out.stdout_str, "1/1 objects reused, reused archive");
+}
+
+TEST(CLI, shared_library_edit_relinks_dependent_and_gc)
+{
+	TMPDIR_AUTO(td);
+	write_test_file(
+		td.path, "project.nour",
+		"Library val = {\n    .type = SHARED,\n    .sources = { \"lib/*.c\" },\n};\n"
+		"Executable app = {\n    .root = \"src/main.c\",\n    .deps = { &val },\n};\n"
+		"Project Chain = {\n    .targets = { &val, &app },\n};\n"
+	);
+	write_test_file(td.path, "lib/val.c", "int val(void) { return 1; }\n");
+	write_test_file(
+		td.path, "src/main.c",
+		"#include <stdio.h>\nint val(void);\n"
+		"int main(void) { printf(\"VAL=%d\\n\", val()); return 0; }\n"
+	);
+
+	CliOutput out;
+	ASSERT_TRUE(run_cli(td.path, "build", &out));
+	ASSERT_STR_CONTAINS(out.stdout_str, "app: 0/1 objects reused, linked");
+	ASSERT_TRUE(run_cli(td.path, "build", &out));
+	ASSERT_STR_CONTAINS(out.stdout_str, "app: 1/1 objects reused, reused link");
+
+	// The app's own object is reused, but it links against the new library.
+	write_test_file(td.path, "lib/val.c", "int val(void) { return 2; }\n");
+	ASSERT_TRUE(run_cli(td.path, "build", &out));
+	ASSERT_STR_CONTAINS(out.stdout_str, "app: 1/1 objects reused, linked");
+	ASSERT_TRUE(run_cli(td.path, "run", &out));
+	ASSERT_EQ(out.exit_code, 0);
+	ASSERT_STR_CONTAINS(out.stdout_str, "VAL=2");
+
+	ASSERT_TRUE(run_cli(td.path, "gc", &out));
+	ASSERT_EQ(out.exit_code, 0);
+	ASSERT_STR_CONTAINS(out.stdout_str, "Removed");
+	ASSERT_TRUE(run_cli(td.path, "build", &out));
+	ASSERT_STR_CONTAINS(out.stdout_str, "app: 1/1 objects reused, reused link");
+	ASSERT_TRUE(run_cli(td.path, "gc", &out));
+	ASSERT_STR_CONTAINS(out.stdout_str, "Nothing to remove");
 }

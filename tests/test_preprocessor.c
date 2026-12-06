@@ -32,6 +32,61 @@ TEST(Preprocessor, root_rewritten_in_included_manifest)
 	ASSERT_STR_CONTAINS(content, ".root = \"sub/main.c\",");
 }
 
+TEST(Preprocessor, test_paths_rewritten_in_included_manifest)
+{
+	TMPDIR_AUTO(td);
+
+	write_test_file(
+		td.path, "sub/mod.nour",
+		"Test unit = {\n    .sources = { \"t/*.c\" },\n    .data = \"fixtures\",\n};\n"
+	);
+	write_test_file(
+		td.path, "project.nour", "#include \"sub/mod.nour\"\nProject P = { .tests = { &unit } };\n"
+	);
+
+	arena_scratch(a, 4096);
+	const char *in_path = rnstr_path(&a, td.path, "project.nour", NULL);
+	char *out __attribute__((cleanup(tf_free_str))) = NULL;
+	ASSERT_RESULT_OK(preprocess_file(in_path, &out));
+
+	ASSERT_STR_CONTAINS(out, "\"sub/t/*.c\"");
+	ASSERT_STR_CONTAINS(out, ".data = \"sub/fixtures\",");
+}
+
+TEST(Preprocessor, test_declaration)
+{
+	ASSERT_PREPROCESS(
+		"Executable app = { .root = \"src/main.c\", .sources = { \"src/*.c\" } };\n"
+		"Test unit = {\n"
+		"    .sources = { \"tests/test_*.c\" },\n"
+		"    .deps = { &app },\n"
+		"    .data = \"tests/fixtures\",\n"
+		"};\n"
+		"Project P = {\n"
+		"    .targets = { &app },\n"
+		"    .tests = { &unit },\n"
+		"};\n",
+		".kind = T_TEST,", ".name = \"unit\",", "(const char*[]){ \"tests/test_*.c\" , NULL }",
+		".deps = (void*[]){ &app , NULL }", ".data = \"tests/fixtures\",",
+		".tests = (void*[]){ &unit , NULL }"
+	);
+}
+
+TEST(Preprocessor, one_line_test_declaration)
+{
+	ASSERT_PREPROCESS(
+		"Test unit = { .sources = { \"t/*.c\" }, .data = \"d\" };\n"
+		"Project P = { .tests = { &unit } };\n",
+		".kind = T_TEST,", ".name = \"unit\",", "(const char*[]){ \"t/*.c\" , NULL }",
+		".data = \"d\","
+	);
+}
+
+TEST(Preprocessor, invalid_test_name_rejected)
+{
+	ASSERT_PREPROCESS_ERR("Test my-tests = { .sources = { \"t/*.c\" } };\nProject P = { };\n");
+}
+
 TEST(Preprocessor, invalid_declaration_name_rejected)
 {
 	char *out __attribute__((cleanup(tf_free_str))) = NULL;

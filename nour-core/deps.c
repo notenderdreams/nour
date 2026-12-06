@@ -79,6 +79,8 @@ static Result build_graph(const Project *proj, Arena *a, DepGraph *out_graph)
 		const char *ni = out_graph->nodes[i]->target->name;
 		if (!ni)
 			return Err(ERR_TARGET_UNNAMED, i);
+		if (out_graph->nodes[i]->target->kind == T_TEST)
+			return Err(ERR_TEST_IN_TARGETS, ni);
 		for (usize j = i + 1; j < total_targets; ++j) {
 			const char *nj = out_graph->nodes[j]->target->name;
 			if (nj && strcmp(ni, nj) == 0) {
@@ -204,6 +206,66 @@ Result deps_resolve(const Project *proj, const char *target_name, Arena *a, DepP
 	return Ok(NULL);
 }
 
+Result deps_resolve_test(const Project *proj, const Test *test, Arena *a, DepPlan *out_plan)
+{
+	if (test->kind != T_TEST) {
+		return Err(ERR_NOT_A_TEST, test->name ? test->name : "unnamed");
+	}
+
+	if (!test->name) {
+		return Err(ERR_TARGET_UNNAMED, (usize)0);
+	}
+
+	DepGraph graph = {0};
+	Try(build_graph(proj, a, &graph));
+
+	// Names pick output and generated-header directories, so a Test shares a
+	// name with no target and no other Test.
+	if (find_node(&graph, (const Target *)test)) {
+		return Err(ERR_DUPLICATE_TARGET, test->name);
+	}
+	for (void **t = proj->tests; t && *t; ++t) {
+		const Target *other = *t;
+		if (other != (const Target *)test && other->name && strcmp(other->name, test->name) == 0) {
+			return Err(ERR_DUPLICATE_TARGET, test->name);
+		}
+	}
+
+	Target **order = arena_alloc(a, (graph.count + 1) * sizeof(Target *));
+	usize order_len = 0;
+	DepNode **stack_mem = arena_alloc(a, (graph.count + 1) * sizeof(DepNode *));
+	VisitStack vstack = {.stack = stack_mem, .len = 0, .cap = graph.count + 1};
+
+	// A Test is never a dependency, so it stays outside the graph: only its
+	// deps are sorted, and a cycle cannot pass through it.
+	for (void **d = test->deps; d && *d; ++d) {
+		Target	*dep_t = *d;
+		DepNode *dep_node = find_node(&graph, dep_t);
+		if (!dep_node) {
+			const char *dep_name = (dep_t && dep_t->name) ? dep_t->name : "unknown";
+			return Err(ERR_INVALID_DEP, test->name, dep_name);
+		}
+		Try(dfs_sort(dep_node, &vstack, order, &order_len, 1, a));
+	}
+
+	out_plan->targets = order;
+	out_plan->count = order_len;
+	return Ok(NULL);
+}
+
+/* An Executable a Test depends on directly: the Test compiles its code, so it
+ * also takes the private includes and defines that code needs. */
+static bool is_tested_exe(const Target *consumer, const Target *t)
+{
+	if (consumer->kind != T_TEST || t->kind != T_EXECUTABLE)
+		return false;
+	for (void **d = ((const Test *)consumer)->deps; d && *d; ++d) {
+		if (*d == t)
+			return true;
+	}
+	return false;
+}
+
 static bool str_list_contains(const char **list, usize count, const char *val)
 {
 	if (!val)
@@ -230,6 +292,15 @@ static bool lib_list_contains(const Library **list, usize count, const Library *
 	return false;
 }
 
+static void add_unique(const char **list, usize *count, const char **items)
+{
+	for (const char **it = items; it && *it; ++it) {
+		if (!str_list_contains(list, *count, *it)) {
+			list[(*count)++] = *it;
+		}
+	}
+}
+
 static usize count_cstr_list(const char **list)
 {
 	usize n = 0;
@@ -249,10 +320,14 @@ Result deps_collect_transitive(
 
 	// Resolve target's full sub-graph
 	DepPlan sub_plan = {0};
-	Try(deps_resolve(proj, target->name, a, &sub_plan));
+	if (target->kind == T_TEST) {
+		Try(deps_resolve_test(proj, (const Test *)target, a, &sub_plan));
+	} else {
+		Try(deps_resolve(proj, target->name, a, &sub_plan));
+	}
 
 	// Pass 1: count exact upper bounds (no dedup, so these never under-size).
-	usize inc_cap = 0, def_cap = 0, ld_cap = 0, st_cap = 0, sh_cap = 0;
+	usize inc_cap = 0, def_cap = 0, ld_cap = 0, st_cap = 0, sh_cap = 0, exe_cap = 0;
 	for (usize idx = sub_plan.count; idx > 0; --idx) {
 		Target *t = sub_plan.targets[idx - 1];
 		if (t == target)
@@ -268,7 +343,13 @@ Result deps_collect_transitive(
 			else if (lib->type == SHARED)
 				sh_cap++;
 		} else if (t->kind == T_EXECUTABLE) {
-			ld_cap += count_cstr_list(((const Executable *)t)->ldflags);
+			const Executable *exe = (const Executable *)t;
+			ld_cap += count_cstr_list(exe->ldflags);
+			if (is_tested_exe(target, t)) {
+				inc_cap += count_cstr_list(exe->includes);
+				def_cap += count_cstr_list(exe->defines);
+				exe_cap++;
+			}
 		}
 	}
 
@@ -277,6 +358,7 @@ Result deps_collect_transitive(
 	out_trans->static_libs = arena_alloc(a, (st_cap ? st_cap : 1) * sizeof(const Library *));
 	out_trans->shared_libs = arena_alloc(a, (sh_cap ? sh_cap : 1) * sizeof(const Library *));
 	out_trans->ldflags = arena_alloc(a, (ld_cap ? ld_cap : 1) * sizeof(const char *));
+	out_trans->tested_exes = arena_alloc(a, (exe_cap ? exe_cap : 1) * sizeof(const Executable *));
 
 	// Pass 2: collect includes, defines, ldflags, and libraries in reverse
 	// topological order (dependents before dependencies).
@@ -321,12 +403,11 @@ Result deps_collect_transitive(
 			}
 		} else if (t->kind == T_EXECUTABLE) {
 			const Executable *exe = (const Executable *)t;
-			if (exe->ldflags) {
-				for (const char **ld = exe->ldflags; *ld; ++ld) {
-					if (!str_list_contains(out_trans->ldflags, out_trans->num_ldflags, *ld)) {
-						out_trans->ldflags[out_trans->num_ldflags++] = *ld;
-					}
-				}
+			add_unique(out_trans->ldflags, &out_trans->num_ldflags, exe->ldflags);
+			if (is_tested_exe(target, t)) {
+				add_unique(out_trans->public_includes, &out_trans->num_includes, exe->includes);
+				add_unique(out_trans->public_defines, &out_trans->num_defines, exe->defines);
+				out_trans->tested_exes[out_trans->num_tested_exes++] = exe;
 			}
 		}
 	}

@@ -25,12 +25,15 @@ static void append_live(Arena *a, const char *dir, const char *path)
 }
 
 Result cache_commit(
-	Arena *a, const CacheScope *scope, const CachedObjects *objects, const CachedArtifact *artifact
+	Arena *a, const CacheScope *scope, const CachedObjects *objects,
+	const CachedArtifact *artifacts, usize num_artifacts
 ) {
 	const char *dir = cache_target_dir(a, scope);
 
 	strbuf_open(a);
-	append_live(a, dir, artifact->entry);
+	for (usize i = 0; i < num_artifacts; ++i) {
+		append_live(a, dir, artifacts[i].entry);
+	}
 	for (usize i = 0; i < objects->count; ++i) {
 		append_live(a, dir, objects->objects[i]);
 		append_live(a, dir, objects->depfiles[i]);

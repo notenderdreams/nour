@@ -1,7 +1,9 @@
 #include "test.h"
+#include "arena.h"
 #include "loader.h"
 #include "nour.h"
 #include "parser.h"
+#include "support.h"
 #include <sys/stat.h>
 
 TEST(Loader, end_to_end_project)
@@ -78,6 +80,45 @@ TEST(Loader, end_to_end_project)
 	ASSERT_NULL(exe->cflags[2]);
 
 	ASSERT_NULL(proj->targets[1]);
+}
+
+TEST(Loader, tests_loaded_apart_from_targets)
+{
+	TMPDIR_AUTO(td);
+	LOADER_AUTO;
+
+	write_test_file(
+		td.path, "project.nour",
+		"Executable app = { .root = \"src/main.c\", .sources = { \"src/*.c\" } };\n"
+		"Test unit = {\n"
+		"    .sources = { \"tests/test_*.c\" },\n"
+		"    .deps = { &app },\n"
+		"    .data = \"tests/fixtures\",\n"
+		"};\n"
+		"Project P = { .targets = { &app }, .tests = { &unit } };\n"
+	);
+
+	arena_scratch(a, 4096);
+	const char *c_path = rnstr_path(&a, td.path, "project.nour.c", NULL);
+	const char *so_path = rnstr_path(&a, td.path, "libnour.so", NULL);
+	ASSERT_RESULT_OK(preprocess(rnstr_path(&a, td.path, "project.nour", NULL), c_path));
+	ASSERT_RESULT_OK(compile_manifest(c_path, so_path));
+	Result res = load_manifest(so_path);
+	ASSERT_RESULT_OK(res);
+	Project *proj = res.value;
+
+	ASSERT_NOT_NULL(proj->targets[0]);
+	ASSERT_NULL(proj->targets[1]);
+	ASSERT_NOT_NULL(proj->tests);
+	ASSERT_NULL(proj->tests[1]);
+
+	Test *t = proj->tests[0];
+	ASSERT_EQ(t->kind, T_TEST);
+	ASSERT_STR_EQ(t->name, "unit");
+	ASSERT_STR_EQ(t->sources[0], "tests/test_*.c");
+	ASSERT_STR_EQ(t->data, "tests/fixtures");
+	ASSERT_TRUE(t->deps[0] == proj->targets[0]);
+	ASSERT_NULL(t->deps[1]);
 }
 
 TEST(Loader, fails_on_missing_so)

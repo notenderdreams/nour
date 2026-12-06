@@ -129,4 +129,4 @@ Builds run through the public build calls on temporary projects, with the
 project's compiler set to a wrapper that logs each call, so tests assert which
 compiles and links happened. Hash vectors are in `tests/test_hash.c`; cache
 behaviour, failure modes and `nour gc` are in `tests/test_builder.c`; the
-status lines and `nour gc` are also in `tests/test_cli.sh`.
+status lines and `nour gc` are also in `tests/test_cli.c`.

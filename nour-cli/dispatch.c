@@ -469,9 +469,9 @@ i32 dispatch(CLI *cli, i32 argc, char **argv)
 	res = cmd->action(&ctx);
 	if (!res.ok) {
 		ui_error("%s", res.error);
-		return 1;
+		return ctx.exit_code ? ctx.exit_code : 1;
 	}
-	return 0;
+	return ctx.exit_code;
 }
 
 bool dispatch_flag_bool(Context *ctx, const char *name, bool fallback)

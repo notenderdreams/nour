@@ -95,3 +95,13 @@ usize cache_files(const char *dir);
 
 /* Runs a build and returns what it printed to stdout. */
 const char *build_output(const Project *proj, const char *dir, char *buf, usize cap);
+
+/* The built bin/nour, run with `args` (a shell fragment) inside `cwd`, or here
+ * when cwd is NULL. False when bin/nour cannot be found. */
+typedef struct {
+	i32	 exit_code;
+	char stdout_str[16384];
+	char stderr_str[8192];
+} CliOutput;
+
+bool run_cli(const char *cwd, const char *args, CliOutput *out);

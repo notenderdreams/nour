@@ -20,9 +20,14 @@ typedef struct {
 	usize			num_shared_libs;
 	const char	  **ldflags;
 	usize			num_ldflags;
+	// Executables a Test depends on directly: their code, minus root, goes into the Test.
+	const Executable **tested_exes;
+	usize			   num_tested_exes;
 } DepTransitive;
 
 Result deps_resolve(const Project *proj, const char *target_name, Arena *a, DepPlan *out_plan);
+// The targets a Test depends on, dependencies first. The Test itself is not in the plan.
+Result deps_resolve_test(const Project *proj, const Test *test, Arena *a, DepPlan *out_plan);
 Result deps_collect_transitive(
 	const Project *proj, const Target *target, Arena *a, DepTransitive *out_trans
 );

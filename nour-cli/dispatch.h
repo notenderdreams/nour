@@ -40,6 +40,7 @@ typedef struct {
 	u32			n_args;
 	const char *forwarded_args[MAX_ARGS];
 	u32			n_forwarded;
+	i32			exit_code; // set by an action whose outcome is not just success or error
 } Context;
 
 struct Command {

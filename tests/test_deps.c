@@ -428,3 +428,149 @@ TEST(Deps, collect_transitive_flags_and_libs)
 	ASSERT_EQ(trans.num_ldflags, 1);
 	ASSERT_STR_EQ(trans.ldflags[0], "-lm");
 }
+
+TEST(Deps, test_takes_executable_code_and_its_libraries)
+{
+	arena_scratch(a, 4096);
+
+	Library lib = {
+		.kind			 = T_LIBRARY,
+		.name			 = "vec",
+		.type			 = STATIC,
+		.public_includes = (const char *[]){"lib", NULL},
+	};
+	Executable app = {
+		.kind	  = T_EXECUTABLE,
+		.name	  = "app",
+		.root	  = "src/main.c",
+		.includes = (const char *[]){"src", NULL},
+		.defines  = (const char *[]){"APP=1", NULL},
+		.ldflags  = (const char *[]){"-lm", NULL},
+		.deps	  = (void *[]){&lib, NULL},
+	};
+	Test unit = {
+		.kind = T_TEST,
+		.name = "unit",
+		.deps = (void *[]){&app, NULL},
+	};
+	Project proj = {
+		.name	 = "P",
+		.targets = (void *[]){&lib, &app, NULL},
+		.tests	 = (void *[]){&unit, NULL},
+	};
+
+	DepPlan plan = {0};
+	ASSERT_RESULT_OK(deps_resolve_test(&proj, &unit, &a, &plan));
+	ASSERT_EQ(plan.count, 2);
+	ASSERT_STR_EQ(plan.targets[0]->name, "vec");
+	ASSERT_STR_EQ(plan.targets[1]->name, "app");
+
+	DepTransitive trans = {0};
+	ASSERT_RESULT_OK(deps_collect_transitive(&proj, (const Target *)&unit, &a, &trans));
+
+	// The tested executable's private includes and defines come along with its code.
+	ASSERT_EQ(trans.num_tested_exes, 1);
+	ASSERT_TRUE(trans.tested_exes[0] == &app);
+	ASSERT_EQ(trans.num_includes, 2);
+	ASSERT_STR_EQ(trans.public_includes[0], "src");
+	ASSERT_STR_EQ(trans.public_includes[1], "lib");
+	ASSERT_EQ(trans.num_defines, 1);
+	ASSERT_STR_EQ(trans.public_defines[0], "APP=1");
+	ASSERT_EQ(trans.num_static_libs, 1);
+	ASSERT_STR_EQ(trans.static_libs[0]->name, "vec");
+	ASSERT_EQ(trans.num_ldflags, 1);
+	ASSERT_STR_EQ(trans.ldflags[0], "-lm");
+}
+
+TEST(Deps, executable_depending_on_executable_keeps_its_includes_private)
+{
+	arena_scratch(a, 4096);
+
+	Executable tool = {
+		.kind	  = T_EXECUTABLE,
+		.name	  = "tool",
+		.includes = (const char *[]){"tool", NULL},
+	};
+	Executable app = {
+		.kind = T_EXECUTABLE,
+		.name = "app",
+		.deps = (void *[]){&tool, NULL},
+	};
+	Project proj = {.name = "P", .targets = (void *[]){&tool, &app, NULL}};
+
+	DepTransitive trans = {0};
+	ASSERT_RESULT_OK(deps_collect_transitive(&proj, (const Target *)&app, &a, &trans));
+	ASSERT_EQ(trans.num_includes, 0);
+	ASSERT_EQ(trans.num_tested_exes, 0);
+}
+
+TEST(Deps, test_with_unknown_dependency_rejected)
+{
+	arena_scratch(a, 4096);
+
+	Library stray = {.kind = T_LIBRARY, .name = "stray", .type = STATIC};
+	Test	unit = {.kind = T_TEST, .name = "unit", .deps = (void *[]){&stray, NULL}};
+	Project proj = {.name = "P", .tests = (void *[]){&unit, NULL}};
+
+	DepPlan plan = {0};
+	Result	r = deps_resolve_test(&proj, &unit, &a, &plan);
+	ASSERT_FALSE(r.ok);
+	ASSERT_STR_CONTAINS(r.error, "target 'unit' has invalid dependency 'stray'");
+	result_free(&r);
+}
+
+TEST(Deps, test_listed_in_targets_rejected)
+{
+	arena_scratch(a, 4096);
+
+	Test	unit = {.kind = T_TEST, .name = "unit"};
+	Project proj = {.name = "P", .targets = (void *[]){&unit, NULL}};
+
+	DepPlan plan = {0};
+	Result	r = deps_resolve(&proj, NULL, &a, &plan);
+	ASSERT_FALSE(r.ok);
+	ASSERT_STR_CONTAINS(r.error, "'unit' is a Test: list it in .tests, not .targets");
+	result_free(&r);
+}
+
+TEST(Deps, non_test_in_tests_rejected)
+{
+	arena_scratch(a, 4096);
+
+	Executable app = {.kind = T_EXECUTABLE, .name = "app"};
+	Project proj = {
+		   .name = "P", .targets = (void *[]){&app, NULL}, .tests = (void *[]){&app, NULL}
+	   };
+
+	DepPlan plan = {0};
+	Result	r = deps_resolve_test(&proj, (const Test *)&app, &a, &plan);
+	ASSERT_FALSE(r.ok);
+	ASSERT_STR_CONTAINS(r.error, "'app' in .tests is not a Test");
+	result_free(&r);
+}
+
+TEST(Deps, test_name_shared_with_a_target_or_test_rejected)
+{
+	arena_scratch(a, 4096);
+
+	Executable app = {.kind = T_EXECUTABLE, .name = "app"};
+	Test clash = {.kind = T_TEST, .name = "app"};
+	Test one = {.kind = T_TEST, .name = "unit"};
+	Test two = {.kind = T_TEST, .name = "unit"};
+	Project proj = {
+			.name	 = "P",
+			.targets = (void *[]){&app, NULL},
+			.tests	 = (void *[]){&clash, &one, &two, NULL},
+	};
+
+	DepPlan plan = {0};
+	Result	r = deps_resolve_test(&proj, &clash, &a, &plan);
+	ASSERT_FALSE(r.ok);
+	ASSERT_STR_CONTAINS(r.error, "duplicate target name 'app'");
+	result_free(&r);
+
+	r = deps_resolve_test(&proj, &two, &a, &plan);
+	ASSERT_FALSE(r.ok);
+	ASSERT_STR_CONTAINS(r.error, "duplicate target name 'unit'");
+	result_free(&r);
+}
