@@ -203,3 +203,27 @@ TEST(TestRun, missing_data_dir_is_an_error)
 	ASSERT_STR_CONTAINS(r.error, "data directory 'fixtures' not found");
 	result_free(&r);
 }
+
+TEST(TestRun, data_is_cleared_without_a_data_dir)
+{
+	TMPDIR_AUTO(td);
+	const char *const files[] = {
+		"tests/env.c",
+		H
+		"#include <stdlib.h>\n"
+		"TEST(env, unset) { const char *d = getenv(\"NOUR_TEST_DATA\"); ASSERT_TRUE(!d || !d[0]); }\n",
+		NULL,
+	};
+	// As if this were a test inside another project's `nour test`.
+	const char *saved = getenv("NOUR_TEST_DATA");
+	char *restore = saved ? strdup(saved) : NULL;
+	setenv("NOUR_TEST_DATA", "/from/an/outer/run", 1);
+	arena_scratch(a, 16 * 1024);
+	TestOptions opts = {.profile = "debug"};
+	TestSummary s;
+	Result r = run_files_of(td.path, files, &opts, &a, &s);
+	 restore ? setenv("NOUR_TEST_DATA", restore, 1) : unsetenv("NOUR_TEST_DATA");
+	free(restore);
+	ASSERT_RESULT_OK(r);
+	ASSERT_EQ(s.passed, 1);
+}

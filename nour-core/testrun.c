@@ -63,9 +63,8 @@ static ProcSpec run_spec(Arena *a, const RunEnv *env, const TestBinary *bin, boo
 	if (!list) {
 		vars[k++] = rnstr_sprintf(a, "NOUR_TEST_REPORT=%d", PROC_REPORT_FD);
 	}
-	if (data) {
-		vars[k++] = rnstr_sprintf(a, "NOUR_TEST_DATA=%s", data);
-	}
+	// Set even without `.data`: an empty value hides one inherited from an outer run.
+	vars[k++] = rnstr_sprintf(a, "NOUR_TEST_DATA=%s", data ? data : "");
 	vars[k] = NULL;
 
 	return (ProcSpec){
