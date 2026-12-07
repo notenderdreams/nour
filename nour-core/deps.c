@@ -172,6 +172,11 @@ dfs_sort(DepNode *node, VisitStack *vstack, Target **order, usize *order_len, us
 	return Ok(NULL);
 }
 
+bool deps_header_only(const Library *lib)
+{
+	return (!lib->sources || !lib->sources[0]) && (!lib->mods || !lib->mods[0]);
+}
+
 Result deps_resolve(const Project *proj, const char *target_name, Arena *a, DepPlan *out_plan)
 {
 	DepGraph graph = {0};
@@ -400,7 +405,9 @@ Result deps_collect_transitive(
 				}
 			}
 			add_unique(out_trans->system, &out_trans->num_system, lib->system);
-			if (lib->type == STATIC) {
+			if (deps_header_only(lib)) {
+				// Builds nothing, so there is nothing to link.
+			} else if (lib->type == STATIC) {
 				if (!lib_list_contains(out_trans->static_libs, out_trans->num_static_libs, lib)) {
 					out_trans->static_libs[out_trans->num_static_libs++] = lib;
 				}

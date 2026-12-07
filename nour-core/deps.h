@@ -28,6 +28,10 @@ typedef struct {
 	usize			   num_tested_exes;
 } DepTransitive;
 
+/* A Library with no sources and no modules: it builds nothing and joins no link
+ * list, but its public flags and deps reach its dependents. */
+bool deps_header_only(const Library *lib);
+
 Result deps_resolve(const Project *proj, const char *target_name, Arena *a, DepPlan *out_plan);
 // The targets a Test depends on, dependencies first. The Test itself is not in the plan.
 Result deps_resolve_test(const Project *proj, const Test *test, Arena *a, DepPlan *out_plan);

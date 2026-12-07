@@ -657,12 +657,15 @@ static Result link_and_commit(
 static Result build_library(
 	const Library *lib, const Project *proj, const BuildEnv *env, const DepTransitive *trans
 ) {
+	// Its dependents get its flags through dependency collection; Nour builds
+	// nothing for it, so it has no status line either.
+	if (deps_header_only(lib)) {
+		return Ok(NULL);
+	}
+
 	target_begin();
 	Try(generate_config_header(proj, (const Target *)lib, env->project_dir, env->profile));
 
-	if ((!lib->sources || !lib->sources[0]) && (!lib->mods || !lib->mods[0])) {
-		return Err(ERR_TARGET_NO_SOURCES, lib->name);
-	}
 	if (lib->type != STATIC && lib->type != SHARED) {
 		return Err(ERR_UNKNOWN_TARGET, lib->name);
 	}

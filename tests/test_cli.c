@@ -1151,3 +1151,96 @@ TEST(CLI, pkg_config_variable_may_carry_arguments)
 	ASSERT_EQ(out.exit_code, 0);
 	ASSERT_STR_CONTAINS(out.stdout_str, "greet=84");
 }
+
+TEST(CLI, header_only_library_reaches_the_app_and_builds_nothing)
+{
+	TMPDIR_AUTO(td);
+	LoggingCc w = logging_cc(td.path);
+	arena_scratch(a, 4096);
+	write_test_file(
+		td.path, "project.nour",
+		rnstr_sprintf(
+			&a,
+			"Library stb = {\n    .public_includes = { \"vendor/stb\" },\n"
+			"    .public_defines = { \"STB_LEVEL=7\" },\n};\n"
+			"Executable app = {\n    .root = \"main.c\",\n    .deps = { &stb },\n};\n"
+			"Project P = {\n    .cc = \"%s\",\n    .targets = { &stb, &app },\n};\n",
+			w.cc
+		)
+	);
+	write_test_file(
+		td.path, "vendor/stb/stb.h", "static inline int stb(void) { return STB_LEVEL * 6; }\n"
+	);
+	write_test_file(
+		td.path, "main.c",
+		"#include <stdio.h>\n#include \"stb.h\"\n"
+		"int main(void) { printf(\"stb=%d\\n\", stb()); return 0; }\n"
+	);
+
+	CliOutput out;
+	ASSERT_TRUE(run_cli(td.path, "run", &out));
+	ASSERT_EQ(out.exit_code, 0);
+	ASSERT_STR_CONTAINS(out.stdout_str, "stb=42");
+	// No status line for the library, and it is not counted as a target.
+	ASSERT_STR_CONTAINS(out.stdout_str, "(1 target,");
+	ASSERT_TRUE(strstr(out.stdout_str, "  stb") == NULL);
+	CcCalls c = cc_calls(&w);
+	ASSERT_EQ(c.compiles, 1);
+	ASSERT_EQ(c.links, 1);
+	ASSERT_TRUE(strstr(c.link, "libstb") == NULL);
+}
+
+TEST(CLI, header_only_library_passes_on_its_own_dependency)
+{
+	TMPDIR_AUTO(td);
+	LoggingCc w = logging_cc(td.path);
+	arena_scratch(a, 4096);
+	write_test_file(
+		td.path, "project.nour",
+		rnstr_sprintf(
+			&a,
+			"Library nums = {\n    .sources = { \"nums/*.c\" },\n"
+			"    .public_includes = { \"nums\" },\n};\n"
+			"Library wrap = {\n    .public_includes = { \"wrap\" },\n    .deps = { &nums },\n};\n"
+			"Executable app = {\n    .root = \"main.c\",\n    .deps = { &wrap },\n};\n"
+			"Project P = {\n    .cc = \"%s\",\n    .targets = { &nums, &wrap, &app },\n};\n",
+			w.cc
+		)
+	);
+	write_test_file(td.path, "nums/nums.h", "int nums(void);\n");
+	write_test_file(td.path, "nums/nums.c", "int nums(void) { return 40; }\n");
+	write_test_file(
+		td.path, "wrap/wrap.h",
+		"#include \"nums.h\"\nstatic inline int wrap(void) { return nums() + 2; }\n"
+	);
+	write_test_file(
+		td.path, "main.c",
+		"#include <stdio.h>\n#include \"wrap.h\"\n"
+		"int main(void) { printf(\"wrap=%d\\n\", wrap()); return 0; }\n"
+	);
+
+	CliOutput out;
+	ASSERT_TRUE(run_cli(td.path, "run", &out));
+	ASSERT_EQ(out.exit_code, 0);
+	ASSERT_STR_CONTAINS(out.stdout_str, "wrap=42");
+	ASSERT_STR_CONTAINS(out.stdout_str, "(2 targets,");
+	ASSERT_TRUE(strstr(cc_calls(&w).link, "libnums.a") != NULL);
+}
+
+TEST(CLI, library_sources_matching_nothing_is_not_header_only)
+{
+	TMPDIR_AUTO(td);
+	write_test_file(
+		td.path, "project.nour",
+		"Library stb = {\n    .sources = { \"src/*.c\" },\n"
+		"    .public_includes = { \"vendor/stb\" },\n};\n"
+		"Executable app = {\n    .root = \"main.c\",\n    .deps = { &stb },\n};\n"
+		"Project P = {\n    .targets = { &stb, &app },\n};\n"
+	);
+	write_test_file(td.path, "main.c", "int main(void) { return 0; }\n");
+
+	CliOutput out;
+	ASSERT_TRUE(run_cli(td.path, "build", &out));
+	ASSERT_NE(out.exit_code, 0);
+	ASSERT_STR_CONTAINS(out.stderr_str, "Target 'stb': no files found matching 'src/*.c'");
+}
