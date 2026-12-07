@@ -1152,6 +1152,101 @@ TEST(CLI, pkg_config_variable_may_carry_arguments)
 	ASSERT_STR_CONTAINS(out.stdout_str, "greet=84");
 }
 
+// Whether `first` appears in `text`, and `second` after it.
+static bool appears_before(const char *text, const char *first, const char *second)
+{
+	const char *at = strstr(text, first);
+	return at && strstr(at + strlen(first), second);
+}
+
+TEST(CLI, targets_compiling_together_keep_one_status_line_each_in_plan_order)
+{
+	TMPDIR_AUTO(td);
+	LoggingCc w = logging_cc(td.path);
+	arena_scratch(a, 4096);
+	write_test_file(
+		td.path, "project.nour",
+		rnstr_sprintf(
+			&a,
+			"Library one = {\n    .sources = { \"one/*.c\" },\n};\n"
+			"Library two = {\n    .type = SHARED,\n    .sources = { \"two/*.c\" },\n};\n"
+			"Executable app = {\n    .root = \"main.c\",\n    .deps = { &one, &two },\n};\n"
+			"Project P = {\n    .cc = \"%s\",\n    .targets = { &one, &two, &app },\n};\n",
+			w.cc
+		)
+	);
+	write_test_file(td.path, "one/one.c", "int one(void) { return 1; }\n");
+	write_test_file(td.path, "one/uno.c", "int uno(void) { return 1; }\n");
+	write_test_file(td.path, "two/two.c", "int two(void) { return 2; }\n");
+	write_test_file(
+		td.path, "main.c",
+		"#include <stdio.h>\nint one(void); int two(void);\n"
+		"int main(void) { printf(\"sum=%d\\n\", one() + two()); return 0; }\n"
+	);
+
+	CliOutput out;
+	ASSERT_TRUE(run_cli(td.path, "run -j4", &out));
+	ASSERT_EQ(out.exit_code, 0);
+	ASSERT_STR_CONTAINS(out.stdout_str, "sum=3");
+	ASSERT_STR_CONTAINS(out.stdout_str, "one              2 compiled, 0 reused, archived");
+	ASSERT_STR_CONTAINS(out.stdout_str, "two              1 compiled, 0 reused, linked");
+	ASSERT_STR_CONTAINS(out.stdout_str, "app              1 compiled, 0 reused, linked");
+	ASSERT_TRUE(appears_before(out.stdout_str, "ok        one", "ok        two"));
+	ASSERT_TRUE(appears_before(out.stdout_str, "ok        two", "ok        app"));
+	ASSERT_STR_CONTAINS(out.stdout_str, "(3 targets, 4 compiled, 0 reused, 0 warnings)");
+
+	// Nothing changed: nothing compiles or links.
+	remove(w.log);
+	ASSERT_TRUE(run_cli(td.path, "build -j4", &out));
+	ASSERT_EQ(out.exit_code, 0);
+	ASSERT_TRUE(appears_before(out.stdout_str, "cached    one", "cached    two"));
+	ASSERT_TRUE(appears_before(out.stdout_str, "cached    two", "cached    app"));
+	ASSERT_STR_CONTAINS(out.stdout_str, "(3 targets, 0 compiled, 4 reused, 0 warnings)");
+	CcCalls c = cc_calls(&w);
+	ASSERT_EQ(c.compiles, 0);
+	ASSERT_EQ(c.links, 0);
+}
+
+TEST(CLI, a_failed_compile_leaves_every_target_unfinished)
+{
+	TMPDIR_AUTO(td);
+	LoggingCc w = logging_cc(td.path);
+	arena_scratch(a, 4096);
+	write_test_file(
+		td.path, "project.nour",
+		rnstr_sprintf(
+			&a,
+			"Library one = {\n    .sources = { \"one/*.c\" },\n};\n"
+			"Executable app = {\n    .sources = { \"app/*.c\" },\n    .deps = { &one },\n};\n"
+			"Project P = {\n    .cc = \"%s\",\n    .targets = { &one, &app },\n};\n",
+			w.cc
+		)
+	);
+	write_test_file(td.path, "one/one.c", "int one(void) { return 1; }\n");
+	write_test_file(td.path, "app/main.c", "int one(void);\nint main(void) { return one( }\n");
+
+	// `one` compiled fine, but nothing is archived or linked once any compile fails.
+	CliOutput out;
+	ASSERT_TRUE(run_cli(td.path, "build -j4", &out));
+	ASSERT_NE(out.exit_code, 0);
+	ASSERT_TRUE(strstr(out.stdout_str, "ok        one") == NULL);
+	CcCalls c = cc_calls(&w);
+	ASSERT_EQ(c.compiles, 2);
+	ASSERT_EQ(c.links, 0);
+	ASSERT_TRUE(run_sh("test -z \"$(find \"%s/build\" -name 'libone*' 2>/dev/null)\"", td.path));
+
+	// Fixed: `one` is reused from the cache, so only the broken file compiles.
+	write_test_file(td.path, "app/main.c", "int one(void);\nint main(void) { return one(); }\n");
+	remove(w.log);
+	ASSERT_TRUE(run_cli(td.path, "build -j4", &out));
+	ASSERT_EQ(out.exit_code, 0);
+	c = cc_calls(&w);
+	ASSERT_EQ(c.compiles, 1);
+	ASSERT_EQ(c.links, 1);
+	ASSERT_TRUE(run_sh("test -n \"$(find \"%s/build\" -name 'libone*')\"", td.path));
+	ASSERT_EQ(run_built(td.path, "build/debug/app"), 1);
+}
+
 TEST(CLI, header_only_library_reaches_the_app_and_builds_nothing)
 {
 	TMPDIR_AUTO(td);

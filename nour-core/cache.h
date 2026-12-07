@@ -15,14 +15,12 @@ typedef enum {
 } CacheKind;
 
 typedef struct {
-	const char		  *cc; // compiler command as configured
-	const char		  *compiler_id; // from cache_compiler_id
-	const char		  *project_dir; // absolute
-	const char		  *profile;
-	CacheKind		   kind;
-	const char		  *target;
-	u32				   jobs; // compiles at once; 0 uses every CPU
-	const BuildEvents *events; // may be NULL
+	const char *cc; // compiler command as configured
+	const char *compiler_id; // from cache_compiler_id
+	const char *project_dir; // absolute
+	const char *profile;
+	CacheKind	kind;
+	const char *target;
 } CacheScope;
 
 // Hash of the compiler command and its `--version` output.
@@ -35,11 +33,32 @@ typedef struct {
 	usize		 reused; // how many of them were already stored
 } CachedObjects;
 
-// Yields a stored object for each source, compiling only those whose key is missing.
-Result cache_objects(
+typedef struct CompileJob CompileJob;
+
+/* Compiles gathered from any number of targets and run together, so the job
+ * limit holds for the whole build. Start one with `{.jobs = ..., .events = ...}`. */
+typedef struct {
+	u32				   jobs; // compiles at once; 0 uses every CPU
+	const BuildEvents *events; // may be NULL
+	CompileJob		  *items;
+	usize			   count;
+	usize			   cap;
+	usize			   sources; // every source looked up, for progress
+	usize			   reused;
+} CompilePool;
+
+/* Yields a stored object for each source. Those not stored yet are queued in
+ * `pool`, and their entries of `out` are filled when it runs. `scope` and `out`
+ * must outlive the pool's run, and so must what `a` holds. */
+Result cache_find_objects(
 	Arena *a, const CacheScope *scope, const char *flags, const char **srcs, usize count,
-	CachedObjects *out
+	CompilePool *pool, CachedObjects *out
 );
+
+/* Compiles everything queued, up to the pool's `jobs` at a time. After a
+ * failure nothing new starts, the running compiles finish and are stored, and
+ * the first failure is returned. */
+Result cache_compile(Arena *a, CompilePool *pool);
 
 typedef struct {
 	const char *entry; // the stored file
