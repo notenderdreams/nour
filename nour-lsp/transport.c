@@ -3,12 +3,15 @@
 #include "lsp.h"
 
 #include <ctype.h>
+#include <poll.h>
 #include <string.h>
 #include <strings.h>
 
 // Bounds a corrupt or hostile header so it cannot ask for unbounded memory.
 #define MAX_MESSAGE_LEN (64u * 1024u * 1024u)
 #define MAX_HEADER_LEN	1024
+// How long input must stay quiet before pending checks run, so a burst of edits runs one.
+#define DEBOUNCE_MS 200
 
 // One header line without its "\r\n". Returns false at end of input.
 static bool read_header_line(FILE *in, char *buf, usize cap)
@@ -77,12 +80,31 @@ static void write_message(FILE *out, const char *body)
 	fflush(out);
 }
 
+static void write_replies(FILE *out, LspReplies replies)
+{
+	for (usize i = 0; i < replies.len; i++)
+		write_message(out, replies.items[i]);
+}
+
+// Whether no input arrives within DEBOUNCE_MS. Needs `in` unbuffered, or poll would miss what stdio holds.
+static bool input_quiet(FILE *in)
+{
+	struct pollfd p = {.fd = fileno(in), .events = POLLIN};
+	return poll(&p, 1, DEBOUNCE_MS) == 0;
+}
+
 i32 lsp_run(FILE *in, FILE *out)
 {
 	LspSession s __attribute__((cleanup(lsp_session_free)));
 	lsp_session_init(&s);
+	setvbuf(in, NULL, _IONBF, 0);
 
 	while (!s.exited) {
+		if (lsp_checks_pending(&s) && input_quiet(in)) {
+			arena_scratch(idle, 16 * 1024);
+			write_replies(out, lsp_idle(&s, &idle));
+		}
+
 		arena_scratch(a, 16 * 1024);
 		StrView body;
 		Result	r = read_message(in, &a, &body);
@@ -95,9 +117,7 @@ i32 lsp_run(FILE *in, FILE *out)
 		if (!r.value)
 			break; // the editor closed the stream without `exit`
 
-		LspReplies replies = lsp_handle(&s, &a, body);
-		for (usize i = 0; i < replies.len; i++)
-			write_message(out, replies.items[i]);
+		write_replies(out, lsp_handle(&s, &a, body));
 	}
 	return s.exited ? s.exit_code : (s.shutdown ? 0 : 1);
 }

@@ -50,6 +50,7 @@ void lsp_session_free(LspSession *s)
 		doc_free(&s->docs[i]);
 	free(s->docs);
 	free(s->root_uri);
+	lsp_published_free(s);
 	memset(s, 0, sizeof(*s));
 }
 
@@ -87,6 +88,7 @@ static Result doc_set_text(LspDocument *d, StrView text, i64 version)
 	d->text = copy;
 	d->text_len = text.len;
 	d->version = version;
+	d->check_pending = true;
 	return Ok(NULL);
 }
 
@@ -133,6 +135,11 @@ static void push_reply(Arena *a, LspReplies *out, const char *msg)
 		out->cap = cap;
 	}
 	out->items[out->len++] = msg;
+}
+
+void lsp_replies_push(Arena *a, LspReplies *out, const char *msg)
+{
+	push_reply(a, out, msg);
 }
 
 static void reply_result(Arena *a, LspReplies *out, const JsonValue *id, const char *result)
@@ -324,6 +331,8 @@ static Result on_did_save(Call *c)
 	const JsonValue *text = json_get(c->params, "text");
 	if (d && json_is(text, JSON_STRING))
 		return doc_set_text(d, text->str, d->version);
+	if (d)
+		d->check_pending = true;
 	return Ok(NULL);
 }
 

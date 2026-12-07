@@ -77,6 +77,20 @@ Result fs_remove_dir(const char *path)
 	return Ok(NULL);
 }
 
+Result fs_make_temp_dir(Arena *a, const char *prefix, const char **out)
+{
+	const char *tmp = getenv("TMPDIR");
+	if (!tmp || !*tmp) {
+		tmp = "/tmp";
+	}
+	char *path = rnstr_sprintf(a, "%s/%s-XXXXXX", tmp, prefix);
+	if (!mkdtemp(path)) {
+		return Err(ERR_DIR_CREATE, path);
+	}
+	*out = path;
+	return Ok(NULL);
+}
+
 static int by_name(const void *x, const void *y)
 {
 	return strcmp(*(const char *const *)x, *(const char *const *)y);

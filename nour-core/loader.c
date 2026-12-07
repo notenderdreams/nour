@@ -15,8 +15,9 @@ typedef Project *(*NourGetProjectFn)(void);
 Result compile_manifest(const char *src, const char *dest)
 {
 	arena_scratch(a, 512);
-	const char *cmd =
-		rnstr_sprintf(&a, "cc -shared -fPIC %s -o %s", sh_quote(&a, src), sh_quote(&a, dest));
+	const char *cmd = rnstr_sprintf(
+		&a, MANIFEST_CC " -shared -fPIC %s -o %s", sh_quote(&a, src), sh_quote(&a, dest)
+	);
 
 	i32 ret = system(cmd);
 	if (ret) {

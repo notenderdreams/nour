@@ -22,17 +22,18 @@
 #define MAX_INCLUDE_DEPTH 16
 
 typedef struct {
-	Arena	   *a;
-	FILE	   *out;
-	const char *project_name; // the Project declaration's name, once seen
-	const char *profiles; // `&a, &b, ` for every Profile declared so far
-	const char *current_banner; // section banner last written
-	bool		in_array; // inside a `{` ... `}` that spans lines
-	bool		in_path_array; // ... whose items are paths
-	char		last_ch; // last non-space character of that array so far
-	const char *mapped_file; // file the compiler assigns the next output line to
-	u32			mapped_line; // ... and its line number there
-	bool		at_line_start; // the output so far ends with a newline
+	Arena					*a;
+	FILE					*out;
+	const char				*project_name; // the Project declaration's name, once seen
+	const char				*profiles; // `&a, &b, ` for every Profile declared so far
+	const char				*current_banner; // section banner last written
+	bool					 in_array; // inside a `{` ... `}` that spans lines
+	bool					 in_path_array; // ... whose items are paths
+	char					 last_ch; // last non-space character of that array so far
+	const char				*mapped_file; // file the compiler assigns the next output line to
+	u32						 mapped_line; // ... and its line number there
+	bool					 at_line_start; // the output so far ends with a newline
+	const PreprocessOptions *opt;
 } Preprocessor;
 
 typedef struct {
@@ -424,9 +425,38 @@ static bool open_array(Preprocessor *pp, const Source *src, char *line)
 
 static Result preprocess_text(Preprocessor *pp, const Source *src, const char *text);
 
+static Result read_included(Preprocessor *pp, const char *file, const char **out)
+{
+	if (pp->opt->read) {
+		return pp->opt->read(pp->opt->ctx, file, out);
+	}
+	char *text = NULL;
+	Try(fs_read_file(pp->a, file, &text));
+	*out = text;
+	return Ok(NULL);
+}
+
+// An `#error` on `line_no` of `src`, so the compiler reports `message` there.
+static void emit_error_directive(Preprocessor *pp, const Source *src, u32 line_no, StrView message)
+{
+	map_line(pp, src, line_no);
+	strbuf_open(pp->a);
+	strbuf_append(pp->a, "#error \"");
+	for (usize i = 0; i < message.len; ++i) {
+		char c = message.data[i];
+		if (c == '"' || c == '\\') {
+			strbuf_putc(pp->a, '\\');
+		}
+		strbuf_putc(pp->a, c);
+	}
+	strbuf_append(pp->a, "\"\n");
+	emit(pp, strbuf_finish(pp->a));
+}
+
 /* `#include "path.nour"`: inlines that manifest. Returns false for any other
- * include, which is copied as C. */
-static bool include_manifest(Preprocessor *pp, const Source *src, StrView directive, Result *err)
+ * include, which is copied as C. `line_no` is the directive's line in `src`. */
+static bool
+include_manifest(Preprocessor *pp, const Source *src, StrView directive, u32 line_no, Result *err)
 {
 	StrView rest = sv_trim(sv_sub(directive, 8, directive.len - 8));
 	if (!sv_starts(rest, SV("\""))) {
@@ -464,10 +494,16 @@ static bool include_manifest(Preprocessor *pp, const Source *src, StrView direct
 				  .depth = src->depth + 1,
 	  };
 
-	char *text = NULL;
-	Result r = fs_read_file(a, file, &text);
+	const char *text = NULL;
+	Result r = read_included(pp, file, &text);
 	if (r.ok) {
 		r = preprocess_text(pp, &included, text);
+	} else if (pp->opt->include_errors_inline) {
+		result_free(&r);
+		r = Ok(NULL);
+		const char *msg =
+			rnstr_sprintf(a, "cannot read included manifest '%.*s'", (int)path.len, path.data);
+		emit_error_directive(pp, src, line_no, sv_fromc(msg));
 	}
 	*err = r;
 	return true;
@@ -486,7 +522,7 @@ static Result preprocess_line(Preprocessor *pp, const Source *src, char *line, u
 
 	Result err = Ok(NULL);
 	if (!pp->in_array && sv_starts(trimmed, SV("#include")) &&
-		include_manifest(pp, src, trimmed, &err)) {
+		include_manifest(pp, src, trimmed, line_no, &err)) {
 		return err;
 	}
 
@@ -542,10 +578,11 @@ static Result preprocess_text(Preprocessor *pp, const Source *src, const char *t
 
 /* ─── Entry points ─── */
 
-static Result preprocess_into(FILE *out, const char *source_name, const char *text)
+static Result
+preprocess_into(FILE *out, const char *source_name, const char *text, const PreprocessOptions *opt)
 {
 	arena_scratch(a, 64 * 1024);
-	Preprocessor pp = {.a = &a, .out = out, .profiles = "", .at_line_start = true};
+	Preprocessor pp = {.a = &a, .out = out, .profiles = "", .at_line_start = true, .opt = opt};
 	Source top = {
 			  .source_name	= source_name,
 			  .display_name = display_name_of(source_name),
@@ -556,21 +593,24 @@ static Result preprocess_into(FILE *out, const char *source_name, const char *te
 	attach_header(out);
 	Try(preprocess_text(&pp, &top, text));
 	if (!pp.project_name) {
+		if (opt->project_optional) {
+			return Ok(NULL);
+		}
 		return Err(ERR_NO_PROJECT, source_name);
 	}
 	attach_entrypoint(out, pp.project_name, pp.profiles);
 	return Ok(NULL);
 }
 
-// Runs the preprocessor into a malloc'd string the caller frees.
-static Result preprocess_to_string(const char *source_name, const char *text, char **out_text)
-{
+Result preprocess_manifest(
+	const char *source_name, const char *text, const PreprocessOptions *opt, char **out_text
+) {
 	usize size = 0;
 	FILE *out = open_memstream(out_text, &size);
 	if (!out) {
 		return Err(ERR_MEMORY_STREAM, strerror(errno));
 	}
-	Result r = preprocess_into(out, source_name, text);
+	Result r = preprocess_into(out, source_name, text, opt);
 	fclose(out); // finalizes *out_text
 	if (!r.ok) {
 		free(*out_text);
@@ -588,7 +628,7 @@ Result preprocess_str(const char *input_str, char **output_str)
 	if (!input_str[0]) {
 		return Err(ERR_NO_PROJECT, "<memory>");
 	}
-	Try(preprocess_to_string("<memory>", input_str, output_str));
+	Try(preprocess_manifest("<memory>", input_str, &(PreprocessOptions){0}, output_str));
 	return Ok(*output_str);
 }
 
@@ -597,7 +637,7 @@ Result preprocess_file(const char *input_path, char **out_text)
 	arena_scratch(a, 4096);
 	char *input = NULL;
 	Try(fs_read_file(&a, input_path, &input));
-	return preprocess_to_string(input_path, input, out_text);
+	return preprocess_manifest(input_path, input, &(PreprocessOptions){0}, out_text);
 }
 
 Result preprocess(const char *input_path, const char *output_path)
