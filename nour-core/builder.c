@@ -304,6 +304,99 @@ static const char *compile_flags(
 	return strbuf_finish(a);
 }
 
+/* ─── Compilation database ─── */
+
+static const char *json_escape(Arena *a, const char *s)
+{
+	strbuf_open(a);
+	for (; *s; ++s) {
+		unsigned char c = (unsigned char)*s;
+		if (c == '"' || c == '\\') {
+			strbuf_printf(a, "\\%c", c);
+		} else if (c < 0x20) {
+			strbuf_printf(a, "\\u%04x", c);
+		} else {
+			strbuf_printf(a, "%c", c);
+		}
+	}
+	return strbuf_finish(a);
+}
+
+static const char *
+compile_entries_path(Arena *a, const char *project_dir, const char *profile, const char *target)
+{
+	return rnstr_path(
+		a, config_include_dir(a, project_dir, profile, target), "compile_commands.json", NULL
+	);
+}
+
+// Merges every target's entries into <project>/compile_commands.json, for
+// editors and clangd. Each target keeps its own entries, so building one
+// target never drops the others'. Targets not built yet under this profile
+// are absent until they are.
+static Result write_compile_database(Arena *a, const Project *proj, const BuildEnv *env)
+{
+	usize count =
+		count_strings((const char **)proj->targets) + count_strings((const char **)proj->tests);
+	const char **parts = arena_alloc(a, (count ? count : 1) * sizeof(*parts));
+	usize n = 0;
+
+	void **lists[] = {proj->targets, proj->tests};
+	for (usize l = 0; l < 2; ++l) {
+		for (void **t = lists[l]; t && *t; ++t) {
+			const Target *target = *t;
+			const char *path =
+				compile_entries_path(a, env->project_dir, env->profile, target->name);
+			char *entries = NULL;
+			Result read = fs_read_file(a, path, &entries);
+			result_free(&read); // not built yet
+			if (read.ok && entries[0]) {
+				parts[n++] = entries;
+			}
+		}
+	}
+
+	strbuf_open(a);
+	strbuf_printf(a, "[\n");
+	for (usize i = 0; i < n; ++i) {
+		strbuf_printf(a, "%s%s", i ? ",\n" : "", parts[i]);
+	}
+	strbuf_printf(a, "\n]\n");
+	const char *content = strbuf_finish(a);
+	return write_if_changed(
+		a, rnstr_path(a, env->project_dir, "compile_commands.json", NULL), content
+	);
+}
+
+// Saves how each source of a target compiles, then refreshes the database.
+static Result record_compile_commands(
+	const Project *proj, const BuildEnv *env, const char *target, const char *flags,
+	const StrList *srcs
+) {
+	arena_scratch(a, 16 * 1024);
+
+	const char **entries = arena_alloc(&a, (srcs->count ? srcs->count : 1) * sizeof(*entries));
+	const char	*dir = json_escape(&a, env->project_dir);
+	for (usize i = 0; i < srcs->count; ++i) {
+		const char *src = srcs->items[i];
+		const char *command = rnstr_sprintf(&a, "%s -c %s%s", env->cc, sh_quote(&a, src), flags);
+		entries[i] = rnstr_sprintf(
+			 &a, "  {\"directory\": \"%s\", \"file\": \"%s\", \"command\": \"%s\"}", dir,
+			 json_escape(&a, src), json_escape(&a, command)
+		 );
+	}
+
+	strbuf_open(&a);
+	for (usize i = 0; i < srcs->count; ++i) {
+		strbuf_printf(&a, "%s%s", i ? ",\n" : "", entries[i]);
+	}
+	const char *content = strbuf_finish(&a);
+
+	const char *path = compile_entries_path(&a, env->project_dir, env->profile, target);
+	Try(write_if_changed(&a, path, content));
+	return write_compile_database(&a, proj, env);
+}
+
 /* ─── Linking ─── */
 
 static const char *lib_archive_prefix(const char *name)
@@ -453,6 +546,7 @@ static Result build_library(
 	};
 	// -fPIC for static libraries too: they may be linked into a shared one.
 	const char *flags = compile_flags(&a, env, lib->name, &inputs, trans, true);
+	Try(record_compile_commands(proj, env, lib->name, flags, &srcs));
 
 	CacheScope scope = cache_scope(env, CACHE_LIBRARY, lib->name);
 	CachedObjects objects;
@@ -528,6 +622,7 @@ static Result build_executable(
 		.mods	  = exe->mods,
 	};
 	const char *flags = compile_flags(&a, env, exe->name, &inputs, trans, false);
+	Try(record_compile_commands(proj, env, exe->name, flags, &srcs));
 
 	CacheScope scope = cache_scope(env, CACHE_EXECUTABLE, exe->name);
 	CachedObjects objects;
@@ -686,6 +781,7 @@ static Result build_test(
 		.mods	  = test_mods(&a, test, trans),
 	};
 	const char *flags = compile_flags(&a, env, test->name, &inputs, trans, false);
+	Try(record_compile_commands(proj, env, test->name, flags, &srcs));
 
 	CacheScope scope = cache_scope(env, CACHE_TEST, test->name);
 	CachedObjects objects;

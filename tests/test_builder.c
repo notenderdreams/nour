@@ -2,6 +2,7 @@
 #include "support.h"
 #include "builder.h"
 #include "cache.h"
+#include "fs.h"
 #include "nour.h"
 #include "types.h"
 
@@ -399,6 +400,38 @@ TEST(Builder, generated_config_header_and_profiles)
 	char run_cmd[600];
 	snprintf(run_cmd, sizeof(run_cmd), "\"%s\"", bin_path);
 	ASSERT_EQ(system(run_cmd), 0);
+}
+
+TEST(Builder, compile_commands_merge_every_built_target)
+{
+	TMPDIR_AUTO(td);
+	write_test_file(td.path, "src/one.c", "int main(void) { return 0; }\n");
+	write_test_file(td.path, "src/two.c", "int main(void) { return 0; }\n");
+
+	Executable one = {.kind = T_EXECUTABLE, .name = "one", .root = "src/one.c"};
+	Executable two = {.kind = T_EXECUTABLE, .name = "two", .root = "src/two.c"};
+	Project proj = {
+		   .name	  = "Db",
+		   .build_dir = "build",
+		   .targets	  = (void *[]){&one, &two, NULL},
+	   };
+
+	arena_scratch(a, 4096);
+	const char *db = rnstr_path(&a, td.path, "compile_commands.json", NULL);
+	char *text = NULL;
+
+	// One target built: only its sources are listed, so editors lose nothing else.
+	ASSERT_RESULT_OK(build_target(&proj, td.path, "one", "debug"));
+	ASSERT_RESULT_OK(fs_read_file(&a, db, &text));
+	ASSERT_TRUE(strstr(text, "src/one.c") != NULL);
+	ASSERT_TRUE(strstr(text, "src/two.c") == NULL);
+	ASSERT_TRUE(strstr(text, ".nour/config/debug/one") != NULL);
+
+	// Building the other adds its entries and keeps the first's.
+	ASSERT_RESULT_OK(build_target(&proj, td.path, "two", "debug"));
+	ASSERT_RESULT_OK(fs_read_file(&a, db, &text));
+	ASSERT_TRUE(strstr(text, "src/one.c") != NULL);
+	ASSERT_TRUE(strstr(text, "src/two.c") != NULL);
 }
 
 TEST(Builder, build_executable_with_static_library_dep)
