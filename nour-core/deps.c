@@ -1,6 +1,10 @@
 #include "deps.h"
 #include "arena.h"
 #include "error.h"
+#include "fs.h"
+#include "proc.h"
+
+#include <stdlib.h>
 #include <string.h>
 
 /* Safety valve for pathological graphs; recursion is bounded above by graph
@@ -412,5 +416,125 @@ Result deps_collect_transitive(
 		}
 	}
 
+	return Ok(NULL);
+}
+
+/* ─── System libraries ─── */
+
+// execv does not search PATH, so a bare name is looked up here.
+static const char *find_program(Arena *a, const char *name)
+{
+	const char *path = getenv("PATH");
+	if (strchr(name, '/') || !path) {
+		return name;
+	}
+	StrView rest = sv_fromc(path);
+	for (bool more = true; more;) {
+		StrView dir;
+		more = sv_split(rest, ':', &dir, &rest);
+		const char *candidate = rnstr_path(a, dir.len ? rnstr_sv_dup(a, dir) : ".", name, NULL);
+		if (fs_is_executable(candidate)) {
+			return candidate;
+		}
+	}
+	return name;
+}
+
+static const char **split_words(Arena *a, const char *text)
+{
+	usize n = 0;
+	for (const char *p = text; *p;) {
+		p += strspn(p, " \t\r\n");
+		if (*p) {
+			n++;
+			p += strcspn(p, " \t\r\n");
+		}
+	}
+
+	const char **words = arena_alloc(a, (n + 1) * sizeof(*words));
+	usize k = 0;
+	for (const char *p = text; *p;) {
+		p += strspn(p, " \t\r\n");
+		usize len = strcspn(p, " \t\r\n");
+		if (len) {
+			words[k++] = rnstr_sv_dup(a, (StrView){.data = p, .len = len});
+			p += len;
+		}
+	}
+	words[k] = NULL;
+	return words;
+}
+
+static char *read_and_remove(Arena *a, const char *path)
+{
+	char *text = NULL;
+	Result r = fs_read_file(a, path, &text);
+	result_free(&r);
+	r = fs_remove_file(path);
+	result_free(&r);
+	return text ? text : "";
+}
+
+// One pkg-config call: `flag` is --cflags or --libs.
+static Result pkg_config(
+	SystemLibs *libs, const char *target, const char *module, const char *flag, const char ***out
+) {
+	Arena *a = libs->arena;
+	const char *env_program = getenv("PKG_CONFIG");
+	const char *name = (env_program && env_program[0]) ? env_program : "pkg-config";
+	const char *argv[] = {find_program(a, name), flag, module, NULL};
+
+	Try(fs_create_dir(libs->work_dir));
+	ProcSpec spec = {
+		.argv	  = argv,
+		.out_path = fs_temp_path(a, rnstr_path(a, libs->work_dir, "pkg-config.out", NULL)),
+		.err_path = fs_temp_path(a, rnstr_path(a, libs->work_dir, "pkg-config.err", NULL)),
+	};
+	i32 pid = 0;
+	ProcExit exit = {0};
+	Try(proc_spawn(&spec, &pid));
+	Try(proc_wait(pid, &pid, &exit));
+	char *text = read_and_remove(a, spec.out_path);
+	char *err = read_and_remove(a, spec.err_path);
+
+	if (exit.signaled || exit.code == 127) {
+		return Err("cannot run '%s' for system library '%s' of '%s'", name, module, target);
+	}
+	if (exit.code != 0) {
+		err[strcspn(err, "\n")] = '\0';
+		return Err("system library '%s' of '%s': %s", module, target, err);
+	}
+	*out = split_words(a, text);
+	return Ok(NULL);
+}
+
+Result
+deps_system_lib(SystemLibs *libs, const char *target, const char *module, const SystemLib **out)
+{
+	for (usize i = 0; i < libs->count; ++i) {
+		if (strcmp(libs->items[i].module, module) == 0) {
+			*out = &libs->items[i];
+			return Ok(NULL);
+		}
+	}
+
+	SystemLib lib = {.module = rnstr_dup(libs->arena, module)};
+	Try(pkg_config(libs, target, module, "--cflags", &lib.cflags));
+	Try(pkg_config(libs, target, module, "--libs", &lib.libs));
+
+	if (libs->count == libs->cap) {
+		usize cap = libs->cap ? libs->cap * 2 : 8;
+		SystemLib *items = arena_alloc(libs->arena, cap * sizeof(*items));
+		if (!items) {
+			return Err(ERR_OUT_OF_MEMORY, (int)(cap * sizeof(*items)));
+		}
+		if (libs->count) {
+			memcpy(items, libs->items, libs->count * sizeof(*items));
+		}
+		libs->items = items;
+		libs->cap = cap;
+	}
+	libs->items[libs->count] = lib;
+	*out					 = &libs->items[libs->count++];
 	return Ok(NULL);
 }

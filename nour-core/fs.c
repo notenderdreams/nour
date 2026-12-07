@@ -22,6 +22,11 @@ bool fs_file_exists(const char *path)
 	return (stat(path, &st) == 0 && S_ISREG(st.st_mode));
 }
 
+bool fs_is_executable(const char *path)
+{
+	return fs_file_exists(path) && access(path, X_OK) == 0;
+}
+
 bool fs_dir_exists(const char *path)
 {
 	struct stat st;

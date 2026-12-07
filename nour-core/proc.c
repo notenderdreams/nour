@@ -39,6 +39,13 @@ static void exec_child(const ProcSpec *spec)
 		}
 		close(fd);
 	}
+	if (spec->err_path) {
+		i32 fd = open(spec->err_path, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+		if (fd < 0 || dup2(fd, STDERR_FILENO) < 0) {
+			_exit(127);
+		}
+		close(fd);
+	}
 	if (spec->report_path) {
 		i32 fd = open(spec->report_path, O_WRONLY | O_CREAT | O_TRUNC, 0644);
 		if (fd < 0 || dup2(fd, PROC_REPORT_FD) < 0) {

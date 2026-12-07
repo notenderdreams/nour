@@ -791,3 +791,161 @@ TEST(CLI, profile_in_an_included_file_is_found)
 	ASSERT_EQ(out.exit_code, 0);
 	ASSERT_STR_CONTAINS(out.stdout_str, "LEVEL=3");
 }
+
+/* A system library `greet` under <dir>/sys, as an installed one would be: a
+ * header and an archive, with flags the fake pkg-config hands out. Sets
+ * PKG_CONFIG, which run_cli passes on; the caller unsets it. */
+static FakePkgConfig install_greet(const char *dir, const char *extra_cflag)
+{
+	write_test_file(dir, "sys/greet.h", "int greet(void);\n");
+	write_test_file(dir, "sys/greet.c", "int greet(void) { return 42; }\n");
+	if (!run_sh("cd \"%s/sys\" && cc -c greet.c && ar rcs libgreet.a greet.o", dir))
+		abort();
+
+	arena_scratch(a, 4096);
+	FakePkgConfig p = fake_pkg_config(dir);
+	fake_pkg_module(
+		&p, "greet", rnstr_sprintf(&a, "-I%s/sys %s\n", dir, extra_cflag),
+		rnstr_sprintf(&a, "-L%s/sys -lgreet\n", dir)
+	);
+	setenv("PKG_CONFIG", p.path, 1);
+	return p;
+}
+
+static void write_greet_app(const char *dir, const char *cc)
+{
+	arena_scratch(a, 4096);
+	write_test_file(
+		dir, "project.nour",
+		rnstr_sprintf(
+			&a,
+			"Executable app = {\n    .sources = { \"src/*.c\" },\n"
+			"    .system = { \"greet\" },\n};\n"
+			"Project P = {\n    .cc = \"%s\",\n    .targets = { &app },\n};\n",
+			cc
+		)
+	);
+	write_test_file(
+		dir, "src/main.c",
+		"#include <stdio.h>\n#include <greet.h>\nint twice(void);\n"
+		"int main(void) { printf(\"greet=%d\\n\", twice()); return 0; }\n"
+	);
+	write_test_file(
+		dir, "src/twice.c", "#include <greet.h>\nint twice(void) { return 2 * greet(); }\n"
+	);
+}
+
+TEST(CLI, system_library_flags_reach_every_compile_and_the_link)
+{
+	TMPDIR_AUTO(td);
+	LoggingCc w = logging_cc(td.path);
+	install_greet(td.path, "-DHAS_GREET");
+	write_greet_app(td.path, w.cc);
+
+	CliOutput out;
+	ASSERT_TRUE(run_cli(td.path, "run", &out));
+	unsetenv("PKG_CONFIG");
+	ASSERT_EQ(out.exit_code, 0);
+	ASSERT_STR_CONTAINS(out.stdout_str, "greet=84");
+	ASSERT_EQ(cc_calls(&w).compiles, 2);
+	ASSERT_TRUE(every_call_has(&w, true, "-DHAS_GREET"));
+	ASSERT_TRUE(every_call_has(&w, false, "-lgreet"));
+}
+
+TEST(CLI, system_library_named_by_two_targets_is_queried_once)
+{
+	TMPDIR_AUTO(td);
+	FakePkgConfig p = install_greet(td.path, "");
+	write_test_file(
+		td.path, "project.nour",
+		"Library wrap = {\n    .type = SHARED,\n    .sources = { \"lib/*.c\" },\n"
+		"    .system = { \"greet\" },\n};\n"
+		"Executable app = {\n    .root = \"main.c\",\n    .deps = { &wrap },\n"
+		"    .system = { \"greet\" },\n};\n"
+		"Project P = {\n    .targets = { &wrap, &app },\n};\n"
+	);
+	write_test_file(
+		td.path, "lib/wrap.c", "#include <greet.h>\nint wrap(void) { return greet() + 1; }\n"
+	);
+	write_test_file(
+		td.path, "main.c",
+		"#include <stdio.h>\n#include <greet.h>\nint wrap(void);\n"
+		"int main(void) { printf(\"sum=%d\\n\", wrap() + greet()); return 0; }\n"
+	);
+
+	CliOutput out;
+	ASSERT_TRUE(run_cli(td.path, "run", &out));
+	unsetenv("PKG_CONFIG");
+	ASSERT_EQ(out.exit_code, 0);
+	ASSERT_STR_CONTAINS(out.stdout_str, "sum=85");
+	ASSERT_EQ(fake_pkg_calls(&p, "--cflags greet"), 1);
+	ASSERT_EQ(fake_pkg_calls(&p, "--libs greet"), 1);
+}
+
+TEST(CLI, project_without_system_libraries_never_runs_pkg_config)
+{
+	TMPDIR_AUTO(td);
+	write_test_file(
+		td.path, "project.nour",
+		"Executable app = {\n    .root = \"main.c\",\n};\n"
+		"Project P = {\n    .targets = { &app },\n};\n"
+	);
+	write_test_file(td.path, "main.c", "int main(void) { return 0; }\n");
+
+	setenv("PKG_CONFIG", "/nonexistent/pkg-config", 1);
+	CliOutput out;
+	ASSERT_TRUE(run_cli(td.path, "build", &out));
+	unsetenv("PKG_CONFIG");
+	ASSERT_EQ(out.exit_code, 0);
+}
+
+TEST(CLI, system_library_answer_change_recompiles_and_unchanged_does_not)
+{
+	TMPDIR_AUTO(td);
+	LoggingCc w = logging_cc(td.path);
+	FakePkgConfig p = install_greet(td.path, "-DLEVEL=1");
+	write_greet_app(td.path, w.cc);
+
+	CliOutput out;
+	ASSERT_TRUE(run_cli(td.path, "build", &out));
+	ASSERT_EQ(out.exit_code, 0);
+
+	remove(w.log);
+	ASSERT_TRUE(run_cli(td.path, "build", &out));
+	ASSERT_EQ(out.exit_code, 0);
+	ASSERT_EQ(cc_calls(&w).compiles, 0);
+	ASSERT_EQ(cc_calls(&w).links, 0);
+
+	arena_scratch(a, 4096);
+	fake_pkg_module(
+		&p, "greet", rnstr_sprintf(&a, "-I%s/sys -DLEVEL=2\n", td.path),
+		rnstr_sprintf(&a, "-L%s/sys -lgreet\n", td.path)
+	);
+	remove(w.log);
+	ASSERT_TRUE(run_cli(td.path, "build", &out));
+	unsetenv("PKG_CONFIG");
+	ASSERT_EQ(out.exit_code, 0);
+	ASSERT_EQ(cc_calls(&w).compiles, 2);
+	ASSERT_TRUE(every_call_has(&w, true, "-DLEVEL=2"));
+}
+
+TEST(CLI, test_target_builds_against_its_system_library)
+{
+	TMPDIR_AUTO(td);
+	install_greet(td.path, "");
+	write_test_file(
+		td.path, "project.nour",
+		"Test unit = {\n    .sources = { \"t.c\" },\n    .system = { \"greet\" },\n};\n"
+		"Project P = {\n    .tests = { &unit },\n};\n"
+	);
+	write_test_file(
+		td.path, "t.c",
+		"#include <nour/test.h>\n#include <greet.h>\nTEST(Greet, answers) { ASSERT_EQ(greet(), 42); }\n"
+	);
+
+	CliOutput out;
+	ASSERT_TRUE(run_cli(td.path, "test", &out));
+	unsetenv("PKG_CONFIG");
+	ASSERT_EQ(out.exit_code, 0);
+	ASSERT_STR_CONTAINS(out.stdout_str, "1 passed");
+}

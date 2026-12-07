@@ -29,6 +29,22 @@ typedef struct {
 
 CcCalls cc_calls(const LoggingCc *w);
 
+/* A pkg-config stand-in, chosen through PKG_CONFIG: logs each call as
+ * "<flag> <module>" and answers from files that fake_pkg_module writes. A
+ * module with no answer fails as pkg-config does. */
+typedef struct {
+	char path[600];
+	char log[600];
+	char dir[600];
+} FakePkgConfig;
+
+FakePkgConfig fake_pkg_config(const char *dir);
+void		  fake_pkg_module(
+			 const FakePkgConfig *p, const char *module, const char *cflags, const char *libs
+		 );
+// How many logged calls were exactly `call`, such as "--libs greet".
+usize fake_pkg_calls(const FakePkgConfig *p, const char *call);
+
 /* Whether at least one compile (or link, with `compiles` false) was logged and
  * every one of them carries `flag`. */
 bool every_call_has(const LoggingCc *w, bool compiles, const char *flag);

@@ -62,6 +62,58 @@ LoggingCc logging_cc(const char *dir)
 	return w;
 }
 
+FakePkgConfig fake_pkg_config(const char *dir)
+{
+	FakePkgConfig p;
+	snprintf(p.path, sizeof(p.path), "%s/fake-pkg-config.sh", dir);
+	snprintf(p.log, sizeof(p.log), "%s/pkg-config.log", dir);
+	snprintf(p.dir, sizeof(p.dir), "%s/pc", dir);
+
+	// The module name is the first word, so "greet >= 1.0" answers as greet.
+	char script[3600];
+	snprintf(
+		script, sizeof(script),
+		"#!/bin/sh\n"
+		"echo \"$*\" >> \"%s\"\n"
+		"mod=${2%%%% *}\n"
+		"f=\"%s/$mod.${1#--}\"\n"
+		"if [ -f \"$f\" ]; then cat \"$f\"; exit 0; fi\n"
+		"echo \"Package $mod was not found in the pkg-config search path.\" >&2\n"
+		"exit 1\n",
+		p.log, p.dir
+	);
+	write_test_file(dir, "fake-pkg-config.sh", script);
+	if (chmod(p.path, 0755))
+		abort();
+	return p;
+}
+
+void fake_pkg_module(
+	const FakePkgConfig *p, const char *module, const char *cflags, const char *libs
+) {
+	char name[300];
+	snprintf(name, sizeof(name), "%s.cflags", module);
+	write_test_file(p->dir, name, cflags);
+	snprintf(name, sizeof(name), "%s.libs", module);
+	write_test_file(p->dir, name, libs);
+}
+
+usize fake_pkg_calls(const FakePkgConfig *p, const char *call)
+{
+	FILE *f = fopen(p->log, "r");
+	if (!f)
+		return 0;
+	defer(fclose, f);
+
+	usize n = 0;
+	char line[1024];
+	while (fgets(line, sizeof(line), f)) {
+		line[strcspn(line, "\n")] = '\0';
+		n += strcmp(line, call) == 0;
+	}
+	return n;
+}
+
 CcCalls cc_calls(const LoggingCc *w)
 {
 	CcCalls c = {0};

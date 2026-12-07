@@ -44,6 +44,7 @@ struct Executable {
 	Module	   **mods;
 	const char **cflags;
 	const char **ldflags;
+	const char **system; // pkg-config modules, such as "zlib >= 1.2"
 	void	   **deps;
 };
 
@@ -59,6 +60,7 @@ struct Library {
 	const char **public_defines;
 	const char **cflags;
 	const char **ldflags;
+	const char **system; // pkg-config modules, such as "zlib >= 1.2"
 	void	   **deps;
 };
 
@@ -72,6 +74,7 @@ struct Test {
 	Module	   **mods;
 	const char **cflags;
 	const char **ldflags;
+	const char **system; // pkg-config modules, such as "zlib >= 1.2"
 	void	   **deps;
 	const char	*data;
 };

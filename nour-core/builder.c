@@ -226,6 +226,7 @@ typedef struct {
 	const char	  *project_dir; // absolute
 	const char	  *profile; // never empty
 	const Profile *declared; // the manifest's profile of that name, or NULL
+	SystemLibs	  *system; // pkg-config's answers so far in this build
 	char		   out_dir[96]; // <build_dir>/<profile>, relative to project_dir
 } BuildEnv;
 
@@ -238,6 +239,7 @@ static void build_env_init(
 	env->project_dir = project_dir;
 	env->profile = profile_name(profile);
 	env->declared = NULL;
+	env->system = NULL;
 	for (Profile **it = proj->profiles; it && *it; ++it) {
 		if (strcmp((*it)->name, env->profile) == 0) {
 			env->declared = *it;
@@ -272,6 +274,7 @@ typedef struct {
 	const char **defines;
 	const char **public_defines;
 	Module	   **mods;
+	const char **system_cflags; // of the target's own system libraries
 } CompileInputs;
 
 static void append_each(Arena *a, const char *format, const char **list)
@@ -345,11 +348,61 @@ static const char *compile_flags(
 	for (usize i = 0; i < trans->num_defines; ++i) {
 		append_defines(a, &trans->public_defines[i], 1);
 	}
+	for (const char **f = in->system_cflags; f && *f; ++f) {
+		strbuf_printf(a, " %s", sh_quote(a, *f));
+	}
 	append_profile_flags(a, env);
 	if (position_independent) {
 		strbuf_printf(a, " -fPIC");
 	}
 	return strbuf_finish(a);
+}
+
+/* ─── System libraries ─── */
+
+// What a target's own system libraries add, each list NULL-terminated.
+typedef struct {
+	const char **cflags;
+	const char **libs;
+} SystemFlags;
+
+static void copy_words(const char **dst, usize *n, const char **words)
+{
+	for (; words && *words; ++words) {
+		dst[(*n)++] = *words;
+	}
+}
+
+static Result system_flags(
+	Arena *a, const BuildEnv *env, const char *target, const char **modules, SystemFlags *out
+) {
+	usize count = count_strings(modules);
+	const SystemLib **libs = arena_alloc(a, (count ? count : 1) * sizeof(*libs));
+	usize num_libs = 0, num_cflags = 0, num_link = 0;
+	for (usize i = 0; i < count; ++i) {
+		const SystemLib *lib = NULL;
+		Try(deps_system_lib(env->system, target, modules[i], &lib));
+		bool seen = false;
+		for (usize j = 0; j < num_libs && !seen; ++j) {
+			seen = libs[j] == lib;
+		}
+		if (!seen) {
+			libs[num_libs++] = lib;
+			num_cflags += count_strings(lib->cflags);
+			num_link += count_strings(lib->libs);
+		}
+	}
+
+	out->cflags = arena_alloc(a, (num_cflags + 1) * sizeof(*out->cflags));
+	out->libs = arena_alloc(a, (num_link + 1) * sizeof(*out->libs));
+	usize nc = 0, nl = 0;
+	for (usize i = 0; i < num_libs; ++i) {
+		copy_words(out->cflags, &nc, libs[i]->cflags);
+		copy_words(out->libs, &nl, libs[i]->libs);
+	}
+	out->cflags[nc] = NULL;
+	out->libs[nl] = NULL;
+	return Ok(NULL);
 }
 
 /* ─── Compilation database ─── */
@@ -496,6 +549,7 @@ typedef struct {
 	const char	*driver_args;
 	const char	*flags;
 	const char **ldflags; // the target's own
+	const char **system_libs; // the target's own system libraries' link flags
 } LinkRequest;
 
 // Links a target, or reuses the stored result of an identical link.
@@ -507,25 +561,25 @@ static Result link_target(
 	// objects that reference them (GNU ld resolves left to right).
 	strbuf_open(a);
 	append_each(a, " %s", req->ldflags);
+	for (const char **f = req->system_libs; f && *f; ++f) {
+		strbuf_printf(a, " %s", sh_quote(a, *f));
+	}
 	append_dep_linkargs(a, env, trans);
 	const char **profile_ldflags = env->declared ? env->declared->ldflags : NULL;
 	append_each(a, " %s", profile_ldflags);
 	const char *args = strbuf_finish(a);
 
 	// Every ldflag, in command order, so files they name are hashed.
-	usize own = count_strings(req->ldflags);
-	usize inherited = own + trans->num_ldflags;
-	usize num_ldflags = inherited + count_strings(profile_ldflags);
-	const char **ldflags = arena_alloc(a, num_ldflags * sizeof(*ldflags));
-	for (usize i = 0; i < num_ldflags; ++i) {
-		if (i < own) {
-			ldflags[i] = req->ldflags[i];
-		} else if (i < inherited) {
-			ldflags[i] = trans->ldflags[i - own];
-		} else {
-			ldflags[i] = profile_ldflags[i - inherited];
-		}
+	usize num_ldflags = count_strings(req->ldflags) + count_strings(req->system_libs) +
+						trans->num_ldflags + count_strings(profile_ldflags);
+	const char **ldflags = arena_alloc(a, (num_ldflags ? num_ldflags : 1) * sizeof(*ldflags));
+	usize n = 0;
+	copy_words(ldflags, &n, req->ldflags);
+	copy_words(ldflags, &n, req->system_libs);
+	for (usize i = 0; i < trans->num_ldflags; ++i) {
+		ldflags[n++] = trans->ldflags[i];
 	}
+	copy_words(ldflags, &n, profile_ldflags);
 
 	usize num_deps = trans->num_static_libs + trans->num_shared_libs;
 	const char **dep_outputs = arena_alloc(a, num_deps * sizeof(*dep_outputs));
@@ -588,6 +642,8 @@ static Result build_library(
 		return Err(ERR_TARGET_ZERO_SOURCES, lib->name);
 	}
 
+	SystemFlags sys;
+	Try(system_flags(&a, env, lib->name, lib->system, &sys));
 	CompileInputs inputs = {
 		.cflags			 = lib->cflags,
 		.includes		 = lib->includes,
@@ -595,6 +651,7 @@ static Result build_library(
 		.defines		 = lib->defines,
 		.public_defines	 = lib->public_defines,
 		.mods			 = lib->mods,
+		.system_cflags	 = sys.cflags,
 	};
 	// -fPIC for static libraries too: they may be linked into a shared one.
 	const char *flags = compile_flags(&a, env, lib->name, &inputs, trans, true);
@@ -620,6 +677,7 @@ static Result build_library(
 			.driver_args = driver_args,
 			.flags		 = flags,
 			.ldflags	 = lib->ldflags,
+			.system_libs = sys.libs,
 		};
 		return link_and_commit(&a, env, &scope, &req, &objects, trans);
 	}
@@ -668,11 +726,14 @@ static Result build_executable(
 		return Err(ERR_TARGET_ZERO_SOURCES, exe->name);
 	}
 
+	SystemFlags sys;
+	Try(system_flags(&a, env, exe->name, exe->system, &sys));
 	CompileInputs inputs = {
-		.cflags	  = exe->cflags,
-		.includes = exe->includes,
-		.defines  = exe->defines,
-		.mods	  = exe->mods,
+		.cflags		   = exe->cflags,
+		.includes	   = exe->includes,
+		.defines	   = exe->defines,
+		.mods		   = exe->mods,
+		.system_cflags = sys.cflags,
 	};
 	const char *flags = compile_flags(&a, env, exe->name, &inputs, trans, false);
 	Try(record_compile_commands(proj, env, exe->name, flags, &srcs));
@@ -687,6 +748,7 @@ static Result build_executable(
 		.driver_args = "",
 		.flags		 = flags,
 		.ldflags	 = exe->ldflags,
+		.system_libs = sys.libs,
 	};
 	return link_and_commit(&a, env, &scope, &req, &objects, trans);
 }
@@ -828,11 +890,14 @@ static Result build_test(
 		Try(strlist_push(&a, &srcs, files.items[i]));
 	}
 
+	SystemFlags sys;
+	Try(system_flags(&a, env, test->name, test->system, &sys));
 	CompileInputs inputs = {
-		.cflags	  = test->cflags,
-		.includes = test->includes,
-		.defines  = test->defines,
-		.mods	  = test_mods(&a, test, trans),
+		.cflags		   = test->cflags,
+		.includes	   = test->includes,
+		.defines	   = test->defines,
+		.mods		   = test_mods(&a, test, trans),
+		.system_cflags = sys.cflags,
 	};
 	const char *flags = compile_flags(&a, env, test->name, &inputs, trans, false);
 	Try(record_compile_commands(proj, env, test->name, flags, &srcs));
@@ -871,6 +936,7 @@ static Result build_test(
 			 .driver_args = "",
 			 .flags		  = flags,
 			 .ldflags	  = test->ldflags,
+			 .system_libs = sys.libs,
 		 };
 		Try(link_target(&a, env, &scope, &req, &one, trans, &artifacts[i]));
 		reused += artifacts[i].reused;
@@ -974,6 +1040,8 @@ Result build_target(
 	CacheLock lock __attribute__((cleanup(cache_unlock))) = CACHE_LOCK_NONE;
 	BuildEnv env;
 	Try(begin_build(&a, proj, project_dir, profile, abs_dir, &lock, &env));
+	SystemLibs system = {.arena = &a, .work_dir = rnstr_path(&a, abs_dir, ".nour", NULL)};
+	env.system = &system;
 
 	DepPlan plan = {0};
 	Try(deps_resolve(proj, target_name, &a, &plan));
@@ -994,6 +1062,8 @@ Result build_tests(
 	CacheLock lock __attribute__((cleanup(cache_unlock))) = CACHE_LOCK_NONE;
 	BuildEnv env;
 	Try(begin_build(&a, proj, project_dir, profile, abs_dir, &lock, &env));
+	SystemLibs system = {.arena = &a, .work_dir = rnstr_path(&a, abs_dir, ".nour", NULL)};
+	env.system = &system;
 
 	bool found = false;
 	for (void **t = proj->tests; *t; ++t) {
