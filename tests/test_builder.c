@@ -460,6 +460,23 @@ static bool log_has_overlap(Arena *a, const char *log)
 	return text && strstr(text, "start\nstart\n") != NULL;
 }
 
+// The most compiles the log shows running at once.
+static usize log_max_running(Arena *a, const char *log)
+{
+	char *text = NULL;
+	Result r = fs_read_file(a, log, &text);
+	result_free(&r);
+	usize running = 0, most = 0;
+	for (const char *line = text; line && *line; line = strchr(line, '\n') + 1) {
+		if (strncmp(line, "start", 5) == 0) {
+			most = ++running > most ? running : most;
+		} else {
+			running--;
+		}
+	}
+	return most;
+}
+
 static void write_four_sources(const char *dir)
 {
 	write_test_file(
@@ -535,6 +552,105 @@ TEST(Builder, one_failing_source_lets_the_others_finish_and_be_kept)
 	char run[600];
 	snprintf(run, sizeof(run), "\"%s/build/debug/app\"", td.path);
 	ASSERT_EQ(system(run), 0);
+}
+
+// Two static libraries and an app using both, one source each.
+#define THREE_TARGETS(dir, cc_)                                                         \
+	write_test_file((dir), "one/one.c", "int one(void) { return 1; }\n");               \
+	write_test_file((dir), "two/two.c", "int two(void) { return 2; }\n");               \
+	write_test_file(                                                                    \
+		(dir), "src/main.c",                                                            \
+		"int one(void); int two(void);\nint main(void) { return one() + two() - 3; }\n" \
+	);                                                                                  \
+	Library one = {                                                                     \
+		.kind	 = T_LIBRARY,                                                           \
+		.name	 = "one",                                                               \
+		.type	 = STATIC,                                                              \
+		.sources = (const char *[]){"one/*.c", NULL},                                   \
+	};                                                                                  \
+	Library two = {                                                                     \
+		.kind	 = T_LIBRARY,                                                           \
+		.name	 = "two",                                                               \
+		.type	 = STATIC,                                                              \
+		.sources = (const char *[]){"two/*.c", NULL},                                   \
+	};                                                                                  \
+	Executable app = {                                                                  \
+		.kind = T_EXECUTABLE,                                                           \
+		.name = "app",                                                                  \
+		.root = "src/main.c",                                                           \
+		.deps = (void *[]){&one, &two, NULL},                                           \
+	};                                                                                  \
+	Project proj = {                                                                    \
+		.name	   = "Pool",                                                            \
+		.cc		   = (cc_),                                                             \
+		.build_dir = "build",                                                           \
+		.targets   = (void *[]){&one, &two, &app, NULL},                                \
+	}
+
+TEST(Builder, compiles_of_different_targets_share_the_job_limit)
+{
+	arena_scratch(a, 4096);
+	char cc[512], log[512];
+
+	for (u32 jobs = 1; jobs <= 4; jobs += 3) {
+		TMPDIR_AUTO(td);
+		write_slow_cc(td.path, cc, sizeof(cc), log, sizeof(log));
+		THREE_TARGETS(td.path, cc);
+
+		build_set_jobs(jobs);
+		Result r = build_target(&proj, td.path, "app", "debug");
+		build_set_jobs(0);
+		ASSERT_RESULT_OK(r);
+
+		// Each target has one source, so only compiles across targets can overlap.
+		ASSERT_EQ(log_has_overlap(&a, log), jobs > 1);
+		ASSERT_EQ(run_built(td.path, "build/debug/app"), 0);
+	}
+}
+
+TEST(Builder, job_limit_holds_across_targets)
+{
+	arena_scratch(a, 4096);
+	TMPDIR_AUTO(td);
+	char cc[512], log[512];
+	write_slow_cc(td.path, cc, sizeof(cc), log, sizeof(log));
+	THREE_TARGETS(td.path, cc);
+	write_test_file(td.path, "one/one_b.c", "int one_b(void) { return 0; }\n");
+	write_test_file(td.path, "two/two_b.c", "int two_b(void) { return 0; }\n");
+
+	build_set_jobs(3);
+	Result r = build_target(&proj, td.path, "app", "debug");
+	build_set_jobs(0);
+	ASSERT_RESULT_OK(r);
+
+	// Five sources, no target with three of its own: the limit is filled, never passed.
+	ASSERT_EQ(log_max_running(&a, log), 3);
+	ASSERT_EQ(run_built(td.path, "build/debug/app"), 0);
+}
+
+TEST(Builder, compile_error_in_one_target_links_nothing_and_keeps_the_rest)
+{
+	TMPDIR_AUTO(td);
+	LoggingCc w = logging_cc(td.path);
+	THREE_TARGETS(td.path, w.cc);
+	write_test_file(td.path, "one/one.c", "int one(void) { return oops; }\n");
+
+	build_set_jobs(4);
+	Result	bad;
+	CcCalls failed = build_calls(&proj, td.path, &w, &bad);
+	ASSERT_FALSE(bad.ok);
+	result_free(&bad);
+	ASSERT_EQ(failed.links, 0);
+
+	// Every other target's source was compiled and stored, so the fix rebuilds one file.
+	write_test_file(td.path, "one/one.c", "int one(void) { return 1; }\n");
+	Result	good;
+	CcCalls fixed = build_calls(&proj, td.path, &w, &good);
+	build_set_jobs(0);
+	ASSERT_RESULT_OK(good);
+	ASSERT_EQ(fixed.compiles, 1);
+	ASSERT_EQ(fixed.links, 1);
+	ASSERT_EQ(run_built(td.path, "build/debug/app"), 0);
 }
 
 TEST(Builder, sources_sharing_a_stem_compile_together)

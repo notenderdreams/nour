@@ -110,9 +110,14 @@ static void draw_tree(ActiveCompile *active, usize count)
 	}
 }
 
-static void
-compiling(const char *target, usize done, usize total, ActiveCompile *active, usize count)
+static void compiling(usize done, usize total, ActiveCompile *active, usize count)
 {
+	// Each target is a top directory of the tree, so equal paths of two targets stay apart.
+	arena_scratch(a, 4096);
+	for (usize i = 0; i < count; ++i) {
+		active[i].path = rnstr_sprintf(&a, "%s/%s", active[i].target, active[i].path);
+	}
+
 	clear_live();
 	printf("\033[?7l"); // long lines are cut, not wrapped, so `drawn` stays true
 	// The header already ends in a blank line.
@@ -121,7 +126,7 @@ compiling(const char *target, usize done, usize total, ActiveCompile *active, us
 		drawn++;
 	}
 	printf(
-		"  %s%-16s%s %s%zu/%zu  %.1fs%s\n", th.bold, target, th.reset, th.dim, done, total,
+		"  %s%-16s%s %s%zu/%zu  %.1fs%s\n", th.bold, "compiling", th.reset, th.dim, done, total,
 		(time_ms() - target_started) / 1000.0, th.reset
 	);
 	drawn++;
