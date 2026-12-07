@@ -962,11 +962,14 @@ static Result build_planned(const Project *proj, const BuildEnv *env, const DepP
 Result build_target(
 	const Project *proj, const char *project_dir, const char *target_name, const char *profile
 ) {
+	arena_scratch(a, 1024);
 	if (!proj->targets) {
-		return Ok(NULL);
+		// Nothing to build, but a mistyped profile is still an error.
+		BuildEnv env;
+		build_env_init(&env, proj, project_dir, profile, NULL);
+		return check_profile(&a, proj, &env);
 	}
 
-	arena_scratch(a, 1024);
 	char abs_dir[PATH_MAX];
 	CacheLock lock __attribute__((cleanup(cache_unlock))) = CACHE_LOCK_NONE;
 	BuildEnv env;

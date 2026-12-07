@@ -753,3 +753,20 @@ TEST(CLI, nour_test_applies_the_profile)
 	ASSERT_EQ(out.exit_code, 0);
 	ASSERT_STR_CONTAINS(out.stdout_str, "1 passed");
 }
+
+TEST(CLI, unknown_profile_fails_in_a_project_without_targets)
+{
+	TMPDIR_AUTO(td);
+	write_test_file(
+		td.path, "project.nour",
+		"Profile fast = {\n    .defines = { \"LEVEL=3\" },\n};\n"
+		"Test unit = {\n    .sources = { \"t.c\" },\n};\n"
+		"Project Prof = {\n    .tests = { &unit },\n    .profiles = { &fast },\n};\n"
+	);
+	write_test_file(td.path, "t.c", "#include <nour/test.h>\nTEST(A, b) {}\n");
+
+	CliOutput out;
+	ASSERT_TRUE(run_cli(td.path, "build -p fsat", &out));
+	ASSERT_TRUE(out.exit_code != 0);
+	ASSERT_STR_CONTAINS(out.stderr_str, "unknown profile 'fsat'");
+}
