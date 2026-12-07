@@ -84,6 +84,26 @@ CcCalls cc_calls(const LoggingCc *w)
 	return c;
 }
 
+bool every_call_has(const LoggingCc *w, bool compiles, const char *flag)
+{
+	FILE *f = fopen(w->log, "r");
+	if (!f)
+		return false;
+	defer(fclose, f);
+
+	usize seen = 0;
+	char line[4096];
+	while (fgets(line, sizeof(line), f)) {
+		bool is_compile = strstr(line, " -c ") || strncmp(line, "-c ", 3) == 0;
+		if (is_compile != compiles)
+			continue;
+		if (!strstr(line, flag))
+			return false;
+		seen++;
+	}
+	return seen > 0;
+}
+
 /* Builds once and reports only the compiler calls made by that build. */
 CcCalls build_calls(const Project *proj, const char *dir, const LoggingCc *w, Result *res)
 {

@@ -184,18 +184,6 @@ static Result collect_target_sources(
 	return Ok(NULL);
 }
 
-static void append_profile_flags(Arena *a, const char *profile)
-{
-	const char *p = profile_name(profile);
-	if (strcmp(p, "debug") == 0) {
-		strbuf_printf(a, " -g");
-	} else if (strcmp(p, "release") == 0) {
-		strbuf_printf(a, " -O2 -DNDEBUG");
-	}
-	// Named custom profiles carry no implicit toolchain flags; they surface
-	// through the NOUR_PROFILE_<NAME> macro in <nour/config.h> only.
-}
-
 /* ─── Per-build context ─── */
 
 static const BuildEvents *build_events;
@@ -233,11 +221,12 @@ static void target_end(const char *target, const CachedObjects *objects, const c
 }
 
 typedef struct {
-	const char *cc;
-	const char *compiler_id;
-	const char *project_dir; // absolute
-	const char *profile; // never empty
-	char		out_dir[96]; // <build_dir>/<profile>, relative to project_dir
+	const char	  *cc;
+	const char	  *compiler_id;
+	const char	  *project_dir; // absolute
+	const char	  *profile; // never empty
+	const Profile *declared; // the manifest's profile of that name, or NULL
+	char		   out_dir[96]; // <build_dir>/<profile>, relative to project_dir
 } BuildEnv;
 
 static void build_env_init(
@@ -248,6 +237,13 @@ static void build_env_init(
 	env->compiler_id = compiler_id;
 	env->project_dir = project_dir;
 	env->profile = profile_name(profile);
+	env->declared = NULL;
+	for (Profile **it = proj->profiles; it && *it; ++it) {
+		if (strcmp((*it)->name, env->profile) == 0) {
+			env->declared = *it;
+			break;
+		}
+	}
 	// Outputs live under <build_dir>/<profile> so profiles never collide.
 	project_out_dir(env->out_dir, sizeof(env->out_dir), proj, env->profile);
 }
@@ -308,6 +304,21 @@ static void append_defines(Arena *a, const char **defines, usize count)
 	}
 }
 
+static void append_profile_flags(Arena *a, const BuildEnv *env)
+{
+	// A declared profile replaces the built-in flags of the same name.
+	if (env->declared) {
+		append_each(a, " %s", env->declared->cflags);
+		append_defines(a, env->declared->defines, count_strings(env->declared->defines));
+	} else if (strcmp(env->profile, "debug") == 0) {
+		strbuf_printf(a, " -g");
+	} else if (strcmp(env->profile, "release") == 0) {
+		strbuf_printf(a, " -O2 -DNDEBUG");
+	}
+	// Undeclared custom profiles carry no flags; they surface only through the
+	// NOUR_PROFILE_<NAME> macro in <nour/config.h>.
+}
+
 static const char *compile_flags(
 	Arena *a, const BuildEnv *env, const char *target, const CompileInputs *in,
 	const DepTransitive *trans, bool position_independent
@@ -334,7 +345,7 @@ static const char *compile_flags(
 	for (usize i = 0; i < trans->num_defines; ++i) {
 		append_defines(a, &trans->public_defines[i], 1);
 	}
-	append_profile_flags(a, env->profile);
+	append_profile_flags(a, env);
 	if (position_independent) {
 		strbuf_printf(a, " -fPIC");
 	}
@@ -497,13 +508,23 @@ static Result link_target(
 	strbuf_open(a);
 	append_each(a, " %s", req->ldflags);
 	append_dep_linkargs(a, env, trans);
+	const char **profile_ldflags = env->declared ? env->declared->ldflags : NULL;
+	append_each(a, " %s", profile_ldflags);
 	const char *args = strbuf_finish(a);
 
+	// Every ldflag, in command order, so files they name are hashed.
 	usize own = count_strings(req->ldflags);
-	usize num_ldflags = own + trans->num_ldflags;
+	usize inherited = own + trans->num_ldflags;
+	usize num_ldflags = inherited + count_strings(profile_ldflags);
 	const char **ldflags = arena_alloc(a, num_ldflags * sizeof(*ldflags));
 	for (usize i = 0; i < num_ldflags; ++i) {
-		ldflags[i] = (i < own) ? req->ldflags[i] : trans->ldflags[i - own];
+		if (i < own) {
+			ldflags[i] = req->ldflags[i];
+		} else if (i < inherited) {
+			ldflags[i] = trans->ldflags[i - own];
+		} else {
+			ldflags[i] = profile_ldflags[i - inherited];
+		}
 	}
 
 	usize num_deps = trans->num_static_libs + trans->num_shared_libs;
@@ -870,6 +891,25 @@ static Result build_test(
 
 /* ─── Entry points ─── */
 
+/* A project that declares profiles has named every one it means, so any other
+ * name is a typo. */
+static Result check_profile(Arena *a, const Project *proj, const BuildEnv *env)
+{
+	if (!proj->profiles || !proj->profiles[0] || env->declared ||
+		strcmp(env->profile, "debug") == 0 || strcmp(env->profile, "release") == 0) {
+		return Ok(NULL);
+	}
+
+	strbuf_open(a);
+	strbuf_printf(a, "debug, release");
+	for (Profile **it = proj->profiles; *it; ++it) {
+		if (strcmp((*it)->name, "debug") && strcmp((*it)->name, "release")) {
+			strbuf_printf(a, ", %s", (*it)->name);
+		}
+	}
+	return Err(ERR_UNKNOWN_PROFILE, env->profile, strbuf_finish(a));
+}
+
 /* What every build shares: a checked profile, an absolute project directory, the
  * cache lock and the identified compiler. `abs_dir` holds the directory. */
 static Result begin_build(
@@ -888,11 +928,13 @@ static Result begin_build(
 		snprintf(abs_dir, PATH_MAX, "%s", project_dir);
 	}
 
+	build_env_init(env, proj, abs_dir, profile, NULL);
+	Try(check_profile(a, proj, env));
+
 	// Held for the whole build so `nour gc` cannot run under it.
 	Try(cache_lock_build(abs_dir, lock));
 
 	// The compiler is identified once for the whole build.
-	build_env_init(env, proj, abs_dir, profile, NULL);
 	Try(cache_compiler_id(a, env->cc, &env->compiler_id));
 	return fs_create_dir(rnstr_path(a, abs_dir, env->out_dir, NULL));
 }
@@ -920,11 +962,14 @@ static Result build_planned(const Project *proj, const BuildEnv *env, const DepP
 Result build_target(
 	const Project *proj, const char *project_dir, const char *target_name, const char *profile
 ) {
+	arena_scratch(a, 1024);
 	if (!proj->targets) {
-		return Ok(NULL);
+		// Nothing to build, but a mistyped profile is still an error.
+		BuildEnv env;
+		build_env_init(&env, proj, project_dir, profile, NULL);
+		return check_profile(&a, proj, &env);
 	}
 
-	arena_scratch(a, 1024);
 	char abs_dir[PATH_MAX];
 	CacheLock lock __attribute__((cleanup(cache_unlock))) = CACHE_LOCK_NONE;
 	BuildEnv env;

@@ -612,3 +612,182 @@ TEST(CLITest, run_sets_manifest_dir)
 	ASSERT_EQ(out.exit_code, 0);
 	ASSERT_STR_CONTAINS(out.stdout_str, "ROOT=/");
 }
+
+// A shared library and an app that prints what the profile defined for each.
+// `profiles` holds the Profile declarations, which Nour finds without a list.
+static void write_profile_project(const char *dir, const char *cc, const char *profiles)
+{
+	arena_scratch(a, 4096);
+	write_test_file(
+		dir, "project.nour",
+		rnstr_sprintf(
+			&a,
+			"%s"
+			"Library val = {\n    .type = SHARED,\n    .sources = { \"lib/*.c\" },\n};\n"
+			"Executable app = {\n    .root = \"main.c\",\n    .deps = { &val },\n};\n"
+			"Project Prof = {\n    .cc = \"%s\",\n    .targets = { &val, &app },\n"
+			"};\n",
+			profiles, cc
+		)
+	);
+	write_test_file(
+		dir, "lib/val.c",
+		"#ifndef LEVEL\n#define LEVEL 0\n#endif\nint val(void) { return LEVEL; }\n"
+	);
+	write_test_file(
+		dir, "main.c",
+		"#include <stdio.h>\nint val(void);\n"
+		"int main(void) {\n#ifdef NDEBUG\n  printf(\"ndebug \");\n#endif\n"
+		"#ifdef FROM_CFLAGS\n  printf(\"cflags \");\n#endif\n"
+		"  printf(\"LEVEL=%d\\n\", val()); return 0; }\n"
+	);
+}
+
+#define FAST_PROFILE(level)                                    \
+	"Profile fast = {\n    .cflags = { \"-DFROM_CFLAGS\" },\n" \
+	"    .ldflags = { \"-L.\" },\n"                            \
+	"    .defines = { \"LEVEL=" level "\" },\n};\n"
+
+TEST(CLI, declared_profile_reaches_every_compile_and_link)
+{
+	TMPDIR_AUTO(td);
+	LoggingCc w = logging_cc(td.path);
+	write_profile_project(td.path, w.cc, FAST_PROFILE("3"));
+
+	CliOutput out;
+	ASSERT_TRUE(run_cli(td.path, "run -p fast", &out));
+	ASSERT_EQ(out.exit_code, 0);
+	ASSERT_STR_CONTAINS(out.stdout_str, "cflags LEVEL=3");
+	ASSERT_TRUE(every_call_has(&w, true, "-DFROM_CFLAGS"));
+	// Both the shared library and the app link with the profile's ldflags.
+	ASSERT_EQ(cc_calls(&w).links, 2);
+	ASSERT_TRUE(every_call_has(&w, false, "-L."));
+}
+
+TEST(CLI, declared_release_replaces_the_built_in_flags)
+{
+	TMPDIR_AUTO(td);
+	LoggingCc w = logging_cc(td.path);
+	write_profile_project(
+		td.path, w.cc, "Profile release = {\n    .defines = { \"LEVEL=9\" },\n};\n"
+	);
+
+	CliOutput out;
+	ASSERT_TRUE(run_cli(td.path, "run --release", &out));
+	ASSERT_EQ(out.exit_code, 0);
+	ASSERT_STR_CONTAINS(out.stdout_str, "LEVEL=9");
+	ASSERT_TRUE(strstr(out.stdout_str, "ndebug") == NULL);
+
+	arena_scratch(a);
+	char *log = NULL;
+	ASSERT_RESULT_OK(fs_read_file(&a, w.log, &log));
+	ASSERT_TRUE(strstr(log, "-O2") == NULL);
+}
+
+TEST(CLI, editing_a_profile_recompiles_and_switching_back_does_not)
+{
+	TMPDIR_AUTO(td);
+	LoggingCc w = logging_cc(td.path);
+	write_profile_project(td.path, w.cc, FAST_PROFILE("3"));
+
+	CliOutput out;
+	ASSERT_TRUE(run_cli(td.path, "build -p fast", &out));
+	ASSERT_EQ(out.exit_code, 0);
+
+	write_profile_project(td.path, w.cc, FAST_PROFILE("4"));
+	remove(w.log);
+	ASSERT_TRUE(run_cli(td.path, "run -p fast", &out));
+	ASSERT_EQ(out.exit_code, 0);
+	ASSERT_STR_CONTAINS(out.stdout_str, "LEVEL=4");
+	ASSERT_EQ(cc_calls(&w).compiles, 2);
+
+	// Both earlier builds are cached, so switching between them compiles nothing.
+	ASSERT_TRUE(run_cli(td.path, "build", &out));
+	ASSERT_EQ(out.exit_code, 0);
+	write_profile_project(td.path, w.cc, FAST_PROFILE("3"));
+	remove(w.log);
+	ASSERT_TRUE(run_cli(td.path, "run -p fast", &out));
+	ASSERT_EQ(out.exit_code, 0);
+	ASSERT_STR_CONTAINS(out.stdout_str, "LEVEL=3");
+	ASSERT_EQ(cc_calls(&w).compiles, 0);
+}
+
+TEST(CLI, unknown_profile_fails_only_when_profiles_are_declared)
+{
+	TMPDIR_AUTO(td);
+	LoggingCc w = logging_cc(td.path);
+	write_profile_project(
+		td.path, w.cc,
+		FAST_PROFILE("3") "Profile release = {\n    .defines = { \"LEVEL=9\" },\n};\n"
+	);
+
+	CliOutput out;
+	ASSERT_TRUE(run_cli(td.path, "build -p fsat", &out));
+	ASSERT_TRUE(out.exit_code != 0);
+	ASSERT_STR_CONTAINS(out.stderr_str, "unknown profile 'fsat'");
+	ASSERT_STR_CONTAINS(out.stderr_str, "debug, release, fast");
+	ASSERT_EQ(cc_calls(&w).compiles, 0);
+
+	write_profile_project(td.path, w.cc, "");
+	ASSERT_TRUE(run_cli(td.path, "build -p fsat", &out));
+	ASSERT_EQ(out.exit_code, 0);
+}
+
+TEST(CLI, nour_test_applies_the_profile)
+{
+	TMPDIR_AUTO(td);
+	write_test_file(
+		td.path, "project.nour",
+		"Profile fast = {\n    .defines = { \"LEVEL=3\" },\n};\n"
+		"Test unit = {\n    .sources = { \"t.c\" },\n};\n"
+		"Project Prof = {\n    .tests = { &unit },\n};\n"
+	);
+	write_test_file(
+		td.path, "t.c", "#include <nour/test.h>\nTEST(Level, is_set) { ASSERT_EQ(LEVEL, 3); }\n"
+	);
+
+	CliOutput out;
+	ASSERT_TRUE(run_cli(td.path, "test -p fast", &out));
+	ASSERT_EQ(out.exit_code, 0);
+	ASSERT_STR_CONTAINS(out.stdout_str, "1 passed");
+}
+
+TEST(CLI, unknown_profile_fails_in_a_project_without_targets)
+{
+	TMPDIR_AUTO(td);
+	write_test_file(
+		td.path, "project.nour",
+		"Profile fast = {\n    .defines = { \"LEVEL=3\" },\n};\n"
+		"Test unit = {\n    .sources = { \"t.c\" },\n};\n"
+		"Project Prof = {\n    .tests = { &unit },\n};\n"
+	);
+	write_test_file(td.path, "t.c", "#include <nour/test.h>\nTEST(A, b) {}\n");
+
+	CliOutput out;
+	ASSERT_TRUE(run_cli(td.path, "build -p fsat", &out));
+	ASSERT_TRUE(out.exit_code != 0);
+	ASSERT_STR_CONTAINS(out.stderr_str, "unknown profile 'fsat'");
+}
+
+TEST(CLI, profile_in_an_included_file_is_found)
+{
+	TMPDIR_AUTO(td);
+	write_test_file(
+		td.path, "profiles.nour", "Profile fast = {\n    .defines = { \"LEVEL=3\" },\n};\n"
+	);
+	write_test_file(
+		td.path, "project.nour",
+		"#include \"profiles.nour\"\n"
+		"Executable app = {\n    .root = \"main.c\",\n};\n"
+		"Project Prof = {\n    .targets = { &app },\n};\n"
+	);
+	write_test_file(
+		td.path, "main.c",
+		"#include <stdio.h>\nint main(void) { printf(\"LEVEL=%d\\n\", LEVEL); }\n"
+	);
+
+	CliOutput out;
+	ASSERT_TRUE(run_cli(td.path, "run -p fast", &out));
+	ASSERT_EQ(out.exit_code, 0);
+	ASSERT_STR_CONTAINS(out.stdout_str, "LEVEL=3");
+}
