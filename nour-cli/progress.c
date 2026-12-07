@@ -81,8 +81,8 @@ static void draw_files(ActiveCompile *active, usize count)
 			return;
 		}
 		printf(
-			"    %s%s %-*s%s  %-*s  %s%.1fs%s\n", th.dim, i + 1 == count ? "└─" : "├─", target_w,
-			active[i].target, th.reset, path_w, active[i].path, th.dim,
+			"    %s%s %-*.*s%s  %-*.*s  %s%.1fs%s\n", th.dim, i + 1 == count ? "└─" : "├─",
+			target_w, target_w, active[i].target, th.reset, path_w, path_w, active[i].path, th.dim,
 			(time_ms() - active[i].started) / 1000.0, th.reset
 		);
 		drawn++;
@@ -93,11 +93,6 @@ static void compiling(usize done, usize total, ActiveCompile *active, usize coun
 {
 	clear_live();
 	printf("\033[?7l"); // long lines are cut, not wrapped, so `drawn` stays true
-	// The header already ends in a blank line.
-	if (totals.targets) {
-		putchar('\n');
-		drawn++;
-	}
 	printf(
 		"  %s%-16s%s %s%zu/%zu  %.1fs%s\n", th.bold, "compiling", th.reset, th.dim, done, total,
 		(time_ms() - since) / 1000.0, th.reset

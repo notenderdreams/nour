@@ -1261,7 +1261,7 @@ static bool targets_contain(Target **targets, usize count, const Target *t)
 Result build_target(
 	const Project *proj, const char *project_dir, const char *target_name, const char *profile
 ) {
-	arena_scratch(a, 1024);
+	arena_scratch(a, 64 * 1024);
 	if (!proj->targets) {
 		// Nothing to build, but a mistyped profile is still an error.
 		BuildEnv env;
