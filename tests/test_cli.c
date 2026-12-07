@@ -1207,6 +1207,46 @@ TEST(CLI, targets_compiling_together_keep_one_status_line_each_in_plan_order)
 	ASSERT_EQ(c.links, 0);
 }
 
+TEST(CLI, a_failed_compile_leaves_every_target_unfinished)
+{
+	TMPDIR_AUTO(td);
+	LoggingCc w = logging_cc(td.path);
+	arena_scratch(a, 4096);
+	write_test_file(
+		td.path, "project.nour",
+		rnstr_sprintf(
+			&a,
+			"Library one = {\n    .sources = { \"one/*.c\" },\n};\n"
+			"Executable app = {\n    .sources = { \"app/*.c\" },\n    .deps = { &one },\n};\n"
+			"Project P = {\n    .cc = \"%s\",\n    .targets = { &one, &app },\n};\n",
+			w.cc
+		)
+	);
+	write_test_file(td.path, "one/one.c", "int one(void) { return 1; }\n");
+	write_test_file(td.path, "app/main.c", "int one(void);\nint main(void) { return one( }\n");
+
+	// `one` compiled fine, but nothing is archived or linked once any compile fails.
+	CliOutput out;
+	ASSERT_TRUE(run_cli(td.path, "build -j4", &out));
+	ASSERT_NE(out.exit_code, 0);
+	ASSERT_TRUE(strstr(out.stdout_str, "ok        one") == NULL);
+	CcCalls c = cc_calls(&w);
+	ASSERT_EQ(c.compiles, 2);
+	ASSERT_EQ(c.links, 0);
+	ASSERT_TRUE(run_sh("test -z \"$(find \"%s/build\" -name 'libone*' 2>/dev/null)\"", td.path));
+
+	// Fixed: `one` is reused from the cache, so only the broken file compiles.
+	write_test_file(td.path, "app/main.c", "int one(void);\nint main(void) { return one(); }\n");
+	remove(w.log);
+	ASSERT_TRUE(run_cli(td.path, "build -j4", &out));
+	ASSERT_EQ(out.exit_code, 0);
+	c = cc_calls(&w);
+	ASSERT_EQ(c.compiles, 1);
+	ASSERT_EQ(c.links, 1);
+	ASSERT_TRUE(run_sh("test -n \"$(find \"%s/build\" -name 'libone*')\"", td.path));
+	ASSERT_EQ(run_built(td.path, "build/debug/app"), 1);
+}
+
 TEST(CLI, header_only_library_reaches_the_app_and_builds_nothing)
 {
 	TMPDIR_AUTO(td);

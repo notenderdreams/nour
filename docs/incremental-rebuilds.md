@@ -68,6 +68,9 @@ the project, except those it treats as system headers.
 ## Failure behaviour
 
 - A compile that fails stores nothing.
+- Every target compiles from one pool before anything is archived or linked, so
+  one failed compile leaves every target unarchived and unlinked; the objects
+  that did compile are stored and reused by the next build.
 - A source or header modified between the start and end of its own compile is
   reported (`'x.h' changed while compiling; run the build again`) and not
   stored.
