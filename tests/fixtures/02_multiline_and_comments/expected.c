@@ -9,6 +9,7 @@ typedef struct Library	  Library;
 typedef struct Project	  Project;
 typedef struct Module	  Module;
 typedef struct Test		  Test;
+typedef struct Profile	  Profile;
 
 typedef enum {
 	T_EXECUTABLE,
@@ -75,6 +76,15 @@ struct Test {
 	const char	*data;
 };
 
+// Flags for a whole build, chosen by name with --profile. A profile named
+// `debug` or `release` replaces the built-in flags for that name.
+struct Profile {
+	const char	*name;
+	const char **cflags;
+	const char **ldflags;
+	const char **defines;
+};
+
 struct Project {
 	const char *name;
 	const char *version;
@@ -82,6 +92,7 @@ struct Project {
 	const char *build_dir;
 	void	  **targets;
 	void	  **tests;
+	Profile	  **profiles;
 };
 
 // ─────────────────── input.nour ───────────────────

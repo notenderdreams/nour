@@ -29,6 +29,10 @@ typedef struct {
 
 CcCalls cc_calls(const LoggingCc *w);
 
+/* Whether at least one compile (or link, with `compiles` false) was logged and
+ * every one of them carries `flag`. */
+bool every_call_has(const LoggingCc *w, bool compiles, const char *flag);
+
 /* Builds once and reports only the compiler calls made by that build. */
 CcCalls build_calls(const Project *proj, const char *dir, const LoggingCc *w, Result *res);
 

@@ -78,7 +78,7 @@ static bool is_declaration_start(StrView sv)
 {
 	return sv_starts(sv, SV("Executable ")) || sv_starts(sv, SV("Library ")) ||
 		   sv_starts(sv, SV("Test ")) || sv_starts(sv, SV("Module ")) ||
-		   sv_starts(sv, SV("Project "));
+		   sv_starts(sv, SV("Project ")) || sv_starts(sv, SV("Profile "));
 }
 
 static void append_field(Arena *a, const char *start, usize len, bool terminated)
@@ -250,6 +250,8 @@ static bool handle_declaration(Preprocessor *pp, const char *line, Result *err)
 		kind = "T_TEST";
 	} else if (sv_starts(sv, SV("Module "))) {
 		type = SV("Module");
+	} else if (sv_starts(sv, SV("Profile "))) {
+		type = SV("Profile");
 	} else if (sv_starts(sv, SV("Project "))) {
 		type = SV("Project");
 	} else {
@@ -292,6 +294,8 @@ static const char *get_array_cast(StrView line)
 		return "(void*[])";
 	if (sv_contains(line, SV(".mods")))
 		return "(Module*[])";
+	if (sv_contains(line, SV(".profiles")))
+		return "(Profile*[])";
 	return "(const char*[])";
 }
 
