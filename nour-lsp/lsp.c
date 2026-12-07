@@ -1,6 +1,7 @@
 #include "lsp.h"
 #include "assist.h"
 #include "json.h"
+#include "navigate.h"
 
 #include <nour/config.h>
 #include <string.h>
@@ -261,9 +262,13 @@ static Result on_initialize(Call *c)
 	json_key(&w, "completionProvider");
 	json_obj_begin(&w);
 	json_key(&w, "triggerCharacters");
-	json_raw(&w, "[\".\",\"\\\"\",\"/\"]");
+	json_raw(&w, "[\".\",\"\\\"\",\"/\",\"&\"]");
 	json_obj_end(&w);
 	json_key(&w, "hoverProvider");
+	json_bool(&w, true);
+	json_key(&w, "definitionProvider");
+	json_bool(&w, true);
+	json_key(&w, "documentSymbolProvider");
 	json_bool(&w, true);
 	json_obj_end(&w);
 	json_key(&w, "serverInfo");
@@ -355,6 +360,16 @@ static Result on_hover(Call *c)
 	return lsp_hover(c->s, c->a, c->params);
 }
 
+static Result on_definition(Call *c)
+{
+	return lsp_definition(c->s, c->a, c->params);
+}
+
+static Result on_document_symbol(Call *c)
+{
+	return lsp_document_symbol(c->s, c->a, c->params);
+}
+
 /* ─── Dispatch ─── */
 
 typedef struct {
@@ -367,6 +382,8 @@ static const Route requests[] = {
 	{"shutdown", on_shutdown},
 	{"textDocument/completion", on_completion},
 	{"textDocument/hover", on_hover},
+	{"textDocument/definition", on_definition},
+	{"textDocument/documentSymbol", on_document_symbol},
 };
 
 static const Route notifications[] = {

@@ -395,6 +395,8 @@ TEST(Lsp, initialize_advertises_completion_and_hover)
 	const JsonValue *r = send(&s, &a, INITIALIZE);
 	ASSERT_NOT_NULL(json_path(r, "result.capabilities.completionProvider"));
 	ASSERT_TRUE(json_path(r, "result.capabilities.hoverProvider")->b);
+	ASSERT_TRUE(json_path(r, "result.capabilities.definitionProvider")->b);
+	ASSERT_TRUE(json_path(r, "result.capabilities.documentSymbolProvider")->b);
 }
 
 TEST(Lsp, completes_kinds_at_the_top_level)
@@ -589,4 +591,183 @@ TEST(Lsp, schema_table_matches_include_nour_h)
 		for (usize j = 0; j < pk->n; j++)
 			ASSERT_NOT_NULL(schema_field(sk, sv_fromc(pk->fields[j].name)));
 	}
+}
+
+/* ─── Symbols and navigation ─── */
+
+// Sends `method` at the `|` of `text`, opened as `uri`.
+static const JsonValue *
+at_cursor(LspSession *s, Arena *a, const char *method, const char *uri, const char *text)
+{
+	i32 line, col;
+	open_at_cursor(s, a, uri, text, &line, &col);
+	return at_position(s, a, method, uri, line, col);
+}
+
+static void
+expect_location(const JsonValue *loc, const char *uri, i32 line, i32 start_col, i32 end_col)
+{
+	ASSERT_NOT_NULL(loc);
+	ASSERT_STR_EQ(json_path_str(loc, "uri"), uri);
+	EXPECT_EQ(json_path(loc, "range.start.line")->num, line);
+	EXPECT_EQ(json_path(loc, "range.start.character")->num, start_col);
+	EXPECT_EQ(json_path(loc, "range.end.line")->num, line);
+	EXPECT_EQ(json_path(loc, "range.end.character")->num, end_col);
+}
+
+TEST(Lsp, definition_jumps_from_a_reference_to_its_declaration_in_an_included_file)
+{
+	arena_scratch(a);
+	TMPDIR_AUTO(td);
+	write_test_file(
+		td.path, "core/mod.nour", "// core\nModule core = {\n\t.sources = { \"*.c\" },\n};\n"
+	);
+	LspSession s __attribute__((cleanup(lsp_session_free)));
+	lsp_session_init(&s);
+	session_up(&s, &a);
+
+	const char *uri = rnstr_sprintf(&a, "file://%s/project.nour", td.path);
+	const JsonValue *r = at_cursor(
+		  &s, &a, "textDocument/definition", uri,
+		  "#include \"core/mod.nour\"\n\nExecutable app = {\n\t.mods = { &co|re },\n};\n"
+	  );
+	expect_location(r, rnstr_sprintf(&a, "file://%s/core/mod.nour", td.path), 1, 7, 11);
+}
+
+TEST(Lsp, definition_on_an_include_path_opens_that_file)
+{
+	arena_scratch(a);
+	TMPDIR_AUTO(td);
+	write_test_file(td.path, "core/mod.nour", "Module core = {\n};\n");
+	LspSession s __attribute__((cleanup(lsp_session_free)));
+	lsp_session_init(&s);
+	session_up(&s, &a);
+
+	const char *uri = rnstr_sprintf(&a, "file://%s/project.nour", td.path);
+	const JsonValue *r =
+		at_cursor(&s, &a, "textDocument/definition", uri, "#include \"./core/m|od.nour\"\n");
+	expect_location(r, rnstr_sprintf(&a, "file://%s/core/mod.nour", td.path), 0, 0, 0);
+
+	r = at_cursor(&s, &a, "textDocument/definition", uri, "#include \"core/no|ne.nour\"\n");
+	ASSERT_TRUE(json_is(r, JSON_NULL));
+}
+
+TEST(Lsp, completes_names_declared_in_included_files_after_an_ampersand)
+{
+	arena_scratch(a);
+	TMPDIR_AUTO(td);
+	write_test_file(
+		td.path, "core/mod.nour", "#include \"../util/mod.nour\"\nModule core = {\n};\n"
+	);
+	write_test_file(td.path, "util/mod.nour", "Library util = {\n\t.type = STATIC,\n};\n");
+	LspSession s __attribute__((cleanup(lsp_session_free)));
+	lsp_session_init(&s);
+	session_up(&s, &a);
+
+	const char *uri = rnstr_sprintf(&a, "file://%s/project.nour", td.path);
+	const JsonValue *r = complete(
+		  &s, &a, uri,
+		  "#include \"core/mod.nour\"\n\nModule local = {\n};\n\nExecutable app = {\n"
+		  "\t.mods = { &local, &| },\n};\n"
+	  );
+	ASSERT_EQ(item_count(r), 4);
+	ASSERT_NOT_NULL(item(r, "core"));
+	ASSERT_NOT_NULL(item(r, "util"));
+	ASSERT_NOT_NULL(item(r, "local"));
+	ASSERT_NOT_NULL(item(r, "app"));
+	ASSERT_STR_EQ(json_path_str(item(r, "util"), "detail"), "Library");
+}
+
+TEST(Lsp, hover_on_a_reference_shows_its_kind_and_declaring_file)
+{
+	arena_scratch(a);
+	TMPDIR_AUTO(td);
+	write_test_file(td.path, "core/mod.nour", "Module core = {\n};\n");
+	LspSession s __attribute__((cleanup(lsp_session_free)));
+	lsp_session_init(&s);
+	session_up(&s, &a);
+
+	const char *uri = rnstr_sprintf(&a, "file://%s/project.nour", td.path);
+	const JsonValue *r = hover(
+		  &s, &a, uri,
+		  "#include \"core/mod.nour\"\nExecutable app = {\n\t.mods = { &co|re, &gone },\n};\n"
+	  );
+	const char *text = json_path_str(r, "contents.value");
+	ASSERT_NOT_NULL(text);
+	ASSERT_STR_CONTAINS(text, "Module");
+	ASSERT_STR_CONTAINS(text, "core/mod.nour");
+	ASSERT_EQ(json_path(r, "range.start.character")->num, 12);
+	ASSERT_EQ(json_path(r, "range.end.character")->num, 16);
+
+	r = hover(
+		&s, &a, uri,
+		"#include \"core/mod.nour\"\nExecutable app = {\n\t.mods = { &core, &go|ne },\n};\n"
+	);
+	ASSERT_TRUE(json_is(r, JSON_NULL));
+}
+
+TEST(Lsp, outline_lists_every_declaration_with_its_kind)
+{
+	arena_scratch(a);
+	LspSession s __attribute__((cleanup(lsp_session_free)));
+	lsp_session_init(&s);
+	session_up(&s, &a);
+
+	const char *uri = "file:///p/project.nour";
+	const JsonValue *r = at_cursor(
+		  &s, &a, "textDocument/documentSymbol", uri,
+		  "Module core = {\n\t.sources = { \"*.c\" },\n};\n"
+		  "// Library old = {\n"
+		  "Library util = { .type = STATIC };\n"
+		  "Executable app = {\n\t.mods = { &core },\n};\n"
+		  "Project P = {\n\t.targets = { &app },\n};\n|"
+	  );
+	ASSERT_TRUE(json_is(r, JSON_ARRAY));
+	ASSERT_EQ(r->arr.len, 4);
+
+	static const char *const names[] = {"core", "util", "app", "P"};
+	static const char *const kinds[] = {"Module", "Library", "Executable", "Project"};
+	static const i32 lines[] = {0, 4, 5, 8};
+	for (usize i = 0; i < 4; i++) {
+		const JsonValue *sym = r->arr.items[i];
+		EXPECT_STR_EQ(json_path_str(sym, "name"), names[i]);
+		EXPECT_STR_EQ(json_path_str(sym, "detail"), kinds[i]);
+		EXPECT_NOT_NULL(json_path(sym, "kind"));
+		EXPECT_EQ(json_path(sym, "selectionRange.start.line")->num, lines[i]);
+		EXPECT_EQ(json_path(sym, "range.start.line")->num, lines[i]);
+		EXPECT_EQ(json_path(sym, "range.start.character")->num, 0);
+	}
+	EXPECT_EQ(json_path(r->arr.items[0], "range.end.line")->num, 2);
+	EXPECT_EQ(json_path(r->arr.items[0], "range.end.character")->num, 1);
+	EXPECT_EQ(json_path(r->arr.items[0], "selectionRange.start.character")->num, 7);
+	EXPECT_EQ(json_path(r->arr.items[0], "selectionRange.end.character")->num, 11);
+}
+
+TEST(Lsp, an_unterminated_block_does_not_stop_navigation_below_it)
+{
+	arena_scratch(a);
+	TMPDIR_AUTO(td);
+	write_test_file(td.path, "core/mod.nour", "Module core = {\n};\n");
+	LspSession s __attribute__((cleanup(lsp_session_free)));
+	lsp_session_init(&s);
+	session_up(&s, &a);
+
+	const char *uri = rnstr_sprintf(&a, "file://%s/project.nour", td.path);
+	const char *broken =
+		"#include \"core/mod.nour\"\n"
+		"Module half = {\n"
+		"\t.sources = { \"a.c\",\n"
+		"\t.includes = { \"oops },\n";
+	const JsonValue *r = at_cursor(
+		&s, &a, "textDocument/definition", uri,
+		rnstr_sprintf(&a, "%sExecutable app = {\n\t.mods = { &c|ore },\n};\n", broken)
+	);
+	expect_location(r, rnstr_sprintf(&a, "file://%s/core/mod.nour", td.path), 0, 7, 11);
+
+	r = complete(
+		&s, &a, uri, rnstr_sprintf(&a, "%sExecutable app = {\n\t.mods = { &| },\n};\n", broken)
+	);
+	ASSERT_NOT_NULL(item(r, "core"));
+	ASSERT_NOT_NULL(item(r, "half"));
+	ASSERT_NOT_NULL(item(r, "app"));
 }

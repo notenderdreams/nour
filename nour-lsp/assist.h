@@ -1,7 +1,7 @@
 #pragma once
 
 /* Completion and hover for kinds, fields and `#include` paths, read from the
- * schema table. */
+ * schema table, and for `&name` references, read from the symbol index. */
 
 #include "json.h"
 #include "lsp.h"
