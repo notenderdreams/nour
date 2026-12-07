@@ -166,6 +166,8 @@ typedef struct {
 	const char	   *cmd;
 	Hasher			base;
 	struct timespec start;
+	f64				started; // for the progress display
+	bool			finished;
 	usize			slot; // where the result goes in CachedObjects
 	i32				pid;
 } CompileJob;
@@ -264,14 +266,45 @@ static Result file_object(Arena *a, const StoreDirs *store, CompileJob *job, Obj
 }
 
 // A compile's output is held back and shown whole, so parallel compiles do not interleave.
-static void show_output(Arena *a, const char *path)
+static void show_output(Arena *a, const BuildEvents *events, const char *path)
 {
 	char *text = NULL;
 	Result r = fs_read_file(a, path, &text);
 	result_free(&r);
 	if (text && text[0]) {
-		fputs(text, stderr);
-		fflush(stderr);
+		if (events && events->compiler_output) {
+			events->compiler_output(text);
+		} else {
+			fputs(text, stderr);
+			fflush(stderr);
+		}
+	}
+}
+
+// proc_wait for any child, reporting the running compiles while it waits.
+static Result wait_compile(
+	const CacheScope *scope, const CompileJob *jobs, usize started, usize done, usize total,
+	ActiveCompile *active, i32 *out_pid, ProcExit *out
+) {
+	if (!scope->events || !scope->events->compiling) {
+		return proc_wait(-1, out_pid, out);
+	}
+	for (;;) {
+		Try(proc_poll(out_pid, out));
+		if (*out_pid) {
+			return Ok(NULL);
+		}
+		usize n = 0;
+		for (usize i = 0; i < started; ++i) {
+			if (!jobs[i].finished) {
+				active[n++] = (ActiveCompile){
+					.path	 = project_relative(scope, jobs[i].src),
+					.started = jobs[i].started,
+				};
+			}
+		}
+		scope->events->compiling(scope->target, done, total, active, n);
+		nanosleep(&(struct timespec){.tv_nsec = 80 * 1000 * 1000}, NULL);
 	}
 }
 
@@ -296,11 +329,14 @@ static Result compile_jobs(
 	usize next = 0;
 	usize running = 0;
 	Result failure = Ok(NULL);
+	ActiveCompile *active = arena_alloc(a, (count ? count : 1) * sizeof(*active));
 
 	while (next < count || running) {
 		while (next < count && running < limit && failure.ok) {
 			CompileJob *job = &jobs[next++];
 			clock_gettime(CLOCK_REALTIME, &job->start);
+			job->started = time_ms();
+			job->finished = false;
 			const char *argv[] = {"/bin/sh", "-c", job->cmd, NULL};
 			ProcSpec	spec = {.argv = argv, .out_path = job->tmp_output};
 			Result started = proc_spawn(&spec, &job->pid);
@@ -316,7 +352,9 @@ static Result compile_jobs(
 
 		i32 pid = 0;
 		ProcExit exit = {0};
-		Result waited = proc_wait(-1, &pid, &exit);
+		Result waited = wait_compile(
+			  scope, jobs, next, out->reused + next - running, out->count, active, &pid, &exit
+		  );
 		if (!waited.ok) {
 			keep_first(&failure, waited);
 			break; // nothing to wait on reliably; the leftovers are swept by `nour gc`
@@ -330,7 +368,8 @@ static Result compile_jobs(
 			continue; // not one of ours
 		}
 		running--;
-		show_output(a, done->tmp_output);
+		done->finished = true;
+		show_output(a, scope->events, done->tmp_output);
 
 		if (exit.signaled || exit.code != 0) {
 			keep_first(&failure, Err(ERR_BUILD_FAILED, scope->target));
@@ -344,6 +383,9 @@ static Result compile_jobs(
 		}
 		out->objects[done->slot] = entry.object;
 		out->depfiles[done->slot] = entry.depfile;
+	}
+	if (scope->events && scope->events->compiles_end) {
+		scope->events->compiles_end();
 	}
 	return failure;
 }

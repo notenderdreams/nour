@@ -34,6 +34,9 @@ static inline const char *path_basename(const char *path)
 	return slash ? slash + 1 : path;
 }
 
+// Monotonic milliseconds.
+f64 time_ms(void);
+
 // Shell-quoted paths, each preceded by a space, ready to follow a command.
 const char *quote_paths(Arena *a, const char **paths, usize count);
 

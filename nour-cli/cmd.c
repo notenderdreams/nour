@@ -1,6 +1,7 @@
 #include "cmd.h"
 #include "arena.h"
 #include "builder.h"
+#include "progress.h"
 #include "cache.h"
 #include "fs.h"
 #include "loader.h"
@@ -189,13 +190,6 @@ Result cmd_init(Context *ctx)
 	return Ok(NULL);
 }
 
-static f64 time_ms(void)
-{
-	struct timespec ts;
-	clock_gettime(CLOCK_MONOTONIC, &ts);
-	return (f64)ts.tv_sec * 1000.0 + (f64)ts.tv_nsec / 1000000.0;
-}
-
 static const char *resolve_profile(Context *ctx)
 {
 	const char *p = flag(ctx, "profile", "");
@@ -325,20 +319,26 @@ static Result execute_project_build(
 	}
 
 	printf(
-		"\n  %s%sBuilding%s %s%s%s v%s [%s]\n", th.bold, th.teal, th.reset, th.white, proj->name,
-		th.reset, proj->version ? proj->version : NOUR_PKG_VERSION, profile_name(profile)
+		"\n%snour build%s  %s%s %s · %s · %u jobs%s\n\n", th.bold, th.reset, th.dim, proj->name,
+		proj->version ? proj->version : NOUR_PKG_VERSION, profile_name(profile), build_job_count(),
+		th.reset
 	);
-	ui_tree_step(false, "preprocess manifest", timing.preprocess_ms);
-	ui_tree_step(false, "load manifest [libnour.so]", timing.load_ms);
+	fflush(stdout); // before any compiler output
+	build_set_events(progress_start());
 
-	f64 start = time_ms();
 	Try(build_target(proj, project_dir, target_name, profile));
-	ui_tree_step(true, "compile targets", time_ms() - start);
 
 	char duration[32];
 	ui_format_duration(duration, sizeof(duration), time_ms() - total_start);
-	printf("\n");
-	ui_success("Finished build in %s", duration);
+	ProgressTotals totals = progress_totals();
+	char out_dir[PATH_MAX];
+	project_out_dir(out_dir, sizeof(out_dir), proj, profile_name(profile));
+	printf(
+		"\n%s%sBuilt in %s%s %s(%zu target%s, %zu compiled, %zu reused, %zu warnings)%s\n", th.bold,
+		th.emerald, duration, th.reset, th.dim, totals.targets, totals.targets == 1 ? "" : "s",
+		totals.compiled, totals.reused, totals.warnings, th.reset
+	);
+	printf("%s  %s/%s\n", th.dim, out_dir, th.reset);
 
 	record_clean_list(a, project_dir, proj);
 	if (out_bin) {
@@ -591,6 +591,7 @@ Result cmd_test(Context *ctx)
 		th.reset, proj->version ? proj->version : NOUR_PKG_VERSION, profile_name(opts.profile)
 	);
 	fflush(stdout); // before any compiler output
+	build_set_events(progress_start());
 	TestSummary s;
 	Try(testrun(proj, project_dir, &opts, &a, &s));
 	record_clean_list(&a, project_dir, proj);

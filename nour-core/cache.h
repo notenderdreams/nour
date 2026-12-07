@@ -1,5 +1,6 @@
 #pragma once
 
+#include "events.h"
 #include "arena.h"
 #include "types.h"
 
@@ -14,13 +15,14 @@ typedef enum {
 } CacheKind;
 
 typedef struct {
-	const char *cc; // compiler command as configured
-	const char *compiler_id; // from cache_compiler_id
-	const char *project_dir; // absolute
-	const char *profile;
-	CacheKind	kind;
-	const char *target;
-	u32			jobs; // compiles at once; 0 uses every CPU
+	const char		  *cc; // compiler command as configured
+	const char		  *compiler_id; // from cache_compiler_id
+	const char		  *project_dir; // absolute
+	const char		  *profile;
+	CacheKind		   kind;
+	const char		  *target;
+	u32				   jobs; // compiles at once; 0 uses every CPU
+	const BuildEvents *events; // may be NULL
 } CacheScope;
 
 // Hash of the compiler command and its `--version` output.

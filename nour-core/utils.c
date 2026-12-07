@@ -3,6 +3,7 @@
 #include <ctype.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <time.h>
 
 const char *section_banner(const char *name)
 {
@@ -110,4 +111,11 @@ const char *quote_paths(Arena *a, const char **paths, usize count)
 		strbuf_printf(a, " %s", sh_quote(a, paths[i]));
 	}
 	return strbuf_finish(a);
+}
+
+f64 time_ms(void)
+{
+	struct timespec ts;
+	clock_gettime(CLOCK_MONOTONIC, &ts);
+	return (f64)ts.tv_sec * 1000.0 + (f64)ts.tv_nsec / 1000000.0;
 }

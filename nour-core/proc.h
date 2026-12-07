@@ -22,4 +22,6 @@ typedef struct {
 Result proc_spawn(const ProcSpec *spec, i32 *out_pid);
 // Waits for `pid`, or for any child when pid is -1. *out_pid says which ended.
 Result proc_wait(i32 pid, i32 *out_pid, ProcExit *out);
+// As proc_wait for any child, without blocking: *out_pid is 0 when none has ended.
+Result proc_poll(i32 *out_pid, ProcExit *out);
 u32	   proc_cpu_count(void);
