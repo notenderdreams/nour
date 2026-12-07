@@ -289,22 +289,27 @@ static Result wait_compile(
 	if (!scope->events || !scope->events->compiling) {
 		return proc_wait(-1, out_pid, out);
 	}
+	// Poll often so a free slot is refilled at once; redraw far less often.
+	f64 redraw_at = 0;
 	for (;;) {
 		Try(proc_poll(out_pid, out));
 		if (*out_pid) {
 			return Ok(NULL);
 		}
-		usize n = 0;
-		for (usize i = 0; i < started; ++i) {
-			if (!jobs[i].finished) {
-				active[n++] = (ActiveCompile){
-					.path	 = project_relative(scope, jobs[i].src),
-					.started = jobs[i].started,
-				};
+		if (time_ms() >= redraw_at) {
+			usize n = 0;
+			for (usize i = 0; i < started; ++i) {
+				if (!jobs[i].finished) {
+					active[n++] = (ActiveCompile){
+						.path	 = project_relative(scope, jobs[i].src),
+						.started = jobs[i].started,
+					};
+				}
 			}
+			scope->events->compiling(scope->target, done, total, active, n);
+			redraw_at = time_ms() + 80;
 		}
-		scope->events->compiling(scope->target, done, total, active, n);
-		nanosleep(&(struct timespec){.tv_nsec = 80 * 1000 * 1000}, NULL);
+		nanosleep(&(struct timespec){.tv_nsec = 2 * 1000 * 1000}, NULL);
 	}
 }
 
