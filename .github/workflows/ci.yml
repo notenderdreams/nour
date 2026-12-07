@@ -1,0 +1,55 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: test (${{ matrix.name }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: linux-x86_64, os: ubuntu-24.04 }
+          - { name: linux-arm64, os: ubuntu-24.04-arm }
+          - { name: macos-arm64, os: macos-15 }
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install xxd
+        if: runner.os == 'Linux'
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq xxd
+
+      # gcc and clang warn about different things; either one fails the build.
+      - name: Bootstrap with warnings as errors
+        run: make EXTRA_CFLAGS=-Werror
+
+      - name: Self-build
+        run: make self
+
+      - name: Tests
+        run: make test
+
+  fmt:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      # Pinned: other clang-format versions format differently.
+      - name: Install clang-format
+        run: pip install clang-format==21.1.8
+
+      - name: Check formatting
+        run: |
+          make fmt
+          git diff --exit-code || { echo "::error::Run 'make fmt' and commit the result."; exit 1; }
