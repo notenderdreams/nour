@@ -7,7 +7,8 @@ typedef struct {
 	const char *const *argv; // argv[0] is the program path; NULL-terminated
 	const char		  *cwd; // NULL keeps ours
 	const char *const *env; // "KEY=VALUE" pairs set in the child; NULL-terminated, or NULL
-	const char		  *out_path; // stdout and stderr both go here
+	const char		  *out_path; // stdout, and stderr too unless err_path is set
+	const char		  *err_path; // stderr, when it is wanted apart
 	const char		  *report_path; // opened as fd PROC_REPORT_FD when set
 } ProcSpec;
 

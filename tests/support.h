@@ -10,6 +10,8 @@
 #include <sys/types.h>
 
 void write_test_file(const char *dir, const char *relpath, const char *content);
+// As write_test_file, then made executable.
+void write_test_script(const char *dir, const char *relpath, const char *content);
 
 /* Compiler wrapper for the build seam: logs each call, then runs the real cc. */
 typedef struct {
@@ -29,9 +31,35 @@ typedef struct {
 
 CcCalls cc_calls(const LoggingCc *w);
 
+/* A pkg-config stand-in, chosen through PKG_CONFIG: logs each call as
+ * "<flag> <module>" and answers from files that fake_pkg_module writes. A
+ * module with no answer fails as pkg-config does. */
+typedef struct {
+	char path[600];
+	char log[600];
+	char dir[600];
+} FakePkgConfig;
+
+FakePkgConfig fake_pkg_config(const char *dir);
+void		  fake_pkg_module(
+			 const FakePkgConfig *p, const char *module, const char *cflags, const char *libs
+		 );
+// How many logged calls were exactly `call`, such as "--libs greet".
+usize fake_pkg_calls(const FakePkgConfig *p, const char *call);
+
 /* Whether at least one compile (or link, with `compiles` false) was logged and
  * every one of them carries `flag`. */
 bool every_call_has(const LoggingCc *w, bool compiles, const char *flag);
+// How many times `arg`, a whole word, appears across all logged links.
+usize link_arg_count(const LoggingCc *w, const char *arg);
+
+/* A system library `greet` under <dir>/sys, as an installed one would be: a
+ * header and an archive, with flags the returned fake pkg-config hands out. */
+FakePkgConfig install_greet(const char *dir, const char *extra_cflag);
+// An app of two sources that both include <greet.h> and names `greet`.
+void write_greet_app(const char *dir, const char *cc);
+// A Library with no system libraries, and an app that uses it and names `module`.
+void write_app_needing(const char *dir, const char *cc, const char *module);
 
 /* Builds once and reports only the compiler calls made by that build. */
 CcCalls build_calls(const Project *proj, const char *dir, const LoggingCc *w, Result *res);
@@ -109,3 +137,7 @@ typedef struct {
 } CliOutput;
 
 bool run_cli(const char *cwd, const char *args, CliOutput *out);
+
+/* run_cli with PKG_CONFIG set to `pkg_config` for that run only, so a failing
+ * ASSERT afterwards cannot leak it into later tests. */
+bool run_cli_pkg(const char *cwd, const char *pkg_config, const char *args, CliOutput *out);

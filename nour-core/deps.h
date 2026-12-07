@@ -20,6 +20,9 @@ typedef struct {
 	usize			num_shared_libs;
 	const char	  **ldflags;
 	usize			num_ldflags;
+	// pkg-config modules of the Libraries depended on, and of the Executables a Test tests.
+	const char **system;
+	usize		 num_system;
 	// Executables a Test depends on directly: their code, minus root, goes into the Test.
 	const Executable **tested_exes;
 	usize			   num_tested_exes;
@@ -31,3 +34,27 @@ Result deps_resolve_test(const Project *proj, const Test *test, Arena *a, DepPla
 Result deps_collect_transitive(
 	const Project *proj, const Target *target, Arena *a, DepTransitive *out_trans
 );
+
+// What pkg-config says one module needs, split on whitespace. Both lists are NULL-terminated.
+typedef struct {
+	const char	*module;
+	const char **cflags;
+	const char **libs;
+} SystemLib;
+
+/* pkg-config's answers for one build, so each module is asked once. Set
+ * `arena`, which holds the answers, and `work_dir`, where pkg-config's output
+ * is kept while it runs; zero the rest. */
+typedef struct {
+	Arena	   *arena;
+	const char *work_dir;
+	SystemLib  *items;
+	usize		count;
+	usize		cap;
+} SystemLibs;
+
+/* The flags of `module`, a system library `target` names. pkg-config runs
+ * without a shell: $PKG_CONFIG when set (split into words, so it may carry
+ * arguments), else `pkg-config` from PATH. */
+Result
+deps_system_lib(SystemLibs *libs, const char *target, const char *module, const SystemLib **out);

@@ -2,6 +2,7 @@
 #include "theme.h"
 #include "support.h"
 #include "builder.h"
+#include "arena.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -32,6 +33,15 @@ void write_test_file(const char *dir, const char *relpath, const char *content)
 	fputs(content, f);
 }
 
+void write_test_script(const char *dir, const char *relpath, const char *content)
+{
+	write_test_file(dir, relpath, content);
+	char full[512];
+	snprintf(full, sizeof(full), "%s/%s", dir, relpath);
+	if (chmod(full, 0755))
+		abort();
+}
+
 LoggingCc logging_cc(const char *dir)
 {
 	LoggingCc w;
@@ -60,6 +70,56 @@ LoggingCc logging_cc(const char *dir)
 	if (chmod(w.cc, 0755))
 		abort();
 	return w;
+}
+
+FakePkgConfig fake_pkg_config(const char *dir)
+{
+	FakePkgConfig p;
+	snprintf(p.path, sizeof(p.path), "%s/fake-pkg-config.sh", dir);
+	snprintf(p.log, sizeof(p.log), "%s/pkg-config.log", dir);
+	snprintf(p.dir, sizeof(p.dir), "%s/pc", dir);
+
+	// The module name is the first word, so "greet >= 1.0" answers as greet.
+	char script[3600];
+	snprintf(
+		script, sizeof(script),
+		"#!/bin/sh\n"
+		"echo \"$*\" >> \"%s\"\n"
+		"mod=${2%%%% *}\n"
+		"f=\"%s/$mod.${1#--}\"\n"
+		"if [ -f \"$f\" ]; then cat \"$f\"; exit 0; fi\n"
+		"echo \"Package $mod was not found in the pkg-config search path.\" >&2\n"
+		"exit 1\n",
+		p.log, p.dir
+	);
+	write_test_script(dir, "fake-pkg-config.sh", script);
+	return p;
+}
+
+void fake_pkg_module(
+	const FakePkgConfig *p, const char *module, const char *cflags, const char *libs
+) {
+	char name[300];
+	snprintf(name, sizeof(name), "%s.cflags", module);
+	write_test_file(p->dir, name, cflags);
+	snprintf(name, sizeof(name), "%s.libs", module);
+	write_test_file(p->dir, name, libs);
+}
+
+usize fake_pkg_calls(const FakePkgConfig *p, const char *call)
+{
+	FILE *f = fopen(p->log, "r");
+	if (!f)
+		return 0;
+	defer(fclose, f);
+
+	usize n = 0;
+	char line[1024];
+	while (fgets(line, sizeof(line), f)) {
+		line[strcspn(line, "\n")] = '\0';
+		n += strcmp(line, call) == 0;
+	}
+	return n;
 }
 
 CcCalls cc_calls(const LoggingCc *w)
@@ -102,6 +162,84 @@ bool every_call_has(const LoggingCc *w, bool compiles, const char *flag)
 		seen++;
 	}
 	return seen > 0;
+}
+
+usize link_arg_count(const LoggingCc *w, const char *arg)
+{
+	FILE *f = fopen(w->log, "r");
+	if (!f)
+		return 0;
+	defer(fclose, f);
+
+	usize n = 0;
+	char *line = NULL;
+	size_t cap = 0;
+	while (getline(&line, &cap, f) != -1) {
+		if (strstr(line, " -c ") || strncmp(line, "-c ", 3) == 0)
+			continue;
+		for (char *word = strtok(line, " \n"); word; word = strtok(NULL, " \n")) {
+			n += strcmp(word, arg) == 0;
+		}
+	}
+	free(line); // getline may move it, so defer would free a stale pointer
+	return n;
+}
+
+FakePkgConfig install_greet(const char *dir, const char *extra_cflag)
+{
+	write_test_file(dir, "sys/greet.h", "int greet(void);\n");
+	write_test_file(dir, "sys/greet.c", "int greet(void) { return 42; }\n");
+	if (!run_sh("cd \"%s/sys\" && cc -c greet.c && ar rcs libgreet.a greet.o", dir))
+		abort();
+
+	arena_scratch(a, 4096);
+	FakePkgConfig p = fake_pkg_config(dir);
+	fake_pkg_module(
+		&p, "greet", rnstr_sprintf(&a, "-I%s/sys %s\n", dir, extra_cflag),
+		rnstr_sprintf(&a, "-L%s/sys -lgreet\n", dir)
+	);
+	return p;
+}
+
+void write_greet_app(const char *dir, const char *cc)
+{
+	arena_scratch(a, 4096);
+	write_test_file(
+		dir, "project.nour",
+		rnstr_sprintf(
+			&a,
+			"Executable app = {\n    .sources = { \"src/*.c\" },\n"
+			"    .system = { \"greet\" },\n};\n"
+			"Project P = {\n    .cc = \"%s\",\n    .targets = { &app },\n};\n",
+			cc
+		)
+	);
+	write_test_file(
+		dir, "src/main.c",
+		"#include <stdio.h>\n#include <greet.h>\nint twice(void);\n"
+		"int main(void) { printf(\"greet=%d\\n\", twice()); return 0; }\n"
+	);
+	write_test_file(
+		dir, "src/twice.c", "#include <greet.h>\nint twice(void) { return 2 * greet(); }\n"
+	);
+}
+
+void write_app_needing(const char *dir, const char *cc, const char *module)
+{
+	arena_scratch(a, 4096);
+	write_test_file(
+		dir, "project.nour",
+		rnstr_sprintf(
+			&a,
+			"Library base = {\n    .sources = { \"lib/*.c\" },\n};\n"
+			"Executable app = {\n    .root = \"main.c\",\n    .deps = { &base },\n"
+			"    .system = { \"%s\" },\n};\n"
+			"Project P = {\n    .cc = \"%s\",\n    .targets = { &base, &app },\n};\n",
+			module, cc
+		)
+	);
+	write_test_file(dir, "lib/base.c", "int base(void) { return 1; }\n");
+	write_test_file(dir, "main.c", "int base(void);\nint main(void) { return base() - 1; }\n");
 }
 
 /* Builds once and reports only the compiler calls made by that build. */
@@ -253,4 +391,12 @@ bool run_cli(const char *cwd, const char *args, CliOutput *out)
 	unlink(err_file);
 
 	return true;
+}
+
+bool run_cli_pkg(const char *cwd, const char *pkg_config, const char *args, CliOutput *out)
+{
+	setenv("PKG_CONFIG", pkg_config, 1);
+	bool ran = run_cli(cwd, args, out);
+	unsetenv("PKG_CONFIG");
+	return ran;
 }

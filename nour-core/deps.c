@@ -1,6 +1,10 @@
 #include "deps.h"
 #include "arena.h"
 #include "error.h"
+#include "fs.h"
+#include "proc.h"
+
+#include <stdlib.h>
 #include <string.h>
 
 /* Safety valve for pathological graphs; recursion is bounded above by graph
@@ -327,7 +331,7 @@ Result deps_collect_transitive(
 	}
 
 	// Pass 1: count exact upper bounds (no dedup, so these never under-size).
-	usize inc_cap = 0, def_cap = 0, ld_cap = 0, st_cap = 0, sh_cap = 0, exe_cap = 0;
+	usize inc_cap = 0, def_cap = 0, ld_cap = 0, st_cap = 0, sh_cap = 0, exe_cap = 0, sys_cap = 0;
 	for (usize idx = sub_plan.count; idx > 0; --idx) {
 		Target *t = sub_plan.targets[idx - 1];
 		if (t == target)
@@ -338,6 +342,7 @@ Result deps_collect_transitive(
 			inc_cap += count_cstr_list(lib->public_includes);
 			def_cap += count_cstr_list(lib->public_defines);
 			ld_cap += count_cstr_list(lib->ldflags);
+			sys_cap += count_cstr_list(lib->system);
 			if (lib->type == STATIC)
 				st_cap++;
 			else if (lib->type == SHARED)
@@ -348,6 +353,7 @@ Result deps_collect_transitive(
 			if (is_tested_exe(target, t)) {
 				inc_cap += count_cstr_list(exe->includes);
 				def_cap += count_cstr_list(exe->defines);
+				sys_cap += count_cstr_list(exe->system);
 				exe_cap++;
 			}
 		}
@@ -359,6 +365,7 @@ Result deps_collect_transitive(
 	out_trans->shared_libs = arena_alloc(a, (sh_cap ? sh_cap : 1) * sizeof(const Library *));
 	out_trans->ldflags = arena_alloc(a, (ld_cap ? ld_cap : 1) * sizeof(const char *));
 	out_trans->tested_exes = arena_alloc(a, (exe_cap ? exe_cap : 1) * sizeof(const Executable *));
+	out_trans->system = arena_alloc(a, (sys_cap ? sys_cap : 1) * sizeof(const char *));
 
 	// Pass 2: collect includes, defines, ldflags, and libraries in reverse
 	// topological order (dependents before dependencies).
@@ -392,6 +399,7 @@ Result deps_collect_transitive(
 					}
 				}
 			}
+			add_unique(out_trans->system, &out_trans->num_system, lib->system);
 			if (lib->type == STATIC) {
 				if (!lib_list_contains(out_trans->static_libs, out_trans->num_static_libs, lib)) {
 					out_trans->static_libs[out_trans->num_static_libs++] = lib;
@@ -407,10 +415,174 @@ Result deps_collect_transitive(
 			if (is_tested_exe(target, t)) {
 				add_unique(out_trans->public_includes, &out_trans->num_includes, exe->includes);
 				add_unique(out_trans->public_defines, &out_trans->num_defines, exe->defines);
+				add_unique(out_trans->system, &out_trans->num_system, exe->system);
 				out_trans->tested_exes[out_trans->num_tested_exes++] = exe;
 			}
 		}
 	}
 
+	return Ok(NULL);
+}
+
+/* ─── System libraries ─── */
+
+// execv does not search PATH, so a bare name is looked up here. NULL when it is
+// not found: execv would otherwise run a file of that name in the current directory.
+static const char *find_program(Arena *a, const char *name)
+{
+	if (strchr(name, '/')) {
+		return name;
+	}
+	const char *path = getenv("PATH");
+	if (!path) {
+		return NULL;
+	}
+	StrView rest = sv_fromc(path);
+	for (bool more = true; more;) {
+		StrView dir;
+		more = sv_split(rest, ':', &dir, &rest);
+		const char *candidate = rnstr_path(a, dir.len ? rnstr_sv_dup(a, dir) : ".", name, NULL);
+		if (fs_is_executable(candidate)) {
+			return candidate;
+		}
+	}
+	return NULL;
+}
+
+// pkg-config escapes its output for a shell (`-I/My\ Libs`, `-DNAME=\"x\"`), so
+// it is split as a shell would: backslash escapes, single and double quotes.
+static const char **split_words(Arena *a, const char *text)
+{
+	// Each word takes at least one byte of text and its end one more, so these
+	// bound the words and the bytes they need.
+	usize len = strlen(text);
+	const char **words = arena_alloc(a, (len / 2 + 2) * sizeof(*words));
+	char *buf = arena_alloc(a, len + 1);
+	usize n = 0;
+
+	for (const char *p = text;;) {
+		p += strspn(p, " \t\r\n");
+		if (!*p) {
+			break;
+		}
+		words[n++] = buf;
+		char quote = 0;
+		for (; *p && (quote || !strchr(" \t\r\n", *p)); ++p) {
+			if (quote == '\'') {
+				if (*p == '\'') {
+					quote = 0;
+				} else {
+					*buf++ = *p;
+				}
+			} else if (*p == '\\' && p[1] && (!quote || strchr("\"\\$`", p[1]))) {
+				*buf++ = *++p;
+			} else if (quote && *p == quote) {
+				quote = 0;
+			} else if (!quote && (*p == '\'' || *p == '"')) {
+				quote = *p;
+			} else {
+				*buf++ = *p;
+			}
+		}
+		*buf++ = '\0';
+	}
+	words[n] = NULL;
+	return words;
+}
+
+static char *read_and_remove(Arena *a, const char *path)
+{
+	char *text = NULL;
+	Result r = fs_read_file(a, path, &text);
+	result_free(&r);
+	r = fs_remove_file(path);
+	result_free(&r);
+	return text ? text : rnstr_dup(a, "");
+}
+
+// One pkg-config call: `flag` is --cflags or --libs.
+static Result pkg_config(
+	SystemLibs *libs, const char *target, const char *module, const char *flag, const char ***out
+) {
+	Arena *a = libs->arena;
+	const char *env_program = getenv("PKG_CONFIG");
+	const char *name = (env_program && env_program[0]) ? env_program : "pkg-config";
+	// Cross setups put arguments in PKG_CONFIG, such as "pkgconf --define-prefix".
+	const char **command = split_words(a, name);
+	const char	*program = command[0] ? find_program(a, command[0]) : NULL;
+	if (!program) {
+		return Err(ERR_PKG_CONFIG_START, name, module, target);
+	}
+
+	usize n = count_cstr_list(command);
+	const char **argv = arena_alloc(a, (n + 3) * sizeof(*argv));
+	argv[0] = program;
+	for (usize i = 1; i < n; ++i) {
+		argv[i] = command[i];
+	}
+	argv[n] = flag;
+	argv[n + 1] = module;
+	argv[n + 2] = NULL;
+
+	Try(fs_create_dir(libs->work_dir));
+	ProcSpec spec = {
+		.argv	  = argv,
+		.out_path = fs_temp_path(a, rnstr_path(a, libs->work_dir, "pkg-config.out", NULL)),
+		.err_path = fs_temp_path(a, rnstr_path(a, libs->work_dir, "pkg-config.err", NULL)),
+	};
+	i32 pid = 0;
+	ProcExit exit = {0};
+	Try(proc_spawn(&spec, &pid));
+	Try(proc_wait(pid, &pid, &exit));
+	char *text = read_and_remove(a, spec.out_path);
+	char *err = read_and_remove(a, spec.err_path);
+
+	if (exit.signaled) {
+		return Err(
+			ERR_SYSTEM_LIB, module, target, rnstr_sprintf(a, "killed by signal %d", exit.signal)
+		);
+	}
+	if (exit.code == 127) {
+		return Err(ERR_PKG_CONFIG_START, name, module, target);
+	}
+	if (exit.code != 0) {
+		err[strcspn(err, "\n")] = '\0';
+		if (!err[0]) {
+			err = rnstr_sprintf(a, "exited with status %d", exit.code);
+		}
+		return Err(ERR_SYSTEM_LIB, module, target, err);
+	}
+	*out = split_words(a, text);
+	return Ok(NULL);
+}
+
+Result
+deps_system_lib(SystemLibs *libs, const char *target, const char *module, const SystemLib **out)
+{
+	for (usize i = 0; i < libs->count; ++i) {
+		if (strcmp(libs->items[i].module, module) == 0) {
+			*out = &libs->items[i];
+			return Ok(NULL);
+		}
+	}
+
+	SystemLib lib = {.module = rnstr_dup(libs->arena, module)};
+	Try(pkg_config(libs, target, module, "--cflags", &lib.cflags));
+	Try(pkg_config(libs, target, module, "--libs", &lib.libs));
+
+	if (libs->count == libs->cap) {
+		usize cap = libs->cap ? libs->cap * 2 : 8;
+		SystemLib *items = arena_alloc(libs->arena, cap * sizeof(*items));
+		if (!items) {
+			return Err(ERR_OUT_OF_MEMORY, (int)(cap * sizeof(*items)));
+		}
+		if (libs->count) {
+			memcpy(items, libs->items, libs->count * sizeof(*items));
+		}
+		libs->items = items;
+		libs->cap = cap;
+	}
+	libs->items[libs->count] = lib;
+	*out					 = &libs->items[libs->count++];
 	return Ok(NULL);
 }

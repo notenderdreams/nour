@@ -584,16 +584,15 @@ TEST(Cache, repeated_builds_stay_noops_and_sources_keep_a_fixed_order)
 	Executable exe = EXE("app", "src/*.c");
 	Project proj = {.name = "P", .cc = w.cc, .targets = (void *[]){&exe, NULL}};
 
-	BUILD_EXPECT_CALLS(4, 1);
+	Result	r;
+	CcCalls c = build_calls(&proj, td.path, &w, &r);
+	ASSERT_RESULT_OK(r);
+	ASSERT_EQ(c.compiles, 4);
+	ASSERT_EQ(c.links, 1);
 
-	FILE *f = fopen(w.log, "r");
-	ASSERT_TRUE(f != NULL);
-	char log[8192] = {0};
-	usize n = fread(log, 1, sizeof(log) - 1, f);
-	fclose(f);
-	log[n] = '\0';
-	const char *pa = strstr(log, "src/a.c"), *pm = strstr(log, "src/m.c");
-	const char *pmain = strstr(log, "src/main.c"), *pz = strstr(log, "src/z.c");
+	// Compiles run in parallel and log in any order; the link fixes the order.
+	const char *pa = strstr(c.link, "/a."), *pm = strstr(c.link, "/m.");
+	const char *pmain = strstr(c.link, "/main."), *pz = strstr(c.link, "/z.");
 	ASSERT_TRUE(pa && pm && pmain && pz && pa < pm && pm < pmain && pmain < pz);
 
 	for (i32 i = 0; i < 15; ++i) {
