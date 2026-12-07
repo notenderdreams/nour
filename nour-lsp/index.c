@@ -1,5 +1,6 @@
 #include "index.h"
 #include "fs.h"
+#include "uri.h"
 
 #include <ctype.h>
 #include <string.h>
@@ -328,27 +329,16 @@ static i32 uri_next(const char **p)
 	return (u8)*c;
 }
 
-char *index_uri_path(Arena *a, const char *uri)
-{
-	usize prefix = strlen(FILE_SCHEME);
-	if (strncmp(uri, FILE_SCHEME, prefix) != 0)
-		return NULL;
-	const char *p = uri + prefix;
-	char *out = arena_alloc(a, strlen(p) + 1);
-	usize n = 0;
-	for (i32 ch; (ch = uri_next(&p)) >= 0;)
-		out[n++] = (char)ch;
-	out[n] = '\0';
-	return out;
-}
-
 // Whether `uri` is the file:// URI of `path`, however it is percent-encoded.
 static bool uri_names(const char *uri, const char *path)
 {
 	usize prefix = strlen(FILE_SCHEME);
 	if (strncmp(uri, FILE_SCHEME, prefix) != 0)
 		return false;
-	const char *p = uri + prefix;
+	// The authority is empty or `localhost`; the path starts at its first slash.
+	const char *p = strchr(uri + prefix, '/');
+	if (!p)
+		return false;
 	for (;; path++) {
 		i32 ch = uri_next(&p);
 		if (ch < 0 || !*path)
@@ -356,27 +346,6 @@ static bool uri_names(const char *uri, const char *path)
 		if (ch != (u8)*path)
 			return false;
 	}
-}
-
-static const char *path_uri(Arena *a, const char *path)
-{
-	// Not a strbuf: callers may be midway through a JSON reply in `a`.
-	static const char hex[] = "0123456789ABCDEF";
-	usize prefix = strlen(FILE_SCHEME);
-	char *out = arena_alloc(a, prefix + strlen(path) * 3 + 1);
-	memcpy(out, FILE_SCHEME, prefix);
-	usize n = prefix;
-	for (const u8 *p = (const u8 *)path; *p; p++) {
-		if (isalnum(*p) || strchr("/-._~", *p)) {
-			out[n++] = (char)*p;
-		} else {
-			out[n++] = '%';
-			out[n++] = hex[*p >> 4];
-			out[n++] = hex[*p & 0xF];
-		}
-	}
-	out[n] = '\0';
-	return out;
 }
 
 static const char *dir_of(Arena *a, const char *path)
@@ -479,7 +448,7 @@ static void add_includes(FileList *l, usize first)
 			const char *path = rel_path[0] == '/' ?
 									   rel_path :
 									   rnstr_path(l->a, dir_of(l->a, from), rel_path, NULL);
-			i64 to = add_file(l, path_uri(l->a, path), path);
+			i64 to = add_file(l, lsp_path_to_uri(l->a, path), path);
 			// Index again: add_file may have moved the array.
 			l->items[i].syms[k].file = (i32)to;
 		}
@@ -505,9 +474,9 @@ Index index_build(Arena *a, const LspSession *s, const char *uri)
 {
 	FileList	l = {.a = a, .s = s};
 	Index idx = {0};
-	const char *path = index_uri_path(a, uri);
+	const char *path = lsp_uri_to_path(a, uri);
 	const char *root = path ? find_root(a, s, path) : NULL;
-	if (root && add_file(&l, path_uri(a, root), root) >= 0) {
+	if (root && add_file(&l, lsp_path_to_uri(a, root), root) >= 0) {
 		idx.root_dir = dir_of(a, root);
 		add_includes(&l, 0);
 	}

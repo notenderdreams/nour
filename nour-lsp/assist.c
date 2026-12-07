@@ -2,6 +2,7 @@
 #include "fs.h"
 #include "index.h"
 #include "schema.h"
+#include "uri.h"
 
 #include <ctype.h>
 #include <string.h>
@@ -71,7 +72,7 @@ completion_item(JsonWriter *w, const char *label, i32 kind, const char *detail, 
 // Subdirectories and other `.nour` files where the typed include path points.
 static void complete_include(JsonWriter *w, Arena *a, const char *doc_uri, StrView typed)
 {
-	const char *doc_path = index_uri_path(a, doc_uri);
+	const char *doc_path = lsp_uri_to_path(a, doc_uri);
 	if (!doc_path)
 		return;
 	const char *slash = strrchr(doc_path, '/');

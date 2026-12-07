@@ -3,6 +3,9 @@
 #include <ctype.h>
 #include <string.h>
 
+/* Neither function uses a strbuf: callers may be midway through a JSON reply
+ * built in the same arena. */
+
 static i32 hex_value(char c)
 {
 	if (c >= '0' && c <= '9')
@@ -24,29 +27,39 @@ const char *lsp_uri_to_path(Arena *a, const char *uri)
 	if (!p)
 		return NULL;
 
-	strbuf_open(a);
+	char *out = arena_alloc(a, strlen(p) + 1);
+	usize n = 0;
 	for (; *p; ++p) {
 		i32 hi = (*p == '%' && p[1]) ? hex_value(p[1]) : -1;
 		i32 lo = (hi >= 0 && p[2]) ? hex_value(p[2]) : -1;
 		if (lo >= 0) {
-			strbuf_putc(a, (char)(hi * 16 + lo));
+			out[n++] = (char)(hi * 16 + lo);
 			p += 2;
 		} else {
-			strbuf_putc(a, *p);
+			out[n++] = *p;
 		}
 	}
-	return strbuf_finish(a);
+	out[n] = '\0';
+	return out;
 }
 
 const char *lsp_path_to_uri(Arena *a, const char *path)
 {
-	strbuf_open(a);
-	strbuf_append(a, "file://");
+	static const char hex[] = "0123456789ABCDEF";
+	const char *prefix = "file://";
+	usize prefix_len = strlen(prefix);
+	char *out = arena_alloc(a, prefix_len + strlen(path) * 3 + 1);
+	memcpy(out, prefix, prefix_len);
+	usize n = prefix_len;
 	for (const u8 *p = (const u8 *)path; *p; ++p) {
-		if (isalnum(*p) || strchr("/-._~", *p))
-			strbuf_putc(a, (char)*p);
-		else
-			strbuf_printf(a, "%%%02X", *p);
+		if (isalnum(*p) || strchr("/-._~", *p)) {
+			out[n++] = (char)*p;
+		} else {
+			out[n++] = '%';
+			out[n++] = hex[*p >> 4];
+			out[n++] = hex[*p & 0xF];
+		}
 	}
-	return strbuf_finish(a);
+	out[n] = '\0';
+	return out;
 }

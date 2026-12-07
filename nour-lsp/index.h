@@ -76,9 +76,6 @@ const Symbol *index_declaration(const Index *idx, StrView name, const IndexFile 
 
 IndexContext index_context_at(Arena *a, StrView text, usize offset);
 
-// The path of a file:// URI, percent-decoded, or NULL for any other scheme.
-char *index_uri_path(Arena *a, const char *uri);
-
 // The byte offset of an LSP position in `text`, clamped to its line.
 usize index_offset_at(StrView text, i64 line, i64 character, bool utf8);
 
