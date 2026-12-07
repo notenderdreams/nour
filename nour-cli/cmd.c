@@ -1,6 +1,7 @@
 #include "cmd.h"
 #include "arena.h"
 #include "builder.h"
+#include "progress.h"
 #include "cache.h"
 #include "fs.h"
 #include "loader.h"
@@ -31,6 +32,7 @@
 		{"profile", 'p', FLAG_STR, .val.s = "", "build profile (e.g. debug, release, staging)", \
 		 "<name>"},                                                                             \
 		{"release", 'r', FLAG_BOOL, .val.b = false, "shorthand for --profile release"},         \
+		{"jobs", 'j', FLAG_INT, .val.i = 0, "compiles at once (default: every CPU)", "<n>"},    \
 		FLAG_END,                                                                               \
 	}
 
@@ -81,7 +83,8 @@ Command test_cmd = {
 		 {"release", 'r', FLAG_BOOL, .val.b = false, "shorthand for --profile release"},
 		 {"filter", 'f', FLAG_STR, .val.s = "", "run only cases matching a suite.name glob",
 		  "<glob>"},
-		 {"jobs", 'j', FLAG_INT, .val.i = 0, "test files run at once (default: every CPU)", "<n>"},
+		 {"jobs", 'j', FLAG_INT, .val.i = 0, "test files and compiles at once (default: every CPU)",
+		  "<n>"},
 		 {"list", NO_SHORT, FLAG_BOOL, .val.b = false, "list the cases without running them"},
 		 {"fail-fast", NO_SHORT, FLAG_BOOL, .val.b = false, "stop after the first failing file"},
 		 FLAG_END,
@@ -185,13 +188,6 @@ Result cmd_init(Context *ctx)
 	ui_success("Initialized Nour project in current directory.");
 	ui_next_steps(NULL, "nour run");
 	return Ok(NULL);
-}
-
-static f64 time_ms(void)
-{
-	struct timespec ts;
-	clock_gettime(CLOCK_MONOTONIC, &ts);
-	return (f64)ts.tv_sec * 1000.0 + (f64)ts.tv_nsec / 1000000.0;
 }
 
 static const char *resolve_profile(Context *ctx)
@@ -323,20 +319,26 @@ static Result execute_project_build(
 	}
 
 	printf(
-		"\n  %s%sBuilding%s %s%s%s v%s [%s]\n", th.bold, th.teal, th.reset, th.white, proj->name,
-		th.reset, proj->version ? proj->version : NOUR_PKG_VERSION, profile_name(profile)
+		"\n%snour build%s  %s%s %s · %s · %u jobs%s\n\n", th.bold, th.reset, th.dim, proj->name,
+		proj->version ? proj->version : NOUR_PKG_VERSION, profile_name(profile), build_job_count(),
+		th.reset
 	);
-	ui_tree_step(false, "preprocess manifest", timing.preprocess_ms);
-	ui_tree_step(false, "load manifest [libnour.so]", timing.load_ms);
+	fflush(stdout); // before any compiler output
+	build_set_events(progress_start());
 
-	f64 start = time_ms();
 	Try(build_target(proj, project_dir, target_name, profile));
-	ui_tree_step(true, "compile targets", time_ms() - start);
 
 	char duration[32];
 	ui_format_duration(duration, sizeof(duration), time_ms() - total_start);
-	printf("\n");
-	ui_success("Finished build in %s", duration);
+	ProgressTotals totals = progress_totals();
+	char out_dir[PATH_MAX];
+	project_out_dir(out_dir, sizeof(out_dir), proj, profile_name(profile));
+	printf(
+		"\n%s%sBuilt in %s%s %s(%zu target%s, %zu compiled, %zu reused, %zu warnings)%s\n", th.bold,
+		th.emerald, duration, th.reset, th.dim, totals.targets, totals.targets == 1 ? "" : "s",
+		totals.compiled, totals.reused, totals.warnings, th.reset
+	);
+	printf("%s  %s/%s\n", th.dim, out_dir, th.reset);
 
 	record_clean_list(a, project_dir, proj);
 	if (out_bin) {
@@ -345,8 +347,20 @@ static Result execute_project_build(
 	return Ok(NULL);
 }
 
+// Compiles at once, from --jobs.
+static Result apply_jobs(Context *ctx)
+{
+	i32 jobs = flag(ctx, "jobs", 0);
+	if (jobs < 0) {
+		return Err("'--jobs' must be 0 or more, got %d", jobs);
+	}
+	build_set_jobs((u32)jobs);
+	return Ok(NULL);
+}
+
 Result cmd_build(Context *ctx)
 {
+	Try(apply_jobs(ctx));
 	const char *project_dir = flag(ctx, "dir", ".");
 	const char *target_name = flag(ctx, "target", "");
 	const char *profile = resolve_profile(ctx);
@@ -361,6 +375,7 @@ Result cmd_build(Context *ctx)
 
 Result cmd_run(Context *ctx)
 {
+	Try(apply_jobs(ctx));
 	const char *project_dir = flag(ctx, "dir", ".");
 	const char *target_name = flag(ctx, "target", "");
 	const char *profile = resolve_profile(ctx);
@@ -543,6 +558,7 @@ Result cmd_test(Context *ctx)
 	if (jobs < 0) {
 		return Err("'--jobs' must be 0 or more, got %d", jobs);
 	}
+	build_set_jobs((u32)jobs);
 	TestOptions opts = {
 		.test_name = ctx->n_args > 0 ? ctx->args[0] : NULL,
 		.profile   = resolve_profile(ctx),
@@ -575,6 +591,7 @@ Result cmd_test(Context *ctx)
 		th.reset, proj->version ? proj->version : NOUR_PKG_VERSION, profile_name(opts.profile)
 	);
 	fflush(stdout); // before any compiler output
+	build_set_events(progress_start());
 	TestSummary s;
 	Try(testrun(proj, project_dir, &opts, &a, &s));
 	record_clean_list(&a, project_dir, proj);

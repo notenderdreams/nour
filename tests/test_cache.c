@@ -648,19 +648,19 @@ TEST(Cache, a_repaired_output_link_is_reported_as_a_miss)
 	char out[4096];
 	ASSERT_TRUE(
 		strstr(
-			build_output(&proj, td.path, out, sizeof(out)), "nums: 1/1 objects reused, archived"
+			build_output(&proj, td.path, out, sizeof(out)),
+			"nums             0 compiled, 1 reused, archived"
 		) == NULL
 	);
 	ASSERT_TRUE(
 		strstr(
-			build_output(&proj, td.path, out, sizeof(out)),
-			"nums: 1/1 objects reused, reused archive"
+			build_output(&proj, td.path, out, sizeof(out)), "cached    nums             1 reused"
 		) != NULL
 	);
 
 	ASSERT_TRUE(run_sh("ln -sf /nonexistent \"%s/build/debug/libnums.a\"", td.path));
 	build_output(&proj, td.path, out, sizeof(out));
-	ASSERT_TRUE(strstr(out, "reused archive") == NULL);
-	ASSERT_TRUE(strstr(out, "nums: 1/1 objects reused, archived") != NULL);
-	ASSERT_TRUE(strstr(build_output(&proj, td.path, out, sizeof(out)), "reused archive") != NULL);
+	ASSERT_TRUE(strstr(out, "cached    nums") == NULL);
+	ASSERT_TRUE(strstr(out, "nums             0 compiled, 1 reused, archived") != NULL);
+	ASSERT_TRUE(strstr(build_output(&proj, td.path, out, sizeof(out)), "cached    nums") != NULL);
 }

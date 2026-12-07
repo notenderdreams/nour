@@ -3,6 +3,7 @@
 #include "depfile.h"
 #include "fs.h"
 #include "hash.h"
+#include "proc.h"
 #include "utils.h"
 
 #include <errno.h>
@@ -153,9 +154,29 @@ static const char *object_path(Arena *a, const StoreDirs *store, const char *ste
 	return rnstr_path(a, store->objects, rnstr_sprintf(a, "%s.%s.o", stem, key), NULL);
 }
 
-static Result cached_object(
+// A source whose object is not stored yet: everything needed to compile it, and
+// to file the result once the compiler is done.
+typedef struct {
+	const char	   *src;
+	const char	   *stem;
+	const char	   *depfile_prefix;
+	const char	   *tmp_object;
+	const char	   *tmp_depfile;
+	const char	   *tmp_output; // the compiler's stdout and stderr, shown when it ends
+	const char	   *cmd;
+	Hasher			base;
+	struct timespec start;
+	f64				started; // for the progress display
+	bool			finished;
+	usize			slot; // where the result goes in CachedObjects
+	i32				pid;
+} CompileJob;
+
+/* Finds the stored object for `src`. On a miss `job->cmd` is set and the caller
+ * compiles it; `out` is filled only on a hit. */
+static Result find_object(
 	Arena *a, const CacheScope *scope, const StoreDirs *store, const char *flags, const char *src,
-	ObjectEntry *out
+	usize slot, ObjectEntry *out, CompileJob *job
 ) {
 	const char *stem = file_stem(a, src);
 
@@ -187,49 +208,191 @@ static Result cached_object(
 		if (keys.object_key) {
 			const char *object = object_path(a, store, stem, keys.object_key);
 			if (entry_is_intact(object)) {
-				*out = (ObjectEntry){.object = object, .depfile = depfile, .reused = true};
+				*out	 = (ObjectEntry){.object = object, .depfile = depfile, .reused = true};
+				job->cmd = NULL;
 				return Ok(NULL);
 			}
 		}
 	}
 
-	// Whatever a failed step leaves behind; after the renames these are gone.
-	const char *tmp_object = fs_temp_path(a, rnstr_path(a, store->objects, stem, NULL));
-	const char *tmp_depfile = fs_temp_path(a, rnstr_path(a, store->deps, stem, NULL));
-	defer(remove, tmp_object);
-	defer(remove, tmp_depfile);
+	// Named by slot too: two sources can share a stem, and compile together.
+	const char *unique = rnstr_sprintf(a, "%s.%zu", stem, slot);
+	const char *tmp_object = fs_temp_path(a, rnstr_path(a, store->objects, unique, NULL));
+	const char *tmp_depfile = fs_temp_path(a, rnstr_path(a, store->deps, unique, NULL));
+	const char *tmp_output =
+		fs_temp_path(a, rnstr_path(a, store->deps, rnstr_sprintf(a, "%s.log", unique), NULL));
 
 	// The command may carry arguments, so `cc` is not quoted.
-	const char *cmd = rnstr_sprintf(
-		a, "%s -c %s -o %s -MMD -MF %s %s", scope->cc, sh_quote(a, src), sh_quote(a, tmp_object),
-		sh_quote(a, tmp_depfile), flags
-	);
-	struct timespec compile_start;
-	clock_gettime(CLOCK_REALTIME, &compile_start);
-	if (system(cmd)) {
-		return Err(ERR_BUILD_FAILED, scope->target);
+	*job = (CompileJob){
+		.src			= src,
+		.stem			= stem,
+		.depfile_prefix = depfile_prefix,
+		.tmp_object		= tmp_object,
+		.tmp_depfile	= tmp_depfile,
+		.tmp_output		= tmp_output,
+		.cmd			= rnstr_sprintf(
+			   a, "%s -c %s -o %s -MMD -MF %s %s", scope->cc, sh_quote(a, src),
+			   sh_quote(a, tmp_object), sh_quote(a, tmp_depfile), flags
+		   ),
+		.base = base,
+		.slot = slot,
+	};
+	return Ok(NULL);
+}
+
+// Files a finished compile under its key, from the closure this compile saw,
+// never the previous one.
+static Result file_object(Arena *a, const StoreDirs *store, CompileJob *job, ObjectEntry *out)
+{
+	if (!fs_file_exists(job->tmp_depfile) && is_unpreprocessed_assembly(job->src)) {
+		Try(fs_write_file(job->tmp_depfile, "asm:\n"));
 	}
 
-	if (!fs_file_exists(tmp_depfile) && is_unpreprocessed_assembly(src)) {
-		Try(fs_write_file(tmp_depfile, "asm:\n"));
-	}
-
-	// Key from the closure this compile saw, never the previous one.
 	DependencyKeys keys;
-	Try(dependency_keys(a, base, tmp_depfile, &compile_start, &keys));
+	Try(dependency_keys(a, job->base, job->tmp_depfile, &job->start, &keys));
 	if (!keys.object_key) {
-		return Err(ERR_DEP_VANISHED, src);
+		return Err(ERR_DEP_VANISHED, job->src);
 	}
 
-	const char *object = object_path(a, store, stem, keys.object_key);
+	const char *object = object_path(a, store, job->stem, keys.object_key);
 	const char *depfile = rnstr_path(
-		a, store->deps, rnstr_sprintf(a, "%s%s.d", depfile_prefix, keys.closure_id), NULL
+		a, store->deps, rnstr_sprintf(a, "%s%s.d", job->depfile_prefix, keys.closure_id), NULL
 	);
-	Try(fs_rename(tmp_object, object));
-	Try(fs_rename(tmp_depfile, depfile));
+	Try(fs_rename(job->tmp_object, object));
+	Try(fs_rename(job->tmp_depfile, depfile));
 
 	*out = (ObjectEntry){.object = object, .depfile = depfile, .reused = false};
 	return Ok(NULL);
+}
+
+// A compile's output is held back and shown whole, so parallel compiles do not interleave.
+static void show_output(Arena *a, const BuildEvents *events, const char *path)
+{
+	char *text = NULL;
+	Result r = fs_read_file(a, path, &text);
+	result_free(&r);
+	if (text && text[0]) {
+		if (events && events->compiler_output) {
+			events->compiler_output(text);
+		} else {
+			fputs(text, stderr);
+			fflush(stderr);
+		}
+	}
+}
+
+// proc_wait for any child, reporting the running compiles while it waits.
+static Result wait_compile(
+	const CacheScope *scope, const CompileJob *jobs, usize started, usize done, usize total,
+	ActiveCompile *active, i32 *out_pid, ProcExit *out
+) {
+	if (!scope->events || !scope->events->compiling) {
+		return proc_wait(-1, out_pid, out);
+	}
+	// Poll often so a free slot is refilled at once; redraw far less often.
+	f64 redraw_at = 0;
+	for (;;) {
+		Try(proc_poll(out_pid, out));
+		if (*out_pid) {
+			return Ok(NULL);
+		}
+		if (time_ms() >= redraw_at) {
+			usize n = 0;
+			for (usize i = 0; i < started; ++i) {
+				if (!jobs[i].finished) {
+					active[n++] = (ActiveCompile){
+						.path	 = project_relative(scope, jobs[i].src),
+						.started = jobs[i].started,
+					};
+				}
+			}
+			scope->events->compiling(scope->target, done, total, active, n);
+			redraw_at = time_ms() + 80;
+		}
+		nanosleep(&(struct timespec){.tv_nsec = 2 * 1000 * 1000}, NULL);
+	}
+}
+
+// Keeps the first failure; later ones are only freed.
+static void keep_first(Result *kept, Result next)
+{
+	if (kept->ok) {
+		*kept = next;
+	} else {
+		result_free(&next);
+	}
+}
+
+/* Compiles every job, up to the scope's `jobs` at a time. After a failure
+ * nothing new is started, the running ones finish, and the first failure is
+ * returned. */
+static Result compile_jobs(
+	Arena *a, const CacheScope *scope, const StoreDirs *store, CompileJob *jobs, usize count,
+	CachedObjects *out
+) {
+	usize limit = scope->jobs ? scope->jobs : proc_cpu_count();
+	usize next = 0;
+	usize running = 0;
+	Result failure = Ok(NULL);
+	ActiveCompile *active = arena_alloc(a, (count ? count : 1) * sizeof(*active));
+
+	while (next < count || running) {
+		while (next < count && running < limit && failure.ok) {
+			CompileJob *job = &jobs[next++];
+			clock_gettime(CLOCK_REALTIME, &job->start);
+			job->started = time_ms();
+			job->finished = false;
+			const char *argv[] = {"/bin/sh", "-c", job->cmd, NULL};
+			ProcSpec	spec = {.argv = argv, .out_path = job->tmp_output};
+			Result started = proc_spawn(&spec, &job->pid);
+			if (!started.ok) {
+				keep_first(&failure, started);
+				break;
+			}
+			running++;
+		}
+		if (!running) {
+			break;
+		}
+
+		i32 pid = 0;
+		ProcExit exit = {0};
+		Result waited = wait_compile(
+			  scope, jobs, next, out->reused + next - running, out->count, active, &pid, &exit
+		  );
+		if (!waited.ok) {
+			keep_first(&failure, waited);
+			break; // nothing to wait on reliably; the leftovers are swept by `nour gc`
+		}
+
+		CompileJob *done = NULL;
+		for (usize i = 0; i < next && !done; ++i) {
+			done = (jobs[i].pid == pid) ? &jobs[i] : NULL;
+		}
+		if (!done) {
+			continue; // not one of ours
+		}
+		running--;
+		done->finished = true;
+		show_output(a, scope->events, done->tmp_output);
+
+		if (exit.signaled || exit.code != 0) {
+			keep_first(&failure, Err(ERR_BUILD_FAILED, scope->target));
+			continue;
+		}
+		ObjectEntry entry;
+		Result filed = file_object(a, store, done, &entry);
+		if (!filed.ok) {
+			keep_first(&failure, filed);
+			continue;
+		}
+		out->objects[done->slot] = entry.object;
+		out->depfiles[done->slot] = entry.depfile;
+	}
+	if (scope->events && scope->events->compiles_end) {
+		scope->events->compiles_end();
+	}
+	return failure;
 }
 
 Result cache_objects(
@@ -250,14 +413,30 @@ Result cache_objects(
 		.depfiles = arena_alloc(a, count * sizeof(*out->depfiles)),
 		.count	  = count,
 	};
+
+	CompileJob *jobs = arena_alloc(a, (count ? count : 1) * sizeof(*jobs));
+	usize num_jobs = 0;
 	for (usize i = 0; i < count; ++i) {
 		ObjectEntry entry;
-		Try(cached_object(a, scope, &store, flags, srcs[i], &entry));
+		CompileJob	job;
+		Try(find_object(a, scope, &store, flags, srcs[i], i, &entry, &job));
+		if (job.cmd) {
+			jobs[num_jobs++] = job;
+			continue;
+		}
 		out->objects[i] = entry.object;
 		out->depfiles[i] = entry.depfile;
-		out->reused += entry.reused;
+		out->reused++;
 	}
-	return Ok(NULL);
+
+	Result compiled = compile_jobs(a, scope, &store, jobs, num_jobs, out);
+	// After a rename these are gone; after a failure they are what is left behind.
+	for (usize i = 0; i < num_jobs; ++i) {
+		remove(jobs[i].tmp_object);
+		remove(jobs[i].tmp_depfile);
+		remove(jobs[i].tmp_output);
+	}
+	return compiled;
 }
 
 /* ─── Archives and links ─── */

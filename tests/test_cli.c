@@ -171,8 +171,8 @@ TEST(CLI, build_run_and_clean_workflow)
 	snprintf(project_dir, sizeof(project_dir), "%s/calc_app", td.path);
 	ASSERT_TRUE(run_cli(td.path, "build calc_app", &out));
 	ASSERT_EQ(out.exit_code, 0);
-	ASSERT_STR_CONTAINS(out.stdout_str, "Building calc_app");
-	ASSERT_STR_CONTAINS(out.stdout_str, "Finished build");
+	ASSERT_STR_CONTAINS(out.stdout_str, "nour build");
+	ASSERT_STR_CONTAINS(out.stdout_str, "Built in");
 
 	char bin_file[512];
 	snprintf(bin_file, sizeof(bin_file), "%s/calc_app/build/debug/calc_app", td.path);
@@ -184,7 +184,7 @@ TEST(CLI, build_run_and_clean_workflow)
 
 	ASSERT_TRUE(run_cli(td.path, "build calc_app", &out));
 	ASSERT_EQ(out.exit_code, 0);
-	ASSERT_STR_CONTAINS(out.stdout_str, "1/1 objects reused");
+	ASSERT_STR_CONTAINS(out.stdout_str, "1 reused");
 
 	// 3. Run
 	ASSERT_TRUE(run_cli(td.path, "run calc_app", &out));
@@ -547,11 +547,11 @@ TEST(CLI, static_library_archive_is_reused)
 	CliOutput out;
 	ASSERT_TRUE(run_cli(td.path, "build", &out));
 	ASSERT_EQ(out.exit_code, 0);
-	ASSERT_STR_CONTAINS(out.stdout_str, "0/1 objects reused, archived");
+	ASSERT_STR_CONTAINS(out.stdout_str, "1 compiled, 0 reused, archived");
 
 	ASSERT_TRUE(run_cli(td.path, "build", &out));
 	ASSERT_EQ(out.exit_code, 0);
-	ASSERT_STR_CONTAINS(out.stdout_str, "1/1 objects reused, reused archive");
+	ASSERT_STR_CONTAINS(out.stdout_str, "1 reused");
 }
 
 TEST(CLI, shared_library_edit_relinks_dependent_and_gc)
@@ -572,14 +572,14 @@ TEST(CLI, shared_library_edit_relinks_dependent_and_gc)
 
 	CliOutput out;
 	ASSERT_TRUE(run_cli(td.path, "build", &out));
-	ASSERT_STR_CONTAINS(out.stdout_str, "app: 0/1 objects reused, linked");
+	ASSERT_STR_CONTAINS(out.stdout_str, "app              1 compiled, 0 reused, linked");
 	ASSERT_TRUE(run_cli(td.path, "build", &out));
-	ASSERT_STR_CONTAINS(out.stdout_str, "app: 1/1 objects reused, reused link");
+	ASSERT_STR_CONTAINS(out.stdout_str, "cached    app              1 reused");
 
 	// The app's own object is reused, but it links against the new library.
 	write_test_file(td.path, "lib/val.c", "int val(void) { return 2; }\n");
 	ASSERT_TRUE(run_cli(td.path, "build", &out));
-	ASSERT_STR_CONTAINS(out.stdout_str, "app: 1/1 objects reused, linked");
+	ASSERT_STR_CONTAINS(out.stdout_str, "app              0 compiled, 1 reused, linked");
 	ASSERT_TRUE(run_cli(td.path, "run", &out));
 	ASSERT_EQ(out.exit_code, 0);
 	ASSERT_STR_CONTAINS(out.stdout_str, "VAL=2");
@@ -588,7 +588,7 @@ TEST(CLI, shared_library_edit_relinks_dependent_and_gc)
 	ASSERT_EQ(out.exit_code, 0);
 	ASSERT_STR_CONTAINS(out.stdout_str, "Removed");
 	ASSERT_TRUE(run_cli(td.path, "build", &out));
-	ASSERT_STR_CONTAINS(out.stdout_str, "app: 1/1 objects reused, reused link");
+	ASSERT_STR_CONTAINS(out.stdout_str, "cached    app              1 reused");
 	ASSERT_TRUE(run_cli(td.path, "gc", &out));
 	ASSERT_STR_CONTAINS(out.stdout_str, "Nothing to remove");
 }

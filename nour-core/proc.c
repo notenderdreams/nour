@@ -65,12 +65,12 @@ Result proc_spawn(const ProcSpec *spec, i32 *out_pid)
 	return Ok(NULL);
 }
 
-Result proc_wait(i32 pid, i32 *out_pid, ProcExit *out)
+static Result wait_child(i32 pid, int options, i32 *out_pid, ProcExit *out)
 {
 	int status = 0;
 	pid_t done;
 	do {
-		done = waitpid((pid_t)pid, &status, 0);
+		done = waitpid((pid_t)pid, &status, options);
 	} while (done < 0 && errno == EINTR);
 	if (done < 0) {
 		return Err(ERR_PROC_WAIT, strerror(errno));
@@ -83,6 +83,16 @@ Result proc_wait(i32 pid, i32 *out_pid, ProcExit *out)
 			.signal	  = WIFSIGNALED(status) ? WTERMSIG(status) : 0,
 	};
 	return Ok(NULL);
+}
+
+Result proc_wait(i32 pid, i32 *out_pid, ProcExit *out)
+{
+	return wait_child(pid, 0, out_pid, out);
+}
+
+Result proc_poll(i32 *out_pid, ProcExit *out)
+{
+	return wait_child(-1, WNOHANG, out_pid, out);
 }
 
 u32 proc_cpu_count(void)

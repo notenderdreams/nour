@@ -434,6 +434,137 @@ TEST(Builder, compile_commands_merge_every_built_target)
 	ASSERT_TRUE(strstr(text, "src/two.c") != NULL);
 }
 
+// A compiler that logs "start" and "end" around a pause, so overlap shows in the log.
+static void write_slow_cc(const char *dir, char *cc, usize cap, char *log, usize log_cap)
+{
+	snprintf(cc, cap, "%s/slowcc.sh", dir);
+	snprintf(log, log_cap, "%s/slow.log", dir);
+	char script[1024];
+	snprintf(
+		script, sizeof(script),
+		"#!/bin/sh\n"
+		"if [ \"$1\" = --version ]; then echo slowcc; exit 0; fi\n"
+		"echo start >> \"%s\"; sleep 0.3; echo end >> \"%s\"\n"
+		"exec cc \"$@\"\n",
+		log, log
+	);
+	write_test_file(dir, "slowcc.sh", script);
+	chmod(cc, 0755);
+}
+
+static bool log_has_overlap(Arena *a, const char *log)
+{
+	char *text = NULL;
+	Result r = fs_read_file(a, log, &text);
+	result_free(&r);
+	return text && strstr(text, "start\nstart\n") != NULL;
+}
+
+static void write_four_sources(const char *dir)
+{
+	write_test_file(
+		dir, "src/main.c",
+		"int b(void); int c(void); int d(void);\nint main(void) { return b() + c() + d(); }\n"
+	);
+	write_test_file(dir, "src/b.c", "int b(void) { return 0; }\n");
+	write_test_file(dir, "src/c.c", "int c(void) { return 0; }\n");
+	write_test_file(dir, "src/d.c", "int d(void) { return 0; }\n");
+}
+
+TEST(Builder, sources_compile_in_parallel_up_to_jobs)
+{
+	arena_scratch(a, 4096);
+	char cc[512], log[512];
+
+	for (u32 jobs = 1; jobs <= 4; jobs += 3) {
+		TMPDIR_AUTO(td);
+		write_four_sources(td.path);
+		write_slow_cc(td.path, cc, sizeof(cc), log, sizeof(log));
+
+		Executable exe = {
+			.kind	 = T_EXECUTABLE,
+			.name	 = "app",
+			.root	 = "src/main.c",
+			.sources = (const char *[]){"src/*.c", NULL},
+		};
+		Project proj = {
+			.name	   = "Par",
+			.cc		   = cc,
+			.build_dir = "build",
+			.targets   = (void *[]){&exe, NULL},
+		};
+
+		build_set_jobs(jobs);
+		Result r = build_target(&proj, td.path, "app", "debug");
+		build_set_jobs(0);
+		ASSERT_RESULT_OK(r);
+
+		// One at a time never overlaps; four at once does.
+		ASSERT_EQ(log_has_overlap(&a, log), jobs > 1);
+		char run[600];
+		snprintf(run, sizeof(run), "\"%s/build/debug/app\"", td.path);
+		ASSERT_EQ(system(run), 0);
+	}
+}
+
+TEST(Builder, one_failing_source_lets_the_others_finish_and_be_kept)
+{
+	TMPDIR_AUTO(td);
+	write_four_sources(td.path);
+	write_test_file(td.path, "src/c.c", "int c(void) { return oops; }\n");
+
+	Executable exe = {
+		.kind	 = T_EXECUTABLE,
+		.name	 = "app",
+		.root	 = "src/main.c",
+		.sources = (const char *[]){"src/*.c", NULL},
+	};
+	Project proj = {.name = "Par", .build_dir = "build", .targets = (void *[]){&exe, NULL}};
+
+	build_set_jobs(4);
+	Result bad = build_target(&proj, td.path, "app", "debug");
+	ASSERT_FALSE(bad.ok);
+	result_free(&bad);
+
+	// The sources that compiled were stored, so fixing one file rebuilds only it.
+	write_test_file(td.path, "src/c.c", "int c(void) { return 0; }\n");
+	Result good = build_target(&proj, td.path, "app", "debug");
+	build_set_jobs(0);
+	ASSERT_RESULT_OK(good);
+
+	char run[600];
+	snprintf(run, sizeof(run), "\"%s/build/debug/app\"", td.path);
+	ASSERT_EQ(system(run), 0);
+}
+
+TEST(Builder, sources_sharing_a_stem_compile_together)
+{
+	TMPDIR_AUTO(td);
+	write_test_file(
+		td.path, "src/main.c",
+		"int one(void); int two(void);\nint main(void) { return one() + two(); }\n"
+	);
+	write_test_file(td.path, "src/a/util.c", "int one(void) { return 0; }\n");
+	write_test_file(td.path, "src/b/util.c", "int two(void) { return 0; }\n");
+
+	Executable exe = {
+		.kind	 = T_EXECUTABLE,
+		.name	 = "app",
+		.root	 = "src/main.c",
+		.sources = (const char *[]){"src/a/*.c", "src/b/*.c", NULL},
+	};
+	Project proj = {.name = "Par", .build_dir = "build", .targets = (void *[]){&exe, NULL}};
+
+	build_set_jobs(4);
+	Result r = build_target(&proj, td.path, "app", "debug");
+	build_set_jobs(0);
+	ASSERT_RESULT_OK(r);
+
+	char run[600];
+	snprintf(run, sizeof(run), "\"%s/build/debug/app\"", td.path);
+	ASSERT_EQ(system(run), 0);
+}
+
 TEST(Builder, build_executable_with_static_library_dep)
 {
 	TMPDIR_AUTO(td);

@@ -1,3 +1,4 @@
+#include "proc.h"
 #include "builder.h"
 #include "arena.h"
 #include "cache.h"
@@ -197,6 +198,40 @@ static void append_profile_flags(Arena *a, const char *profile)
 
 /* ─── Per-build context ─── */
 
+static const BuildEvents *build_events;
+static u32				  build_jobs;
+
+void build_set_jobs(u32 jobs)
+{
+	build_jobs = jobs;
+}
+
+u32 build_job_count(void)
+{
+	return build_jobs ? build_jobs : proc_cpu_count();
+}
+
+void build_set_events(const BuildEvents *events)
+{
+	build_events = events;
+}
+
+static void target_begin(void)
+{
+	if (build_events && build_events->target_begin) {
+		build_events->target_begin();
+	}
+}
+
+static void target_end(const char *target, const CachedObjects *objects, const char *outcome)
+{
+	if (build_events && build_events->target_end) {
+		build_events->target_end(
+			target, objects->count - objects->reused, objects->reused, outcome
+		);
+	}
+}
+
 typedef struct {
 	const char *cc;
 	const char *compiler_id;
@@ -226,6 +261,8 @@ static CacheScope cache_scope(const BuildEnv *env, CacheKind kind, const char *t
 		.profile	 = env->profile,
 		.kind		 = kind,
 		.target		 = target,
+		.jobs		 = build_jobs,
+		.events		 = build_events,
 	};
 }
 
@@ -441,13 +478,6 @@ static void append_dep_linkargs(Arena *a, const BuildEnv *env, const DepTransiti
 	}
 }
 
-// One line per target, from the build itself rather than the CLI.
-static void report_target(const char *target, const CachedObjects *objects, const char *outcome)
-{
-	printf("✓ %s: %zu/%zu objects reused, %s\n", target, objects->reused, objects->count, outcome);
-	fflush(stdout); // keep order with compiler and linker output
-}
-
 typedef struct {
 	LinkKind	 kind;
 	const char	*out_name;
@@ -510,7 +540,7 @@ static Result link_and_commit(
 	CachedArtifact artifact;
 	Try(link_target(a, env, scope, req, objects, trans, &artifact));
 	Try(cache_commit(a, scope, objects, &artifact, 1));
-	report_target(scope->target, objects, artifact.reused ? "reused link" : "linked");
+	target_end(scope->target, objects, artifact.reused ? NULL : "linked");
 	return Ok(NULL);
 }
 
@@ -519,6 +549,7 @@ static Result link_and_commit(
 static Result build_library(
 	const Library *lib, const Project *proj, const BuildEnv *env, const DepTransitive *trans
 ) {
+	target_begin();
 	Try(generate_config_header(proj, (const Target *)lib, env->project_dir, env->profile));
 
 	if ((!lib->sources || !lib->sources[0]) && (!lib->mods || !lib->mods[0])) {
@@ -576,13 +607,14 @@ static Result build_library(
 	CachedArtifact artifact;
 	Try(cache_archive(&a, &scope, out_name, &objects, lib_out_path(&a, env, lib), &artifact));
 	Try(cache_commit(&a, &scope, &objects, &artifact, 1));
-	report_target(lib->name, &objects, artifact.reused ? "reused archive" : "archived");
+	target_end(lib->name, &objects, artifact.reused ? NULL : "archived");
 	return Ok(NULL);
 }
 
 static Result build_executable(
 	const Executable *exe, const Project *proj, const BuildEnv *env, const DepTransitive *trans
 ) {
+	target_begin();
 	Try(generate_config_header(proj, (const Target *)exe, env->project_dir, env->profile));
 
 	const char *root = resolve_executable_root(exe, env->project_dir);
@@ -741,6 +773,7 @@ static Result build_test(
 	const Test *test, const Project *proj, const BuildEnv *env, const DepTransitive *trans,
 	Arena *out_arena, TestBinaries *out
 ) {
+	target_begin();
 	Try(generate_config_header(proj, (const Target *)test, env->project_dir, env->profile));
 
 	if (!test->sources || !test->sources[0]) {
@@ -829,7 +862,7 @@ static Result build_test(
 	}
 
 	Try(cache_commit(&a, &scope, &objects, artifacts, files.count));
-	report_target(
+	target_end(
 		test->name, &objects, rnstr_sprintf(&a, "%zu/%zu test links reused", reused, files.count)
 	);
 	return Ok(NULL);

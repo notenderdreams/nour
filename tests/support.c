@@ -1,3 +1,5 @@
+#include "progress.h"
+#include "theme.h"
 #include "support.h"
 #include "builder.h"
 
@@ -147,7 +149,10 @@ const char *build_output(const Project *proj, const char *dir, char *buf, usize 
 	FILE *f = freopen(path, "w", stdout);
 	if (!f)
 		abort();
+	theme_init(); // stdout is a file here, so the plain theme
+	build_set_events(progress_start());
 	Result r = build_project(proj, dir);
+	build_set_events(NULL);
 	result_free(&r);
 	fflush(stdout);
 	dup2(saved, fileno(stdout));

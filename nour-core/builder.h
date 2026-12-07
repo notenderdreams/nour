@@ -1,12 +1,18 @@
 #pragma once
 
 #include "arena.h"
+#include "events.h"
 #include "nour.h"
 #include "types.h"
 
 Result generate_config_header(
 	const Project *proj, const Target *target, const char *project_dir, const char *profile
 );
+// How many compiles run at once in later builds; 0 uses every CPU.
+void build_set_jobs(u32 jobs);
+u32	 build_job_count(void); // what that resolves to
+// Who hears about later builds; NULL for nobody. Not copied.
+void   build_set_events(const BuildEvents *events);
 Result build_project(const Project *proj, const char *project_dir);
 Result build_target(
 	const Project *proj, const char *project_dir, const char *target_name, const char *profile
