@@ -1,4 +1,5 @@
 #include "lsp.h"
+#include "assist.h"
 #include "json.h"
 
 #include <nour/config.h>
@@ -264,6 +265,13 @@ static Result on_initialize(Call *c)
 	json_bool(&w, true);
 	json_obj_end(&w);
 	json_obj_end(&w);
+	json_key(&w, "completionProvider");
+	json_obj_begin(&w);
+	json_key(&w, "triggerCharacters");
+	json_raw(&w, "[\".\",\"\\\"\",\"/\"]");
+	json_obj_end(&w);
+	json_key(&w, "hoverProvider");
+	json_bool(&w, true);
 	json_obj_end(&w);
 	json_key(&w, "serverInfo");
 	json_obj_begin(&w);
@@ -344,6 +352,18 @@ static Result on_did_close(Call *c)
 	return Ok(NULL);
 }
 
+/* ─── Completion and hover ─── */
+
+static Result on_completion(Call *c)
+{
+	return lsp_completion(c->s, c->a, c->params);
+}
+
+static Result on_hover(Call *c)
+{
+	return lsp_hover(c->s, c->a, c->params);
+}
+
 /* ─── Dispatch ─── */
 
 typedef struct {
@@ -354,6 +374,8 @@ typedef struct {
 static const Route requests[] = {
 	{"initialize", on_initialize},
 	{"shutdown", on_shutdown},
+	{"textDocument/completion", on_completion},
+	{"textDocument/hover", on_hover},
 };
 
 static const Route notifications[] = {
