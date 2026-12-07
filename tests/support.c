@@ -3,6 +3,7 @@
 #include "support.h"
 #include "builder.h"
 #include "arena.h"
+#include "utils.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -224,39 +225,55 @@ void write_greet_app(const char *dir, const char *cc)
 	);
 }
 
+// Runs `cmd` in a shell: every value in it must already be quoted with sh_quote.
+static bool run_quoted(const char *cmd)
+{
+	return system(cmd) == 0;
+}
+
+static void write_hello_source(const char *dir, i32 value)
+{
+	arena_scratch(a, 1024);
+	write_test_file(dir, "vendor/hello/include/hello.h", "int hello(void);\n");
+	write_test_file(
+		dir, "vendor/hello/hello.c",
+		rnstr_sprintf(&a, "int hello(void) { return %d; }\n", (int)value)
+	);
+}
+
 void vendor_hello(const char *dir, i32 value)
 {
 	arena_scratch(a, 4096);
-	write_test_file(dir, "vendor/hello/include/hello.h", "int hello(void);\n");
-	write_test_file(
-		dir, "vendor/hello/hello.c",
-		rnstr_sprintf(&a, "int hello(void) { return %d; }\n", (int)value)
+	write_hello_source(dir, value);
+	const char *cmd = rnstr_sprintf(
+		&a, "cd %s && cc -c hello.c && rm -f libhello.a && ar rcs libhello.a hello.o",
+		sh_quote(&a, rnstr_path(&a, dir, "vendor/hello", NULL))
 	);
-	if (!run_sh(
-			"cd \"%s/vendor/hello\" && cc -c hello.c && rm -f libhello.a && ar rcs libhello.a hello.o",
-			dir
-		))
+	if (!run_quoted(cmd))
 		abort();
 }
 
-void vendor_hello_shared(const char *dir, i32 value, const char *file)
+void vendor_hello_shared(const char *dir, i32 value, const char *file, const char *name)
 {
 	arena_scratch(a, 4096);
-	write_test_file(dir, "vendor/hello/include/hello.h", "int hello(void);\n");
-	write_test_file(
-		dir, "vendor/hello/hello.c",
-		rnstr_sprintf(&a, "int hello(void) { return %d; }\n", (int)value)
-	);
+	write_hello_source(dir, value);
 	// Found through the rpath, as the copy next to the program must be.
 #ifdef __APPLE__
-	const char *shared = rnstr_sprintf(&a, "-dynamiclib -install_name @rpath/%s", file);
+	const char *install = rnstr_sprintf(&a, "@rpath/%s", name ? name : file);
+	const char *shared = rnstr_sprintf(&a, "-dynamiclib -install_name %s", sh_quote(&a, install));
 #else
-	const char *shared = rnstr_sprintf(&a, "-shared -fPIC -Wl,-soname,%s", file);
+	const char *shared =
+		name ? rnstr_sprintf(
+				   &a, "-shared -fPIC %s", sh_quote(&a, rnstr_sprintf(&a, "-Wl,-soname,%s", name))
+			   ) :
+			   "-shared -fPIC";
 #endif
+	const char *q = sh_quote(&a, file);
 	const char *cmd = rnstr_sprintf(
-		&a, "cd \"%%s/vendor/hello\" && rm -f '%s' && cc %s -o '%s' hello.c", file, shared, file
+		&a, "cd %s && rm -f %s && cc %s -o %s hello.c",
+		sh_quote(&a, rnstr_path(&a, dir, "vendor/hello", NULL)), q, shared, q
 	);
-	if (!run_sh(cmd, dir))
+	if (!run_quoted(cmd))
 		abort();
 }
 

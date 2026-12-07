@@ -1365,7 +1365,7 @@ TEST(CLI, prebuilt_shared_library_is_copied_next_to_the_program)
 {
 	TMPDIR_AUTO(td);
 	LoggingCc w = logging_cc(td.path);
-	vendor_hello_shared(td.path, 7, SHARED_HELLO);
+	vendor_hello_shared(td.path, 7, SHARED_HELLO, SHARED_HELLO);
 	write_prebuilt_app(td.path, w.cc, "vendor/hello/" SHARED_HELLO);
 
 	CliOutput out;
@@ -1387,7 +1387,7 @@ TEST(CLI, replacing_a_prebuilt_shared_library_relinks_and_unchanged_does_not)
 {
 	TMPDIR_AUTO(td);
 	LoggingCc w = logging_cc(td.path);
-	vendor_hello_shared(td.path, 7, SHARED_HELLO);
+	vendor_hello_shared(td.path, 7, SHARED_HELLO, SHARED_HELLO);
 	write_prebuilt_app(td.path, w.cc, "vendor/hello/" SHARED_HELLO);
 
 	CliOutput out;
@@ -1408,7 +1408,7 @@ TEST(CLI, replacing_a_prebuilt_shared_library_relinks_and_unchanged_does_not)
 	ASSERT_EQ(stat(copy, &after), 0);
 	ASSERT_EQ(after.st_ino, before.st_ino);
 
-	vendor_hello_shared(td.path, 9, SHARED_HELLO);
+	vendor_hello_shared(td.path, 9, SHARED_HELLO, SHARED_HELLO);
 	remove(w.log);
 	ASSERT_TRUE(run_cli(td.path, "run", &out));
 	ASSERT_EQ(out.exit_code, 0);
@@ -1422,7 +1422,7 @@ TEST(CLI, prebuilt_shared_library_with_a_version_suffix_is_linked_by_file)
 {
 	TMPDIR_AUTO(td);
 	LoggingCc w = logging_cc(td.path);
-	vendor_hello_shared(td.path, 7, "libhello.so.1");
+	vendor_hello_shared(td.path, 7, "libhello.so.1", "libhello.so.1");
 	write_prebuilt_app(td.path, w.cc, "vendor/hello/libhello.so.1");
 
 	CliOutput out;

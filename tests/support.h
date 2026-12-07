@@ -62,9 +62,10 @@ void write_greet_app(const char *dir, const char *cc);
  * be: include/hello.h and libhello.a, whose hello() returns `value`. */
 void vendor_hello(const char *dir, i32 value);
 /* A prebuilt shared library at <dir>/vendor/hello/<file>, with include/hello.h,
- * whose hello() returns `value`. Its install name or soname is the bare file
- * name, so it is found through the rpath. */
-void vendor_hello_shared(const char *dir, i32 value, const char *file);
+ * whose hello() returns `value`. The loader finds it through the rpath as `name`:
+ * its install name is @rpath/<name> (@rpath/<file> when `name` is NULL), its
+ * soname is `name` (none when NULL). */
+void vendor_hello_shared(const char *dir, i32 value, const char *file, const char *name);
 /* A Library `hello` prebuilt from `path`, a Library `mid` that uses it, and an
  * app that uses mid and includes <hello.h>. It prints "hello=<hello()> mid=<mid()>". */
 void write_prebuilt_app(const char *dir, const char *cc, const char *path);
