@@ -11,7 +11,10 @@ typedef struct {
 	char *text;
 	usize text_len;
 	i64	  version;
+	bool  check_pending; // changed since its diagnostics were last published
 } LspDocument;
+
+typedef struct LspPublished LspPublished;
 
 typedef struct {
 	bool		 initialized;
@@ -23,6 +26,10 @@ typedef struct {
 	LspDocument *docs;
 	usize		 n_docs;
 	usize		 cap_docs;
+	// Files whose last published diagnostics were not empty (diagnostics.c).
+	LspPublished *published;
+	usize		  n_published;
+	usize		  cap_published;
 } LspSession;
 
 // Outgoing messages, each the JSON body of one framed message.
@@ -39,6 +46,16 @@ void lsp_session_free(LspSession *s);
  * notifications. Does no I/O; replies live in `a`. A message that cannot be
  * handled is answered with an error and leaves the session usable. */
 LspReplies lsp_handle(LspSession *s, Arena *a, StrView message);
+
+/* Runs the checks that changes since the last call asked for and returns the
+ * diagnostics to publish. The run loop calls it once input goes quiet, so a
+ * burst of changes is checked once, at its latest version. */
+LspReplies lsp_idle(LspSession *s, Arena *a);
+// Whether lsp_idle has work.
+bool lsp_checks_pending(const LspSession *s);
+
+void lsp_replies_push(Arena *a, LspReplies *out, const char *msg);
+void lsp_published_free(LspSession *s);
 
 // The open document at `uri`, or NULL.
 const LspDocument *lsp_document(const LspSession *s, const char *uri);
