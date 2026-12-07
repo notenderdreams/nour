@@ -628,6 +628,65 @@ TEST(Builder, job_limit_holds_across_targets)
 	ASSERT_EQ(run_built(td.path, "build/debug/app"), 0);
 }
 
+static usize one_status_lines;
+
+static void count_one(const char *target, usize compiled, usize reused, const char *outcome)
+{
+	(void)compiled, (void)reused, (void)outcome;
+	one_status_lines += strcmp(target, "one") == 0;
+}
+
+TEST(Builder, tests_and_their_library_compile_from_one_pool)
+{
+	arena_scratch(a, 4096);
+	char cc[512], log[512];
+
+	for (u32 jobs = 1; jobs <= 4; jobs += 3) {
+		TMPDIR_AUTO(td);
+		write_slow_cc(td.path, cc, sizeof(cc), log, sizeof(log));
+		THREE_TARGETS(td.path, cc);
+		write_test_file(
+			td.path, "tests/test_a.c",
+			"#include <nour/test.h>\nint one(void);\nTEST(a, one) { ASSERT_EQ(one(), 1); }\n"
+		);
+		write_test_file(
+			td.path, "tests/test_b.c",
+			"#include <nour/test.h>\nint one(void);\nTEST(b, one) { ASSERT_EQ(one(), 1); }\n"
+		);
+		Test ta = {
+			.kind	 = T_TEST,
+			.name	 = "ta",
+			.sources = (const char *[]){"tests/test_a.c", NULL},
+			.deps	 = (void *[]){&one, NULL},
+		};
+		Test tb = {
+			.kind	 = T_TEST,
+			.name	 = "tb",
+			.sources = (const char *[]){"tests/test_b.c", NULL},
+			.deps	 = (void *[]){&one, NULL},
+		};
+		proj.tests = (void *[]){&ta, &tb, NULL};
+
+		one_status_lines = 0;
+		BuildEvents events = {.target_end = count_one};
+		build_set_events(&events);
+		build_set_jobs(jobs);
+		TestBinaries bins = {0};
+		Result r = build_tests(&proj, td.path, NULL, "debug", &a, &bins);
+		build_set_jobs(0);
+		build_set_events(NULL);
+		ASSERT_RESULT_OK(r);
+
+		// Five compiles: the library's source, and each test's runner and file.
+		// No target has more than two, so filling -j4 takes compiles of all three.
+		ASSERT_EQ(log_max_running(&a, log), jobs);
+		ASSERT_EQ(one_status_lines, 1);
+		ASSERT_EQ(bins.count, 2);
+		ASSERT_EQ(run_built(td.path, "build/debug/tests/ta/test_a"), 0);
+		ASSERT_EQ(run_built(td.path, "build/debug/tests/tb/test_b"), 0);
+	}
+}
+
 TEST(Builder, compile_error_in_one_target_links_nothing_and_keeps_the_rest)
 {
 	TMPDIR_AUTO(td);
