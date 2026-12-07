@@ -8,6 +8,8 @@ BLAKE3_FLAGS := -Ithird_party/blake3 -DBLAKE3_NO_SSE2 -DBLAKE3_NO_SSE41 -DBLAKE3
 CFLAGS  := -O2 -Wall -Wextra -std=c11 -I. -I.nour -Iinclude -Inour-core -Inour-cli \
            -D_POSIX_C_SOURCE=200809L
 LDFLAGS := -ldl
+# CI sets EXTRA_CFLAGS=-Werror.
+CFLAGS  += $(EXTRA_CFLAGS)
 
 SRC := $(wildcard nour-core/*.c nour-cli/*.c) $(BLAKE3_SRC)
 HDR := $(wildcard nour-core/*.h nour-cli/*.h third_party/blake3/*.h)
