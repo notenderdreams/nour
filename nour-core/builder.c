@@ -50,32 +50,14 @@ Result generate_config_header(
 	const char *header_path = rnstr_path(&a, include_dir, "nour", "config.h", NULL);
 
 	const char *proj_ver = (proj->version && proj->version[0]) ? proj->version : "0.1.0";
-	char od_buf[96];
-	project_out_dir(od_buf, sizeof(od_buf), proj, profile);
-	const char *build_dir = od_buf;
-	const char *tgt_kind = !target					  ? "executable" :
-							target->kind == T_LIBRARY ? "library" :
-							target->kind == T_TEST	  ? "test" :
-														"executable";
-
-	// Resolve profile and sanitize to uppercase macro
-	const char *prof_str = profile_name(profile);
-	char prof_upper[64];
-	sanitize_macro_name(prof_str, prof_upper, sizeof(prof_upper));
-
-	// Mode tier resolution
-	bool is_debug = (strcmp(prof_str, "debug") == 0);
-	bool is_release = (strcmp(prof_str, "release") == 0);
-	i32 nour_debug = is_debug ? 1 : 0;
-	i32 nour_release = is_release ? 1 : 0;
-
 	i32 major = 0, minor = 0, patch = 0;
 	parse_semver(proj_ver, &major, &minor, &patch);
 
-	// Format template
+	char prof_upper[64];
+	sanitize_macro_name(profile_name(profile), prof_upper, sizeof(prof_upper));
+
 	const char *content = rnstr_sprintf(
-		&a, CONFIG_HEADER_TEMPLATE, proj_name, proj_ver, build_dir, major, minor, patch, tgt_name,
-		tgt_kind, prof_str, prof_upper, nour_debug, nour_release
+		&a, CONFIG_HEADER_TEMPLATE, proj_name, proj_ver, major, minor, patch, tgt_name, prof_upper
 	);
 
 	return write_if_changed(&a, header_path, content);
@@ -210,7 +192,7 @@ static void append_profile_flags(Arena *a, const char *profile)
 		strbuf_printf(a, " -O2 -DNDEBUG");
 	}
 	// Named custom profiles carry no implicit toolchain flags; they surface
-	// through NOUR_BUILD_PROFILE / NOUR_PROFILE_<NAME> macros only.
+	// through the NOUR_PROFILE_<NAME> macro in <nour/config.h> only.
 }
 
 /* ─── Per-build context ─── */

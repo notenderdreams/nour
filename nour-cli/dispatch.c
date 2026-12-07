@@ -210,7 +210,7 @@ static void print_entry(const char *label, const char *usage)
 
 static void help_cli(CLI *cli)
 {
-	ui_header(cli->version ? cli->version : NOUR_VERSION);
+	ui_header(cli->version ? cli->version : NOUR_PKG_VERSION);
 
 	printf("USAGE\n");
 	printf("  $ %s [COMMAND] [OPTIONS]\n\n", cli->name);
@@ -440,7 +440,7 @@ i32 dispatch(CLI *cli, i32 argc, char **argv)
 		return 0;
 	}
 	if (is_any(argv[1], "--version", "-V", "-v")) {
-		printf("%s v%s\n", cli->name, cli->version ? cli->version : NOUR_VERSION);
+		printf("%s v%s\n", cli->name, cli->version ? cli->version : NOUR_PKG_VERSION);
 		return 0;
 	}
 
