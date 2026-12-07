@@ -1,8 +1,11 @@
 #include "test.h"
+#include "support.h"
 #include "arena.h"
 #include "json.h"
 #include "lsp.h"
+#include "schema.h"
 
+#include <stddef.h>
 #include <string.h>
 
 // Sends one message and returns the parsed reply at `index`, or NULL.
@@ -278,4 +281,312 @@ TEST(Json, rejects_malformed_text)
 	ASSERT_RESULT_ERR(json_parse(&a, sv_fromc("tru")));
 	ASSERT_RESULT_ERR(json_parse(&a, sv_fromc("1 2")));
 	ASSERT_RESULT_ERR(json_parse(&a, sv_fromc("")));
+}
+
+/* ─── Completion and hover ─── */
+
+// Opens `text` at `uri`. A `|` in `text` marks the cursor and is removed; its
+// line and column go to `line` and `col`.
+static void
+open_at_cursor(LspSession *s, Arena *a, const char *uri, const char *text, i32 *line, i32 *col)
+{
+	char *clean = arena_alloc(a, strlen(text) + 1);
+	usize n = 0;
+	i32 l = 0, c = 0;
+	*line = 0;
+	*col  = 0;
+	for (const char *p = text; *p; p++) {
+		if (*p == '|') {
+			*line = l;
+			*col  = c;
+			continue;
+		}
+		clean[n++] = *p;
+		if (*p == '\n') {
+			l++;
+			c = 0;
+		} else {
+			c++;
+		}
+	}
+	clean[n] = '\0';
+
+	JsonWriter w = json_writer_open(a);
+	json_obj_begin(&w);
+	json_key(&w, "jsonrpc");
+	json_str(&w, "2.0");
+	json_key(&w, "method");
+	json_str(&w, "textDocument/didOpen");
+	json_key(&w, "params");
+	json_obj_begin(&w);
+	json_key(&w, "textDocument");
+	json_obj_begin(&w);
+	json_key(&w, "uri");
+	json_str(&w, uri);
+	json_key(&w, "version");
+	json_num(&w, 1);
+	json_key(&w, "text");
+	json_str(&w, clean);
+	json_obj_end(&w);
+	json_obj_end(&w);
+	json_obj_end(&w);
+	send(s, a, json_writer_finish(&w));
+}
+
+// Sends `method` at a position of `uri` and returns the response's result.
+static const JsonValue *
+at_position(LspSession *s, Arena *a, const char *method, const char *uri, i32 line, i32 col)
+{
+	const char *msg = rnstr_sprintf(
+		a,
+		"{\"jsonrpc\":\"2.0\",\"id\":9,\"method\":\"%s\",\"params\":{\"textDocument\":"
+		"{\"uri\":\"%s\"},\"position\":{\"line\":%d,\"character\":%d}}}",
+		method, uri, line, col
+	);
+	return json_get(send(s, a, msg), "result");
+}
+
+// Completion at the `|` of `text`, opened as `uri`.
+static const JsonValue *complete(LspSession *s, Arena *a, const char *uri, const char *text)
+{
+	i32 line, col;
+	open_at_cursor(s, a, uri, text, &line, &col);
+	return at_position(s, a, "textDocument/completion", uri, line, col);
+}
+
+// Hover at the `|` of `text`, opened as `uri`.
+static const JsonValue *hover(LspSession *s, Arena *a, const char *uri, const char *text)
+{
+	i32 line, col;
+	open_at_cursor(s, a, uri, text, &line, &col);
+	return at_position(s, a, "textDocument/hover", uri, line, col);
+}
+
+static const JsonValue *completion_items(const JsonValue *result)
+{
+	const JsonValue *items = json_is(result, JSON_OBJECT) ? json_get(result, "items") : result;
+	return json_is(items, JSON_ARRAY) ? items : NULL;
+}
+
+// The completion item labelled `label`, or NULL.
+static const JsonValue *item(const JsonValue *result, const char *label)
+{
+	const JsonValue *items = completion_items(result);
+	for (usize i = 0; items && i < items->arr.len; i++) {
+		const char *l = json_path_str(items->arr.items[i], "label");
+		if (l && strcmp(l, label) == 0)
+			return items->arr.items[i];
+	}
+	return NULL;
+}
+
+static usize item_count(const JsonValue *result)
+{
+	const JsonValue *items = completion_items(result);
+	return items ? items->arr.len : 0;
+}
+
+TEST(Lsp, initialize_advertises_completion_and_hover)
+{
+	arena_scratch(a);
+	LspSession s __attribute__((cleanup(lsp_session_free)));
+	lsp_session_init(&s);
+
+	const JsonValue *r = send(&s, &a, INITIALIZE);
+	ASSERT_NOT_NULL(json_path(r, "result.capabilities.completionProvider"));
+	ASSERT_TRUE(json_path(r, "result.capabilities.hoverProvider")->b);
+}
+
+TEST(Lsp, completes_kinds_at_the_top_level)
+{
+	arena_scratch(a);
+	LspSession s __attribute__((cleanup(lsp_session_free)));
+	lsp_session_init(&s);
+	session_up(&s, &a);
+
+	const JsonValue *r = complete(&s, &a, "file:///p/project.nour", "Module core = {\n};\n\nExe|");
+	ASSERT_EQ(item_count(r), 6);
+	ASSERT_NOT_NULL(item(r, "Executable"));
+	ASSERT_NOT_NULL(item(r, "Library"));
+	ASSERT_NOT_NULL(item(r, "Module"));
+	ASSERT_NOT_NULL(item(r, "Test"));
+	ASSERT_NOT_NULL(item(r, "Profile"));
+	ASSERT_NOT_NULL(item(r, "Project"));
+}
+
+TEST(Lsp, completes_only_the_fields_of_the_enclosing_kind)
+{
+	arena_scratch(a);
+	LspSession s __attribute__((cleanup(lsp_session_free)));
+	lsp_session_init(&s);
+	session_up(&s, &a);
+
+	const char *uri = "file:///p/project.nour";
+	const JsonValue *r = complete(
+		  &s, &a, uri,
+		  "Test t = {\n\t.data = \"x\",\n};\n\nExecutable x = {\n\t.sources = { \"a.c\" },\n\t.|\n};\n"
+	  );
+	ASSERT_NOT_NULL(item(r, "root"));
+	ASSERT_NOT_NULL(item(r, "sources"));
+	ASSERT_NOT_NULL(item(r, "deps"));
+	ASSERT_NULL(item(r, "data"));
+	ASSERT_NULL(item(r, "public_includes"));
+	ASSERT_NULL(item(r, "kind"));
+	ASSERT_NULL(item(r, "name"));
+	ASSERT_STR_EQ(json_path_str(item(r, "sources"), "detail"), "string list");
+	ASSERT_STR_CONTAINS(json_path_str(item(r, "sources"), "documentation"), "Source files");
+
+	r = complete(&s, &a, uri, "Executable x = {\n\t.root = \"m.c\",\n};\n\nTest t = {\n\t.so|\n");
+	ASSERT_NOT_NULL(item(r, "data"));
+	ASSERT_NOT_NULL(item(r, "sources"));
+	ASSERT_NULL(item(r, "root"));
+}
+
+TEST(Lsp, offers_nothing_inside_strings_lists_and_comments)
+{
+	arena_scratch(a);
+	LspSession s __attribute__((cleanup(lsp_session_free)));
+	lsp_session_init(&s);
+	session_up(&s, &a);
+
+	const char *uri = "file:///p/project.nour";
+	ASSERT_EQ(
+		item_count(complete(&s, &a, uri, "Module m = {\n\t.sources = { \"src/.|\" },\n};\n")), 0
+	);
+	ASSERT_EQ(item_count(complete(&s, &a, uri, "Module m = {\n\t.sources = { .| },\n};\n")), 0);
+	ASSERT_EQ(item_count(complete(&s, &a, uri, "// see Module m.|\n")), 0);
+}
+
+TEST(Lsp, completes_nour_files_inside_an_include)
+{
+	arena_scratch(a);
+	TMPDIR_AUTO(td);
+	write_test_file(td.path, "project.nour", "");
+	write_test_file(td.path, "extra.nour", "");
+	write_test_file(td.path, "main.c", "");
+	write_test_file(td.path, "core/mod.nour", "");
+	LspSession s __attribute__((cleanup(lsp_session_free)));
+	lsp_session_init(&s);
+	session_up(&s, &a);
+
+	const char *uri = rnstr_sprintf(&a, "file://%s/project.nour", td.path);
+	const JsonValue *r = complete(&s, &a, uri, "#include \"|\n");
+	ASSERT_NOT_NULL(item(r, "extra.nour"));
+	ASSERT_NOT_NULL(item(r, "core/"));
+	ASSERT_NULL(item(r, "main.c"));
+	ASSERT_NULL(item(r, "project.nour"));
+
+	r = complete(&s, &a, uri, "#include \"core/|\n");
+	ASSERT_EQ(item_count(r), 1);
+	ASSERT_NOT_NULL(item(r, "mod.nour"));
+}
+
+TEST(Lsp, hover_describes_a_field_and_a_kind)
+{
+	arena_scratch(a);
+	LspSession s __attribute__((cleanup(lsp_session_free)));
+	lsp_session_init(&s);
+	session_up(&s, &a);
+
+	const char *uri = "file:///p/project.nour";
+	const JsonValue *r = hover(&s, &a, uri, "Module core = {\n\t.sou|rces = { \"*.c\" },\n};\n");
+	const char *text = json_path_str(r, "contents.value");
+	ASSERT_NOT_NULL(text);
+	ASSERT_STR_CONTAINS(text, "string list");
+	ASSERT_STR_CONTAINS(text, "Source files");
+	ASSERT_EQ(json_path(r, "range.start.line")->num, 1);
+	ASSERT_EQ(json_path(r, "range.start.character")->num, 2);
+	ASSERT_EQ(json_path(r, "range.end.character")->num, 9);
+
+	r = hover(&s, &a, uri, "Mod|ule core = {\n};\n");
+	ASSERT_STR_CONTAINS(json_path_str(r, "contents.value"), "sources and include directories");
+
+	r = hover(&s, &a, uri, "Module core = {\n\t.da|ta = \"x\",\n};\n");
+	ASSERT_TRUE(json_is(r, JSON_NULL));
+}
+
+/* ─── Schema table ─── */
+
+/* The fields a manifest writes, per struct of include/nour.h. `kind` and `name`
+ * are left out: the preprocessor generates them, and Nour sets
+ * `Project.profiles`. A field added to a struct belongs here and in the table. */
+typedef struct {
+	const char *name;
+	usize		offset;
+} PublicField;
+
+#define PF(Kind, field) {#field, offsetof(Kind, field)}
+
+static const PublicField executable_public[] = {
+	PF(Executable, root),	 PF(Executable, sources), PF(Executable, includes),
+	PF(Executable, defines), PF(Executable, mods),	  PF(Executable, cflags),
+	PF(Executable, ldflags), PF(Executable, system),  PF(Executable, deps),
+};
+static const PublicField library_public[] = {
+	PF(Library, type),	   PF(Library, path),			PF(Library, sources),
+	PF(Library, includes), PF(Library, mods),			PF(Library, public_includes),
+	PF(Library, defines),  PF(Library, public_defines), PF(Library, cflags),
+	PF(Library, ldflags),  PF(Library, system),			PF(Library, deps),
+};
+static const PublicField module_public[] = {
+	PF(Module, sources),
+	PF(Module, includes),
+	PF(Module, mods),
+};
+static const PublicField test_public[] = {
+	PF(Test, sources), PF(Test, includes), PF(Test, defines), PF(Test, mods), PF(Test, cflags),
+	PF(Test, ldflags), PF(Test, system),   PF(Test, deps),	  PF(Test, data),
+};
+static const PublicField profile_public[] = {
+	PF(Profile, cflags),
+	PF(Profile, ldflags),
+	PF(Profile, defines),
+};
+static const PublicField project_public[] = {
+	PF(Project, version), PF(Project, cc),	  PF(Project, build_dir),
+	PF(Project, targets), PF(Project, tests),
+};
+
+typedef struct {
+	const char		  *kind;
+	const PublicField *fields;
+	usize			   n;
+} PublicKind;
+
+#define PK(Kind, arr) {#Kind, arr, sizeof(arr) / sizeof(arr[0])}
+
+static const PublicKind public_kinds[] = {
+	PK(Executable, executable_public), PK(Library, library_public),
+	PK(Module, module_public),		   PK(Test, test_public),
+	PK(Profile, profile_public),	   PK(Project, project_public),
+};
+
+TEST(Lsp, schema_table_matches_include_nour_h)
+{
+	usize n_kinds;
+	schema_kinds(&n_kinds);
+	ASSERT_EQ(n_kinds, sizeof(public_kinds) / sizeof(public_kinds[0]));
+
+	for (usize k = 0; k < n_kinds; k++) {
+		const PublicKind *pk = &public_kinds[k];
+		const SchemaKind *sk = schema_kind(sv_fromc(pk->kind));
+		ASSERT_NOT_NULL(sk);
+		EXPECT_EQ(sk->n_fields, pk->n);
+
+		// Every table entry names a real field of its struct...
+		for (usize i = 0; i < sk->n_fields; i++) {
+			const PublicField *match = NULL;
+			for (usize j = 0; j < pk->n; j++) {
+				if (strcmp(pk->fields[j].name, sk->fields[i].name) == 0)
+					match = &pk->fields[j];
+			}
+			ASSERT_NOT_NULL(match);
+			EXPECT_EQ(sk->fields[i].offset, match->offset);
+			ASSERT_NOT_NULL(sk->fields[i].type);
+			ASSERT_NOT_NULL(sk->fields[i].doc);
+		}
+		// ...and every public field has an entry.
+		for (usize j = 0; j < pk->n; j++)
+			ASSERT_NOT_NULL(schema_field(sk, sv_fromc(pk->fields[j].name)));
+	}
 }
