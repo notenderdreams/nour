@@ -128,6 +128,16 @@ static Result strlist_push(Arena *a, StrList *l, const char *s)
 	return Ok(NULL);
 }
 
+static bool strlist_contains(const StrList *l, const char *s)
+{
+	for (usize i = 0; i < l->count; ++i) {
+		if (strcmp(l->items[i], s) == 0) {
+			return true;
+		}
+	}
+	return false;
+}
+
 static Result collect_glob(
 	Arena *a, const char *project_dir, const char *src, ErrorCode no_match, const char *owner,
 	StrList *src_list
@@ -138,8 +148,11 @@ static Result collect_glob(
 	}
 	defer(globfree, &g);
 
+	// A module reached through two others, or overlapping globs, still compile each file once.
 	for (usize k = 0; k < (usize)g.gl_pathc; ++k) {
-		Try(strlist_push(a, src_list, g.gl_pathv[k]));
+		if (!strlist_contains(src_list, g.gl_pathv[k])) {
+			Try(strlist_push(a, src_list, g.gl_pathv[k]));
+		}
 	}
 	return Ok(NULL);
 }
@@ -938,16 +951,6 @@ static const char *source_stem(Arena *a, const char *path)
 	const char *base = path_basename(path);
 	const char *dot = strrchr(base, '.');
 	return dot ? rnstr_sprintf(a, "%.*s", (int)(dot - base), base) : rnstr_dup(a, base);
-}
-
-static bool strlist_contains(const StrList *l, const char *s)
-{
-	for (usize i = 0; i < l->count; ++i) {
-		if (strcmp(l->items[i], s) == 0) {
-			return true;
-		}
-	}
-	return false;
 }
 
 // The Test's own modules, then those of each executable it tests.
