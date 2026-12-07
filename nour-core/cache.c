@@ -351,6 +351,8 @@ static Result run_jobs(Arena *a, CompilePool *pool)
 			ProcSpec	spec = {.argv = argv, .out_path = job->tmp_output};
 			Result started = proc_spawn(&spec, &job->pid);
 			if (!started.ok) {
+				// It never ran: neither listed as running nor counted as done.
+				next--;
 				keep_first(&failure, started);
 				break;
 			}
@@ -404,14 +406,18 @@ Result cache_compile(Arena *a, CompilePool *pool)
 	Result compiled = run_jobs(a, pool);
 	// After a rename these are gone; after a failure they are what is left behind.
 	for (usize i = 0; i < pool->count; ++i) {
-		remove(pool->items[i].tmp_object);
-		remove(pool->items[i].tmp_depfile);
-		remove(pool->items[i].tmp_output);
+		const char *tmps[] = {
+			pool->items[i].tmp_object, pool->items[i].tmp_depfile, pool->items[i].tmp_output
+		};
+		for (usize k = 0; k < sizeof(tmps) / sizeof(tmps[0]); ++k) {
+			Result removed = fs_remove_file(tmps[k]);
+			result_free(&removed); // a leftover is swept by `nour gc`
+		}
 	}
 	return compiled;
 }
 
-// Room for `more` jobs.
+// Jobs move when the array grows, so nothing may keep a pointer into `pool->items` across this.
 static void pool_reserve(Arena *a, CompilePool *pool, usize more)
 {
 	if (pool->count + more <= pool->cap) {
