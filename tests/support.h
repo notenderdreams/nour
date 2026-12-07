@@ -10,6 +10,8 @@
 #include <sys/types.h>
 
 void write_test_file(const char *dir, const char *relpath, const char *content);
+// As write_test_file, then made executable.
+void write_test_script(const char *dir, const char *relpath, const char *content);
 
 /* Compiler wrapper for the build seam: logs each call, then runs the real cc. */
 typedef struct {

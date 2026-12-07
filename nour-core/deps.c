@@ -426,12 +426,16 @@ Result deps_collect_transitive(
 
 /* ─── System libraries ─── */
 
-// execv does not search PATH, so a bare name is looked up here.
+// execv does not search PATH, so a bare name is looked up here. NULL when it is
+// not found: execv would otherwise run a file of that name in the current directory.
 static const char *find_program(Arena *a, const char *name)
 {
-	const char *path = getenv("PATH");
-	if (strchr(name, '/') || !path) {
+	if (strchr(name, '/')) {
 		return name;
+	}
+	const char *path = getenv("PATH");
+	if (!path) {
+		return NULL;
 	}
 	StrView rest = sv_fromc(path);
 	for (bool more = true; more;) {
@@ -442,31 +446,47 @@ static const char *find_program(Arena *a, const char *name)
 			return candidate;
 		}
 	}
-	return name;
+	return NULL;
 }
 
+// pkg-config escapes its output for a shell (`-I/My\ Libs`, `-DNAME=\"x\"`), so
+// it is split as a shell would: backslash escapes, single and double quotes.
 static const char **split_words(Arena *a, const char *text)
 {
+	// Each word takes at least one byte of text and its end one more, so these
+	// bound the words and the bytes they need.
+	usize len = strlen(text);
+	const char **words = arena_alloc(a, (len / 2 + 2) * sizeof(*words));
+	char *buf = arena_alloc(a, len + 1);
 	usize n = 0;
-	for (const char *p = text; *p;) {
-		p += strspn(p, " \t\r\n");
-		if (*p) {
-			n++;
-			p += strcspn(p, " \t\r\n");
-		}
-	}
 
-	const char **words = arena_alloc(a, (n + 1) * sizeof(*words));
-	usize k = 0;
-	for (const char *p = text; *p;) {
+	for (const char *p = text;;) {
 		p += strspn(p, " \t\r\n");
-		usize len = strcspn(p, " \t\r\n");
-		if (len) {
-			words[k++] = rnstr_sv_dup(a, (StrView){.data = p, .len = len});
-			p += len;
+		if (!*p) {
+			break;
 		}
+		words[n++] = buf;
+		char quote = 0;
+		for (; *p && (quote || !strchr(" \t\r\n", *p)); ++p) {
+			if (quote == '\'') {
+				if (*p == '\'') {
+					quote = 0;
+				} else {
+					*buf++ = *p;
+				}
+			} else if (*p == '\\' && p[1] && (!quote || strchr("\"\\$`", p[1]))) {
+				*buf++ = *++p;
+			} else if (quote && *p == quote) {
+				quote = 0;
+			} else if (!quote && (*p == '\'' || *p == '"')) {
+				quote = *p;
+			} else {
+				*buf++ = *p;
+			}
+		}
+		*buf++ = '\0';
 	}
-	words[k] = NULL;
+	words[n] = NULL;
 	return words;
 }
 
@@ -477,7 +497,7 @@ static char *read_and_remove(Arena *a, const char *path)
 	result_free(&r);
 	r = fs_remove_file(path);
 	result_free(&r);
-	return text ? text : "";
+	return text ? text : rnstr_dup(a, "");
 }
 
 // One pkg-config call: `flag` is --cflags or --libs.
@@ -487,7 +507,22 @@ static Result pkg_config(
 	Arena *a = libs->arena;
 	const char *env_program = getenv("PKG_CONFIG");
 	const char *name = (env_program && env_program[0]) ? env_program : "pkg-config";
-	const char *argv[] = {find_program(a, name), flag, module, NULL};
+	// Cross setups put arguments in PKG_CONFIG, such as "pkgconf --define-prefix".
+	const char **command = split_words(a, name);
+	const char	*program = command[0] ? find_program(a, command[0]) : NULL;
+	if (!program) {
+		return Err(ERR_PKG_CONFIG_START, name, module, target);
+	}
+
+	usize n = count_cstr_list(command);
+	const char **argv = arena_alloc(a, (n + 3) * sizeof(*argv));
+	argv[0] = program;
+	for (usize i = 1; i < n; ++i) {
+		argv[i] = command[i];
+	}
+	argv[n] = flag;
+	argv[n + 1] = module;
+	argv[n + 2] = NULL;
 
 	Try(fs_create_dir(libs->work_dir));
 	ProcSpec spec = {
@@ -502,11 +537,19 @@ static Result pkg_config(
 	char *text = read_and_remove(a, spec.out_path);
 	char *err = read_and_remove(a, spec.err_path);
 
-	if (exit.signaled || exit.code == 127) {
+	if (exit.signaled) {
+		return Err(
+			ERR_SYSTEM_LIB, module, target, rnstr_sprintf(a, "killed by signal %d", exit.signal)
+		);
+	}
+	if (exit.code == 127) {
 		return Err(ERR_PKG_CONFIG_START, name, module, target);
 	}
 	if (exit.code != 0) {
 		err[strcspn(err, "\n")] = '\0';
+		if (!err[0]) {
+			err = rnstr_sprintf(a, "exited with status %d", exit.code);
+		}
 		return Err(ERR_SYSTEM_LIB, module, target, err);
 	}
 	*out = split_words(a, text);

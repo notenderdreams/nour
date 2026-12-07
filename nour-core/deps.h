@@ -54,6 +54,7 @@ typedef struct {
 } SystemLibs;
 
 /* The flags of `module`, a system library `target` names. pkg-config runs
- * without a shell: $PKG_CONFIG when set, else `pkg-config` from PATH. */
+ * without a shell: $PKG_CONFIG when set (split into words, so it may carry
+ * arguments), else `pkg-config` from PATH. */
 Result
 deps_system_lib(SystemLibs *libs, const char *target, const char *module, const SystemLib **out);

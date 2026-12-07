@@ -1079,3 +1079,75 @@ TEST(CLI, system_library_named_by_a_library_and_its_app_is_linked_once)
 	ASSERT_EQ(out.exit_code, 0);
 	ASSERT_EQ(link_arg_count(&w, "-lgreet"), 1);
 }
+
+TEST(CLI, system_library_flags_are_split_as_a_shell_would)
+{
+	TMPDIR_AUTO(td);
+	FakePkgConfig p = install_greet(td.path, "");
+	ASSERT_TRUE(run_sh("cd \"%s\" && mv sys \"My Libs\"", td.path));
+	arena_scratch(a, 4096);
+	// pkg-config escapes a space in a path and the quotes of a define.
+	fake_pkg_module(
+		&p, "greet",
+		rnstr_sprintf(&a, "-I%s/My\\ Libs -DWHO=\\\"world\\\" '-DTAG=\"a b\"'\n", td.path),
+		rnstr_sprintf(&a, "-L%s/My\\ Libs -lgreet\n", td.path)
+	);
+	write_test_file(
+		td.path, "project.nour",
+		"Executable app = {\n    .root = \"main.c\",\n    .system = { \"greet\" },\n};\n"
+		"Project P = {\n    .targets = { &app },\n};\n"
+	);
+	write_test_file(
+		td.path, "main.c",
+		"#include <stdio.h>\n#include <greet.h>\n"
+		"int main(void) { printf(\"%s %s %d\\n\", WHO, TAG, greet()); return 0; }\n"
+	);
+
+	CliOutput out;
+	ASSERT_TRUE(run_cli_pkg(td.path, p.path, "run", &out));
+	ASSERT_EQ(out.exit_code, 0);
+	ASSERT_STR_CONTAINS(out.stdout_str, "world a b 42");
+}
+
+TEST(CLI, pkg_config_killed_by_a_signal_says_so)
+{
+	TMPDIR_AUTO(td);
+	LoggingCc w = logging_cc(td.path);
+	write_app_needing(td.path, w.cc, "greet");
+	write_test_script(td.path, "crash.sh", "#!/bin/sh\nkill -9 $$\n");
+
+	arena_scratch(a, 4096);
+	CliOutput out;
+	ASSERT_TRUE(run_cli_pkg(td.path, rnstr_path(&a, td.path, "crash.sh", NULL), "build", &out));
+	ASSERT_NE(out.exit_code, 0);
+	ASSERT_EQ(cc_calls(&w).compiles, 0);
+	ASSERT_STR_CONTAINS(out.stderr_str, "system library 'greet' of 'app': killed by signal 9");
+}
+
+TEST(CLI, pkg_config_not_on_path_is_not_run_from_the_current_directory)
+{
+	TMPDIR_AUTO(td);
+	LoggingCc w = logging_cc(td.path);
+	write_app_needing(td.path, w.cc, "greet");
+	write_test_script(td.path, "pc-here", "#!/bin/sh\ntouch ran-here\n");
+
+	arena_scratch(a, 4096);
+	CliOutput out;
+	ASSERT_TRUE(run_cli_pkg(td.path, "pc-here", "build", &out));
+	ASSERT_NE(out.exit_code, 0);
+	ASSERT_STR_CONTAINS(out.stderr_str, "cannot run 'pc-here'");
+	ASSERT_FALSE(fs_file_exists(rnstr_path(&a, td.path, "ran-here", NULL)));
+}
+
+TEST(CLI, pkg_config_variable_may_carry_arguments)
+{
+	TMPDIR_AUTO(td);
+	FakePkgConfig p = install_greet(td.path, "");
+	write_greet_app(td.path, "cc");
+
+	arena_scratch(a, 4096);
+	CliOutput out;
+	ASSERT_TRUE(run_cli_pkg(td.path, rnstr_sprintf(&a, "/bin/sh '%s'", p.path), "run", &out));
+	ASSERT_EQ(out.exit_code, 0);
+	ASSERT_STR_CONTAINS(out.stdout_str, "greet=84");
+}

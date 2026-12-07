@@ -33,6 +33,15 @@ void write_test_file(const char *dir, const char *relpath, const char *content)
 	fputs(content, f);
 }
 
+void write_test_script(const char *dir, const char *relpath, const char *content)
+{
+	write_test_file(dir, relpath, content);
+	char full[512];
+	snprintf(full, sizeof(full), "%s/%s", dir, relpath);
+	if (chmod(full, 0755))
+		abort();
+}
+
 LoggingCc logging_cc(const char *dir)
 {
 	LoggingCc w;
@@ -83,9 +92,7 @@ FakePkgConfig fake_pkg_config(const char *dir)
 		"exit 1\n",
 		p.log, p.dir
 	);
-	write_test_file(dir, "fake-pkg-config.sh", script);
-	if (chmod(p.path, 0755))
-		abort();
+	write_test_script(dir, "fake-pkg-config.sh", script);
 	return p;
 }
 

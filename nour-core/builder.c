@@ -608,10 +608,10 @@ static Result link_target(
 	const char **ldflags = arena_alloc(a, (num_ldflags ? num_ldflags : 1) * sizeof(*ldflags));
 	usize n = 0;
 	copy_words(ldflags, &n, req->ldflags);
-	copy_words(ldflags, &n, req->system_libs);
 	for (usize i = 0; i < trans->num_ldflags; ++i) {
 		ldflags[n++] = trans->ldflags[i];
 	}
+	copy_words(ldflags, &n, req->system_libs);
 	copy_words(ldflags, &n, profile_ldflags);
 
 	usize num_deps = trans->num_static_libs + trans->num_shared_libs;
