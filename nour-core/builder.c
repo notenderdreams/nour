@@ -405,6 +405,33 @@ static Result system_flags(
 	return Ok(NULL);
 }
 
+static const char **target_system(const Target *t)
+{
+	switch (t->kind) {
+	case T_EXECUTABLE:
+		return ((const Executable *)t)->system;
+	case T_LIBRARY:
+		return ((const Library *)t)->system;
+	case T_TEST:
+		return ((const Test *)t)->system;
+	default:
+		return NULL;
+	}
+}
+
+/* Asks pkg-config about every module `targets` name, so a missing library
+ * fails the build before anything compiles. The answers are kept in env->system. */
+static Result resolve_system(const BuildEnv *env, Target *const *targets, usize count)
+{
+	for (usize i = 0; i < count; ++i) {
+		for (const char **m = target_system(targets[i]); m && *m; ++m) {
+			const SystemLib *lib = NULL;
+			Try(deps_system_lib(env->system, targets[i]->name, *m, &lib));
+		}
+	}
+	return Ok(NULL);
+}
+
 /* ─── Compilation database ─── */
 
 static const char *json_escape(Arena *a, const char *s)
@@ -1045,6 +1072,7 @@ Result build_target(
 
 	DepPlan plan = {0};
 	Try(deps_resolve(proj, target_name, &a, &plan));
+	Try(resolve_system(&env, plan.targets, plan.count));
 	return build_planned(proj, &env, &plan);
 }
 
@@ -1064,6 +1092,19 @@ Result build_tests(
 	Try(begin_build(&a, proj, project_dir, profile, abs_dir, &lock, &env));
 	SystemLibs system = {.arena = &a, .work_dir = rnstr_path(&a, abs_dir, ".nour", NULL)};
 	env.system = &system;
+
+	for (void **t = proj->tests; *t; ++t) {
+		Test *test = *t;
+		if (test_name && test_name[0] && (!test->name || strcmp(test->name, test_name) != 0)) {
+			continue;
+		}
+		arena_scratch(ta, 4096);
+		DepPlan plan = {0};
+		Try(deps_resolve_test(proj, test, &ta, &plan));
+		Try(resolve_system(&env, plan.targets, plan.count));
+		Target *self = (Target *)test;
+		Try(resolve_system(&env, &self, 1));
+	}
 
 	bool found = false;
 	for (void **t = proj->tests; *t; ++t) {
