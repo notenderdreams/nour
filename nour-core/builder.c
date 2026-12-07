@@ -274,7 +274,7 @@ typedef struct {
 	const char **defines;
 	const char **public_defines;
 	Module	   **mods;
-	const char **system_cflags; // of the target's own system libraries
+	const char **system_cflags; // of its and its dependencies' system libraries
 } CompileInputs;
 
 static void append_each(Arena *a, const char *format, const char **list)
@@ -360,7 +360,7 @@ static const char *compile_flags(
 
 /* ─── System libraries ─── */
 
-// What a target's own system libraries add, each list NULL-terminated.
+// What a target's system libraries add, each list NULL-terminated.
 typedef struct {
 	const char **cflags;
 	const char **libs;
@@ -373,15 +373,20 @@ static void copy_words(const char **dst, usize *n, const char **words)
 	}
 }
 
+/* The target's own modules, then those its dependencies pass on. A module
+ * named twice is added once, where it first appears. */
 static Result system_flags(
-	Arena *a, const BuildEnv *env, const char *target, const char **modules, SystemFlags *out
+	Arena *a, const BuildEnv *env, const char *target, const char **modules,
+	const DepTransitive *trans, SystemFlags *out
 ) {
-	usize count = count_strings(modules);
+	usize own = count_strings(modules);
+	usize count = own + trans->num_system;
 	const SystemLib **libs = arena_alloc(a, (count ? count : 1) * sizeof(*libs));
 	usize num_libs = 0, num_cflags = 0, num_link = 0;
 	for (usize i = 0; i < count; ++i) {
+		const char *module = i < own ? modules[i] : trans->system[i - own];
 		const SystemLib *lib = NULL;
-		Try(deps_system_lib(env->system, target, modules[i], &lib));
+		Try(deps_system_lib(env->system, target, module, &lib));
 		bool seen = false;
 		for (usize j = 0; j < num_libs && !seen; ++j) {
 			seen = libs[j] == lib;
@@ -576,7 +581,7 @@ typedef struct {
 	const char	*driver_args;
 	const char	*flags;
 	const char **ldflags; // the target's own
-	const char **system_libs; // the target's own system libraries' link flags
+	const char **system_libs; // link flags of its and its dependencies' system libraries
 } LinkRequest;
 
 // Links a target, or reuses the stored result of an identical link.
@@ -670,7 +675,7 @@ static Result build_library(
 	}
 
 	SystemFlags sys;
-	Try(system_flags(&a, env, lib->name, lib->system, &sys));
+	Try(system_flags(&a, env, lib->name, lib->system, trans, &sys));
 	CompileInputs inputs = {
 		.cflags			 = lib->cflags,
 		.includes		 = lib->includes,
@@ -754,7 +759,7 @@ static Result build_executable(
 	}
 
 	SystemFlags sys;
-	Try(system_flags(&a, env, exe->name, exe->system, &sys));
+	Try(system_flags(&a, env, exe->name, exe->system, trans, &sys));
 	CompileInputs inputs = {
 		.cflags		   = exe->cflags,
 		.includes	   = exe->includes,
@@ -918,7 +923,7 @@ static Result build_test(
 	}
 
 	SystemFlags sys;
-	Try(system_flags(&a, env, test->name, test->system, &sys));
+	Try(system_flags(&a, env, test->name, test->system, trans, &sys));
 	CompileInputs inputs = {
 		.cflags		   = test->cflags,
 		.includes	   = test->includes,

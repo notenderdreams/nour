@@ -48,6 +48,8 @@ usize fake_pkg_calls(const FakePkgConfig *p, const char *call);
 /* Whether at least one compile (or link, with `compiles` false) was logged and
  * every one of them carries `flag`. */
 bool every_call_has(const LoggingCc *w, bool compiles, const char *flag);
+// How many times `arg`, a whole word, appears across all logged links.
+usize link_arg_count(const LoggingCc *w, const char *arg);
 
 /* Builds once and reports only the compiler calls made by that build. */
 CcCalls build_calls(const Project *proj, const char *dir, const LoggingCc *w, Result *res);
