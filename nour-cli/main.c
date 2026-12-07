@@ -8,7 +8,7 @@ i32 main(i32 argc, char **argv)
 {
 	CLI cli = {
 		.name		 = "nour",
-		.version	 = NOUR_VERSION,
+		.version	 = NOUR_PKG_VERSION,
 		.description = "A fast, zero-dependency C build system.",
 		.commands	 = {
 			   &new_cmd, &init_cmd, &build_cmd, &run_cmd, &test_cmd, &clean_cmd, &gc_cmd, CMD_END

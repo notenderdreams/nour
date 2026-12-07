@@ -76,7 +76,7 @@ bool is_link(const char *dir, const char *relpath);
 #define TWO_TARGETS(dir)                                                                   \
 	write_test_file(                                                                       \
 		(dir), "lib/lib.c",                                                                \
-		"#include <nour/config.h>\nint ver(void) { return NOUR_VERSION_MAJOR; }\n"         \
+		"#include <nour/config.h>\nint ver(void) { return NOUR_PKG_VERSION_MAJOR; }\n"     \
 	);                                                                                     \
 	write_test_file((dir), "main.c", "int ver(void); int main(void) { return ver(); }\n"); \
 	Library lib = {                                                                        \

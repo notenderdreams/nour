@@ -124,7 +124,8 @@ TEST(Cache, configuration_changes_miss_and_earlier_ones_hit_again)
 	LoggingCc w = logging_cc(td.path);
 
 	write_test_file(
-		td.path, "ver.c", "#include <nour/config.h>\nint ver(void) { return NOUR_VERSION_MAJOR; }\n"
+		td.path, "ver.c",
+		"#include <nour/config.h>\nint ver(void) { return NOUR_PKG_VERSION_MAJOR; }\n"
 	);
 	write_test_file(td.path, "main.c", "int ver(void); int main(void) { return ver(); }\n");
 	write_test_file(td.path, "inc/unused.h", "\n");

@@ -324,7 +324,7 @@ static Result execute_project_build(
 
 	printf(
 		"\n  %s%sBuilding%s %s%s%s v%s [%s]\n", th.bold, th.teal, th.reset, th.white, proj->name,
-		th.reset, proj->version ? proj->version : NOUR_VERSION, profile_name(profile)
+		th.reset, proj->version ? proj->version : NOUR_PKG_VERSION, profile_name(profile)
 	);
 	ui_tree_step(false, "preprocess manifest", timing.preprocess_ms);
 	ui_tree_step(false, "load manifest [libnour.so]", timing.load_ms);
@@ -566,7 +566,7 @@ Result cmd_test(Context *ctx)
 
 	printf(
 		"\n  %s%sTesting%s %s%s%s v%s [%s]\n", th.bold, th.teal, th.reset, th.white, proj->name,
-		th.reset, proj->version ? proj->version : NOUR_VERSION, profile_name(opts.profile)
+		th.reset, proj->version ? proj->version : NOUR_PKG_VERSION, profile_name(opts.profile)
 	);
 	fflush(stdout); // before any compiler output
 	TestSummary s;
