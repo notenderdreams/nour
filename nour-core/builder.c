@@ -891,6 +891,25 @@ static Result build_test(
 
 /* ─── Entry points ─── */
 
+/* A project that declares profiles has named every one it means, so any other
+ * name is a typo. */
+static Result check_profile(Arena *a, const Project *proj, const BuildEnv *env)
+{
+	if (!proj->profiles || !proj->profiles[0] || env->declared ||
+		strcmp(env->profile, "debug") == 0 || strcmp(env->profile, "release") == 0) {
+		return Ok(NULL);
+	}
+
+	strbuf_open(a);
+	strbuf_printf(a, "debug, release");
+	for (Profile **it = proj->profiles; *it; ++it) {
+		if (strcmp((*it)->name, "debug") && strcmp((*it)->name, "release")) {
+			strbuf_printf(a, ", %s", (*it)->name);
+		}
+	}
+	return Err(ERR_UNKNOWN_PROFILE, env->profile, strbuf_finish(a));
+}
+
 /* What every build shares: a checked profile, an absolute project directory, the
  * cache lock and the identified compiler. `abs_dir` holds the directory. */
 static Result begin_build(
@@ -909,11 +928,13 @@ static Result begin_build(
 		snprintf(abs_dir, PATH_MAX, "%s", project_dir);
 	}
 
+	build_env_init(env, proj, abs_dir, profile, NULL);
+	Try(check_profile(a, proj, env));
+
 	// Held for the whole build so `nour gc` cannot run under it.
 	Try(cache_lock_build(abs_dir, lock));
 
 	// The compiler is identified once for the whole build.
-	build_env_init(env, proj, abs_dir, profile, NULL);
 	Try(cache_compiler_id(a, env->cc, &env->compiler_id));
 	return fs_create_dir(rnstr_path(a, abs_dir, env->out_dir, NULL));
 }

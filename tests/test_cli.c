@@ -713,6 +713,28 @@ TEST(CLI, editing_a_profile_recompiles_and_switching_back_does_not)
 	ASSERT_EQ(cc_calls(&w).compiles, 0);
 }
 
+TEST(CLI, unknown_profile_fails_only_when_profiles_are_declared)
+{
+	TMPDIR_AUTO(td);
+	LoggingCc w = logging_cc(td.path);
+	write_profile_project(
+		td.path, w.cc,
+		FAST_PROFILE("3") "Profile release = {\n    .defines = { \"LEVEL=9\" },\n};\n",
+		"&fast, &release"
+	);
+
+	CliOutput out;
+	ASSERT_TRUE(run_cli(td.path, "build -p fsat", &out));
+	ASSERT_TRUE(out.exit_code != 0);
+	ASSERT_STR_CONTAINS(out.stderr_str, "unknown profile 'fsat'");
+	ASSERT_STR_CONTAINS(out.stderr_str, "debug, release, fast");
+	ASSERT_EQ(cc_calls(&w).compiles, 0);
+
+	write_profile_project(td.path, w.cc, "", "");
+	ASSERT_TRUE(run_cli(td.path, "build -p fsat", &out));
+	ASSERT_EQ(out.exit_code, 0);
+}
+
 TEST(CLI, nour_test_applies_the_profile)
 {
 	TMPDIR_AUTO(td);

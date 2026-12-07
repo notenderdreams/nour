@@ -75,6 +75,7 @@ typedef enum {
 	ERR_PROC_SPAWN,
 	ERR_PROC_WAIT,
 	ERR_TEST_NO_DATA,
+	ERR_UNKNOWN_PROFILE,
 	ERR_MAX,
 } ErrorCode;
 
@@ -151,6 +152,7 @@ __attribute__((unused)) static const char *const messages[] = {
 	[ERR_PROC_SPAWN] = "cannot start '%s': %s",
 	[ERR_PROC_WAIT] = "waiting for a child process failed: %s",
 	[ERR_TEST_NO_DATA] = "Test '%s': data directory '%s' not found",
+	[ERR_UNKNOWN_PROFILE] = "unknown profile '%s'; valid profiles: %s",
 };
 
 #define error_messages messages
