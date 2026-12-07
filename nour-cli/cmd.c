@@ -31,6 +31,7 @@
 		{"profile", 'p', FLAG_STR, .val.s = "", "build profile (e.g. debug, release, staging)", \
 		 "<name>"},                                                                             \
 		{"release", 'r', FLAG_BOOL, .val.b = false, "shorthand for --profile release"},         \
+		{"jobs", 'j', FLAG_INT, .val.i = 0, "compiles at once (default: every CPU)", "<n>"},    \
 		FLAG_END,                                                                               \
 	}
 
@@ -81,7 +82,8 @@ Command test_cmd = {
 		 {"release", 'r', FLAG_BOOL, .val.b = false, "shorthand for --profile release"},
 		 {"filter", 'f', FLAG_STR, .val.s = "", "run only cases matching a suite.name glob",
 		  "<glob>"},
-		 {"jobs", 'j', FLAG_INT, .val.i = 0, "test files run at once (default: every CPU)", "<n>"},
+		 {"jobs", 'j', FLAG_INT, .val.i = 0, "test files and compiles at once (default: every CPU)",
+		  "<n>"},
 		 {"list", NO_SHORT, FLAG_BOOL, .val.b = false, "list the cases without running them"},
 		 {"fail-fast", NO_SHORT, FLAG_BOOL, .val.b = false, "stop after the first failing file"},
 		 FLAG_END,
@@ -345,8 +347,20 @@ static Result execute_project_build(
 	return Ok(NULL);
 }
 
+// Compiles at once, from --jobs.
+static Result apply_jobs(Context *ctx)
+{
+	i32 jobs = flag(ctx, "jobs", 0);
+	if (jobs < 0) {
+		return Err("'--jobs' must be 0 or more, got %d", jobs);
+	}
+	build_set_jobs((u32)jobs);
+	return Ok(NULL);
+}
+
 Result cmd_build(Context *ctx)
 {
+	Try(apply_jobs(ctx));
 	const char *project_dir = flag(ctx, "dir", ".");
 	const char *target_name = flag(ctx, "target", "");
 	const char *profile = resolve_profile(ctx);
@@ -361,6 +375,7 @@ Result cmd_build(Context *ctx)
 
 Result cmd_run(Context *ctx)
 {
+	Try(apply_jobs(ctx));
 	const char *project_dir = flag(ctx, "dir", ".");
 	const char *target_name = flag(ctx, "target", "");
 	const char *profile = resolve_profile(ctx);
@@ -543,6 +558,7 @@ Result cmd_test(Context *ctx)
 	if (jobs < 0) {
 		return Err("'--jobs' must be 0 or more, got %d", jobs);
 	}
+	build_set_jobs((u32)jobs);
 	TestOptions opts = {
 		.test_name = ctx->n_args > 0 ? ctx->args[0] : NULL,
 		.profile   = resolve_profile(ctx),

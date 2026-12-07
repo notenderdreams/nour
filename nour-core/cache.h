@@ -20,6 +20,7 @@ typedef struct {
 	const char *profile;
 	CacheKind	kind;
 	const char *target;
+	u32			jobs; // compiles at once; 0 uses every CPU
 } CacheScope;
 
 // Hash of the compiler command and its `--version` output.

@@ -197,6 +197,13 @@ static void append_profile_flags(Arena *a, const char *profile)
 
 /* ─── Per-build context ─── */
 
+static u32 build_jobs;
+
+void build_set_jobs(u32 jobs)
+{
+	build_jobs = jobs;
+}
+
 typedef struct {
 	const char *cc;
 	const char *compiler_id;
@@ -226,6 +233,7 @@ static CacheScope cache_scope(const BuildEnv *env, CacheKind kind, const char *t
 		.profile	 = env->profile,
 		.kind		 = kind,
 		.target		 = target,
+		.jobs		 = build_jobs,
 	};
 }
 
