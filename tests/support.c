@@ -3,6 +3,7 @@
 #include "support.h"
 #include "builder.h"
 #include "arena.h"
+#include "utils.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -221,6 +222,81 @@ void write_greet_app(const char *dir, const char *cc)
 	);
 	write_test_file(
 		dir, "src/twice.c", "#include <greet.h>\nint twice(void) { return 2 * greet(); }\n"
+	);
+}
+
+// Runs `cmd` in a shell: every value in it must already be quoted with sh_quote.
+static bool run_quoted(const char *cmd)
+{
+	return system(cmd) == 0;
+}
+
+static void write_hello_source(const char *dir, i32 value)
+{
+	arena_scratch(a, 1024);
+	write_test_file(dir, "vendor/hello/include/hello.h", "int hello(void);\n");
+	write_test_file(
+		dir, "vendor/hello/hello.c",
+		rnstr_sprintf(&a, "int hello(void) { return %d; }\n", (int)value)
+	);
+}
+
+void vendor_hello(const char *dir, i32 value)
+{
+	arena_scratch(a, 4096);
+	write_hello_source(dir, value);
+	const char *cmd = rnstr_sprintf(
+		&a, "cd %s && cc -c hello.c && rm -f libhello.a && ar rcs libhello.a hello.o",
+		sh_quote(&a, rnstr_path(&a, dir, "vendor/hello", NULL))
+	);
+	if (!run_quoted(cmd))
+		abort();
+}
+
+void vendor_hello_shared(const char *dir, i32 value, const char *file, const char *name)
+{
+	arena_scratch(a, 4096);
+	write_hello_source(dir, value);
+	// Found through the rpath, as the copy next to the program must be.
+#ifdef __APPLE__
+	const char *install = rnstr_sprintf(&a, "@rpath/%s", name ? name : file);
+	const char *shared = rnstr_sprintf(&a, "-dynamiclib -install_name %s", sh_quote(&a, install));
+#else
+	const char *shared =
+		name ? rnstr_sprintf(
+				   &a, "-shared -fPIC %s", sh_quote(&a, rnstr_sprintf(&a, "-Wl,-soname,%s", name))
+			   ) :
+			   "-shared -fPIC";
+#endif
+	const char *q = sh_quote(&a, file);
+	const char *cmd = rnstr_sprintf(
+		&a, "cd %s && rm -f %s && cc %s -o %s hello.c",
+		sh_quote(&a, rnstr_path(&a, dir, "vendor/hello", NULL)), q, shared, q
+	);
+	if (!run_quoted(cmd))
+		abort();
+}
+
+void write_prebuilt_app(const char *dir, const char *cc, const char *path)
+{
+	arena_scratch(a, 4096);
+	write_test_file(
+		dir, "project.nour",
+		rnstr_sprintf(
+			&a,
+			"Library hello = {\n    .path = \"%s\",\n"
+			"    .public_includes = { \"vendor/hello/include\" },\n};\n"
+			"Library mid = {\n    .sources = { \"mid.c\" },\n    .deps = { &hello },\n};\n"
+			"Executable app = {\n    .root = \"main.c\",\n    .deps = { &mid },\n};\n"
+			"Project P = {\n    .cc = \"%s\",\n    .targets = { &hello, &mid, &app },\n};\n",
+			path, cc
+		)
+	);
+	write_test_file(dir, "mid.c", "#include <hello.h>\nint mid(void) { return hello() + 1; }\n");
+	write_test_file(
+		dir, "main.c",
+		"#include <stdio.h>\n#include <hello.h>\nint mid(void);\n"
+		"int main(void) { printf(\"hello=%d mid=%d\\n\", hello(), mid()); return 0; }\n"
 	);
 }
 

@@ -5,6 +5,7 @@
 #include "deps.h"
 #include "embedded.h"
 #include "fs.h"
+#include "libname.h"
 #include "templates.h"
 #include "utils.h"
 
@@ -437,6 +438,105 @@ static Result resolve_system(const BuildEnv *env, Target *const *targets, usize 
 	return Ok(NULL);
 }
 
+/* ─── Prebuilt libraries ─── */
+
+// A prebuilt library's file: an absolute .path as it is, a relative one under the project.
+static const char *prebuilt_file(Arena *a, const BuildEnv *env, const Library *l)
+{
+	return l->path[0] == '/' ? l->path : rnstr_path(a, env->project_dir, l->path, NULL);
+}
+
+static const char *lib_file_name(Arena *a, const Library *l);
+
+/* The name a prebuilt shared library is copied under: the one the loader looks
+ * for. That is its soname, or the rest of an @rpath/ install name. An absolute
+ * install name loads from there, and a library without a name is found by its
+ * file name, so either keeps the file name. */
+static Result prebuilt_copy_name(Arena *a, const BuildEnv *env, const Library *l, const char **out)
+{
+	*out = path_basename(l->path);
+	arena_scratch(s, 4096);
+	const char *name;
+	Try(libname_read(&s, prebuilt_file(&s, env, l), &name));
+	if (name && strncmp(name, "@rpath/", 7) == 0) {
+		name += 7;
+	}
+	if (name && name[0] && name[0] != '@' && !strchr(name, '/')) {
+		*out = rnstr_dup(a, name);
+	}
+	return Ok(NULL);
+}
+
+static Result prebuilt_copy_path(Arena *a, const BuildEnv *env, const Library *l, const char **out)
+{
+	const char *name;
+	Try(prebuilt_copy_name(a, env, l, &name));
+	*out = rnstr_path(a, env->project_dir, env->out_dir, name, NULL);
+	return Ok(NULL);
+}
+
+/* Two libraries that put the same file name in the output directory would
+ * overwrite each other, and their dependents would link whichever came last. */
+static Result check_output_names(const BuildEnv *env, Target *const *targets, usize count)
+{
+	arena_scratch(a, 1024);
+	const char **names = arena_alloc(&a, (count ? count : 1) * sizeof(*names));
+	const Library **owner = arena_alloc(&a, (count ? count : 1) * sizeof(*owner));
+	usize num = 0;
+	for (usize i = 0; i < count; ++i) {
+		if (targets[i]->kind != T_LIBRARY) {
+			continue;
+		}
+		const Library *lib = (const Library *)targets[i];
+		if (deps_lib_link(lib) != LIB_LINK_SHARED) {
+			continue;
+		}
+		const char *name = lib_file_name(&a, lib);
+		if (lib->path) {
+			Try(prebuilt_copy_name(&a, env, lib, &name));
+		}
+		for (usize j = 0; j < num; ++j) {
+			if (strcmp(names[j], name) == 0) {
+				return Err(ERR_OUTPUT_NAME_CLASH, owner[j]->name, lib->name, name);
+			}
+		}
+		names[num] = name;
+		owner[num++] = lib;
+	}
+	return Ok(NULL);
+}
+
+/* Checks every prebuilt library in `targets`, so a wrong .path fails the build
+ * before anything compiles. */
+static Result check_prebuilt(const BuildEnv *env, Target *const *targets, usize count)
+{
+	arena_scratch(a, 1024);
+	for (usize i = 0; i < count; ++i) {
+		if (targets[i]->kind != T_LIBRARY) {
+			continue;
+		}
+		const Library *lib = (const Library *)targets[i];
+		if (!lib->path) {
+			continue;
+		}
+		if ((lib->sources && lib->sources[0]) || (lib->mods && lib->mods[0])) {
+			return Err(ERR_PREBUILT_WITH_SOURCES, lib->name);
+		}
+		LibLink link = deps_lib_link(lib);
+		if (link == LIB_LINK_NONE) {
+			return Err(ERR_PREBUILT_EXTENSION, lib->name, lib->path);
+		}
+		// STATIC is also what an unset .type reads as, so only SHARED can disagree.
+		if (lib->type == SHARED && link == LIB_LINK_STATIC) {
+			return Err(ERR_PREBUILT_TYPE, lib->name, lib->path);
+		}
+		if (!fs_file_exists(prebuilt_file(&a, env, lib))) {
+			return Err(ERR_PREBUILT_MISSING, lib->name, lib->path);
+		}
+	}
+	return check_output_names(env, targets, count);
+}
+
 /* ─── Compilation database ─── */
 
 static const char *json_escape(Arena *a, const char *s)
@@ -549,11 +649,17 @@ static const char *lib_out_path(Arena *a, const BuildEnv *env, const Library *l)
 	return rnstr_path(a, env->project_dir, env->out_dir, lib_file_name(a, l), NULL);
 }
 
-static void append_dep_linkargs(Arena *a, const BuildEnv *env, const DepTransitive *trans)
+// A prebuilt static library is linked from where it is.
+static const char *static_lib_path(Arena *a, const BuildEnv *env, const Library *l)
+{
+	return l->path ? prebuilt_file(a, env, l) : lib_out_path(a, env, l);
+}
+
+static Result append_dep_linkargs(Arena *a, const BuildEnv *env, const DepTransitive *trans)
 {
 	// Static archives: dependents before dependencies (trans order).
 	for (usize i = 0; i < trans->num_static_libs; ++i) {
-		strbuf_printf(a, " %s", sh_quote(a, lib_out_path(a, env, trans->static_libs[i])));
+		strbuf_printf(a, " %s", sh_quote(a, static_lib_path(a, env, trans->static_libs[i])));
 	}
 
 	// Shared libraries: -L + -l, with $ORIGIN rpath for sibling runtime layout.
@@ -561,7 +667,23 @@ static void append_dep_linkargs(Arena *a, const BuildEnv *env, const DepTransiti
 		const char *out_dir = sh_quote(a, rnstr_path(a, env->project_dir, env->out_dir, NULL));
 		strbuf_printf(a, " -L%s", out_dir);
 		for (usize i = 0; i < trans->num_shared_libs; ++i) {
-			const char *name = trans->shared_libs[i]->name;
+			const Library *l = trans->shared_libs[i];
+			if (l->path) {
+				const char *name;
+				Try(prebuilt_copy_name(a, env, l, &name));
+#ifdef __APPLE__
+				// The program records the install name, wherever the file was linked from.
+				strbuf_printf(
+					a, " %s", sh_quote(a, rnstr_path(a, env->project_dir, env->out_dir, name, NULL))
+				);
+#else
+				/* By name, since -l finds no .so.<version>: by path, a library
+				 * without a soname would be recorded under that absolute path. */
+				strbuf_printf(a, " %s", sh_quote(a, rnstr_sprintf(a, "-l:%s", name)));
+#endif
+				continue;
+			}
+			const char *name = l->name;
 			strbuf_printf(a, " -l%s", (strncmp(name, "lib", 3) == 0) ? name + 3 : name);
 		}
 		// $ORIGIN serves copies of the outputs. Run through the output symlink it
@@ -572,6 +694,7 @@ static void append_dep_linkargs(Arena *a, const BuildEnv *env, const DepTransiti
 	for (usize i = 0; i < trans->num_ldflags; ++i) {
 		strbuf_printf(a, " %s", trans->ldflags[i]);
 	}
+	return Ok(NULL);
 }
 
 typedef struct {
@@ -594,7 +717,7 @@ static Result link_target(
 	// libraries come last, since the archives may use them too.
 	strbuf_open(a);
 	append_each(a, " %s", req->ldflags);
-	append_dep_linkargs(a, env, trans);
+	Try(append_dep_linkargs(a, env, trans));
 	for (const char **f = req->system_libs; f && *f; ++f) {
 		strbuf_printf(a, " %s", sh_quote(a, *f));
 	}
@@ -614,13 +737,20 @@ static Result link_target(
 	copy_words(ldflags, &n, req->system_libs);
 	copy_words(ldflags, &n, profile_ldflags);
 
-	usize num_deps = trans->num_static_libs + trans->num_shared_libs;
-	const char **dep_outputs = arena_alloc(a, num_deps * sizeof(*dep_outputs));
-	for (usize i = 0; i < num_deps; ++i) {
+	// Built libraries are keyed by their output link, prebuilt ones by their file.
+	usize num_libs = trans->num_static_libs + trans->num_shared_libs;
+	const char **dep_outputs = arena_alloc(a, (num_libs ? num_libs : 1) * sizeof(*dep_outputs));
+	const char **prebuilt = arena_alloc(a, (num_libs ? num_libs : 1) * sizeof(*prebuilt));
+	usize num_deps = 0, num_prebuilt = 0;
+	for (usize i = 0; i < num_libs; ++i) {
 		bool is_static = i < trans->num_static_libs;
 		const Library *l =
 			is_static ? trans->static_libs[i] : trans->shared_libs[i - trans->num_static_libs];
-		dep_outputs[i] = lib_out_path(a, env, l);
+		if (l->path) {
+			prebuilt[num_prebuilt++] = prebuilt_file(a, env, l);
+		} else {
+			dep_outputs[num_deps++] = lib_out_path(a, env, l);
+		}
 	}
 
 	LinkJob job = {
@@ -634,6 +764,8 @@ static Result link_target(
 		.num_ldflags	 = num_ldflags,
 		.dep_outputs	 = dep_outputs,
 		.num_dep_outputs = num_deps,
+		.prebuilt		 = prebuilt,
+		.num_prebuilt	 = num_prebuilt,
 	};
 	const char *out_path = req->out_path ?
 							   req->out_path :
@@ -657,12 +789,24 @@ static Result link_and_commit(
 static Result build_library(
 	const Library *lib, const Project *proj, const BuildEnv *env, const DepTransitive *trans
 ) {
+	// Header-only, or prebuilt static and linked from where it is. Its dependents
+	// get its flags through dependency collection; Nour builds nothing for it, so
+	// it has no status line either. Neither has a prebuilt shared one.
+	if (deps_header_only(lib) || (lib->path && deps_lib_link(lib) == LIB_LINK_STATIC)) {
+		return Ok(NULL);
+	}
+	// Prebuilt shared: copied next to the program so the output directory runs
+	// on its own. Dependents' link keys hash the file, so this needs no cache entry.
+	if (lib->path) {
+		arena_scratch(a, 1024);
+		const char *copy;
+		Try(prebuilt_copy_path(&a, env, lib, &copy));
+		return fs_copy_file(&a, prebuilt_file(&a, env, lib), copy, NULL);
+	}
+
 	target_begin();
 	Try(generate_config_header(proj, (const Target *)lib, env->project_dir, env->profile));
 
-	if ((!lib->sources || !lib->sources[0]) && (!lib->mods || !lib->mods[0])) {
-		return Err(ERR_TARGET_NO_SOURCES, lib->name);
-	}
 	if (lib->type != STATIC && lib->type != SHARED) {
 		return Err(ERR_UNKNOWN_TARGET, lib->name);
 	}
@@ -1078,6 +1222,7 @@ Result build_target(
 
 	DepPlan plan = {0};
 	Try(deps_resolve(proj, target_name, &a, &plan));
+	Try(check_prebuilt(&env, plan.targets, plan.count));
 	Try(resolve_system(&env, plan.targets, plan.count));
 	return build_planned(proj, &env, &plan);
 }
@@ -1107,6 +1252,7 @@ Result build_tests(
 		arena_scratch(ta, 4096);
 		DepPlan plan = {0};
 		Try(deps_resolve_test(proj, test, &ta, &plan));
+		Try(check_prebuilt(&env, plan.targets, plan.count));
 		Try(resolve_system(&env, plan.targets, plan.count));
 		Target *self = (Target *)test;
 		Try(resolve_system(&env, &self, 1));

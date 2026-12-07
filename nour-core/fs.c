@@ -148,6 +148,12 @@ bool fs_is_up_to_date(const char *output, const char *input)
 
 Result fs_read_file(Arena *a, const char *path, char **out)
 {
+	usize len;
+	return fs_read_bytes(a, path, out, &len);
+}
+
+Result fs_read_bytes(Arena *a, const char *path, char **out, usize *out_len)
+{
 	FILE *f = fopen(path, "rb");
 	if (!f) {
 		return Err(ERR_FILE_OPEN, path, strerror(errno));
@@ -164,6 +170,7 @@ Result fs_read_file(Arena *a, const char *path, char **out)
 	}
 	buf[size] = '\0';
 	*out	  = buf;
+	*out_len  = (usize)size;
 	return Ok(NULL);
 }
 
@@ -212,6 +219,61 @@ Result fs_write_file_atomic(Arena *a, const char *path, const char *content)
 	defer(remove, tmp);
 	Try(fs_write_file(tmp, content));
 	return fs_rename(tmp, path);
+}
+
+static bool same_bytes(Arena *a, const char *path, const char *data, usize size)
+{
+	struct stat st;
+	if (stat(path, &st) || !S_ISREG(st.st_mode) || (usize)st.st_size != size) {
+		return false;
+	}
+	char *other;
+	usize other_len;
+	Result r = fs_read_bytes(a, path, &other, &other_len);
+	if (!r.ok) {
+		result_free(&r);
+		return false;
+	}
+	return other_len == size && memcmp(data, other, size) == 0;
+}
+
+static Result write_bytes(const char *path, const char *data, usize size, mode_t mode)
+{
+	FILE *f = fopen(path, "wb");
+	if (!f) {
+		return Err(ERR_FILE_OPEN, path, strerror(errno));
+	}
+	bool ok = fwrite(data, 1, size, f) == size;
+	ok = (fclose(f) == 0) && ok;
+	if (!ok || chmod(path, mode)) {
+		return Err(ERR_FILE_WRITE, path);
+	}
+	return Ok(NULL);
+}
+
+Result fs_copy_file(Arena *a, const char *from, const char *to, bool *out_changed)
+{
+	// The stat gives only the mode: the file may change size before it is read.
+	struct stat st;
+	if (stat(from, &st)) {
+		return Err(ERR_FILE_READ, from, strerror(errno));
+	}
+	char *data;
+	usize size;
+	Try(fs_read_bytes(a, from, &data, &size));
+
+	bool changed = !same_bytes(a, to, data, size);
+	if (out_changed) {
+		*out_changed = changed;
+	}
+	if (!changed) {
+		return Ok(NULL);
+	}
+
+	const char *tmp = fs_temp_path(a, to);
+	defer(remove, tmp);
+	Try(write_bytes(tmp, data, size, st.st_mode & 07777));
+	return fs_rename(tmp, to);
 }
 
 static bool link_points_to(const char *link_path, const char *target)

@@ -58,6 +58,17 @@ usize link_arg_count(const LoggingCc *w, const char *arg);
 FakePkgConfig install_greet(const char *dir, const char *extra_cflag);
 // An app of two sources that both include <greet.h> and names `greet`.
 void write_greet_app(const char *dir, const char *cc);
+/* A prebuilt static library under <dir>/vendor/hello, as a vendored one would
+ * be: include/hello.h and libhello.a, whose hello() returns `value`. */
+void vendor_hello(const char *dir, i32 value);
+/* A prebuilt shared library at <dir>/vendor/hello/<file>, with include/hello.h,
+ * whose hello() returns `value`. The loader finds it through the rpath as `name`:
+ * its install name is @rpath/<name> (@rpath/<file> when `name` is NULL), its
+ * soname is `name` (none when NULL). */
+void vendor_hello_shared(const char *dir, i32 value, const char *file, const char *name);
+/* A Library `hello` prebuilt from `path`, a Library `mid` that uses it, and an
+ * app that uses mid and includes <hello.h>. It prints "hello=<hello()> mid=<mid()>". */
+void write_prebuilt_app(const char *dir, const char *cc, const char *path);
 // A Library with no system libraries, and an app that uses it and names `module`.
 void write_app_needing(const char *dir, const char *cc, const char *module);
 

@@ -78,6 +78,11 @@ typedef enum {
 	ERR_UNKNOWN_PROFILE,
 	ERR_PKG_CONFIG_START,
 	ERR_SYSTEM_LIB,
+	ERR_PREBUILT_MISSING,
+	ERR_PREBUILT_EXTENSION,
+	ERR_PREBUILT_WITH_SOURCES,
+	ERR_PREBUILT_TYPE,
+	ERR_OUTPUT_NAME_CLASH,
 	ERR_MAX,
 } ErrorCode;
 
@@ -158,6 +163,13 @@ __attribute__((unused)) static const char *const messages[] = {
 	[ERR_PKG_CONFIG_START] =
 		"cannot run '%s', needed for system library '%s' of '%s'; install pkg-config or set PKG_CONFIG",
 	[ERR_SYSTEM_LIB] = "system library '%s' of '%s': %s",
+	[ERR_PREBUILT_MISSING] = "Library '%s': prebuilt library '%s' not found",
+	[ERR_PREBUILT_EXTENSION] =
+		"Library '%s': '%s' is not a library file; .path takes .a, .so, .so.<version> or .dylib",
+	[ERR_PREBUILT_WITH_SOURCES] =
+		"Library '%s' has .path and .sources or .mods; a prebuilt library is not compiled",
+	[ERR_PREBUILT_TYPE] = "Library '%s' has .type = SHARED but '%s' is a static archive",
+	[ERR_OUTPUT_NAME_CLASH] = "Library '%s' and Library '%s' both put '%s' in the output directory",
 };
 
 #define error_messages messages

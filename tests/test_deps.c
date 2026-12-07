@@ -382,6 +382,7 @@ TEST(Deps, collect_transitive_flags_and_libs)
 		.kind			 = T_LIBRARY,
 		.name			 = "libB",
 		.type			 = STATIC,
+		.sources		 = (const char *[]){"libB/*.c", NULL},
 		.public_includes = (const char *[]){"libB/include", NULL},
 		.public_defines	 = (const char *[]){"USE_LIB_B=1", NULL},
 		.ldflags		 = (const char *[]){"-lm", NULL},
@@ -391,6 +392,7 @@ TEST(Deps, collect_transitive_flags_and_libs)
 		.kind			 = T_LIBRARY,
 		.name			 = "libA",
 		.type			 = STATIC,
+		.sources		 = (const char *[]){"libA/*.c", NULL},
 		.public_includes = (const char *[]){"libA/include", "libB/include", NULL}, // test dedup
 		.public_defines	 = (const char *[]){"USE_LIB_A=1", NULL},
 		.deps			 = (void *[]){&lib_b, NULL},
@@ -437,6 +439,7 @@ TEST(Deps, test_takes_executable_code_and_its_libraries)
 		.kind			 = T_LIBRARY,
 		.name			 = "vec",
 		.type			 = STATIC,
+		.sources		 = (const char *[]){"lib/*.c", NULL},
 		.public_includes = (const char *[]){"lib", NULL},
 	};
 	Executable app = {
