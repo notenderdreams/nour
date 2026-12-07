@@ -173,6 +173,11 @@ dfs_sort(DepNode *node, VisitStack *vstack, Target **order, usize *order_len, us
 	return Ok(NULL);
 }
 
+bool deps_header_only(const Library *lib)
+{
+	return !lib->path && (!lib->sources || !lib->sources[0]) && (!lib->mods || !lib->mods[0]);
+}
+
 Result deps_resolve(const Project *proj, const char *target_name, Arena *a, DepPlan *out_plan)
 {
 	DepGraph graph = {0};
@@ -312,6 +317,9 @@ static bool is_so_version(StrView v)
 
 LibLink deps_lib_link(const Library *lib)
 {
+	if (deps_header_only(lib)) {
+		return LIB_LINK_NONE; // builds nothing, so there is nothing to link
+	}
 	if (!lib->path) {
 		switch (lib->type) {
 		case STATIC:

@@ -700,18 +700,16 @@ static Result link_and_commit(
 static Result build_library(
 	const Library *lib, const Project *proj, const BuildEnv *env, const DepTransitive *trans
 ) {
-	// Nothing to build: a prebuilt static library is linked from where it is, and
-	// gets no status line since Nour made nothing for it.
-	if (lib->path && deps_lib_link(lib) == LIB_LINK_STATIC) {
+	// Header-only, or prebuilt static and linked from where it is. Its dependents
+	// get its flags through dependency collection; Nour builds nothing for it, so
+	// it has no status line either.
+	if (deps_header_only(lib) || (lib->path && deps_lib_link(lib) == LIB_LINK_STATIC)) {
 		return Ok(NULL);
 	}
 
 	target_begin();
 	Try(generate_config_header(proj, (const Target *)lib, env->project_dir, env->profile));
 
-	if ((!lib->sources || !lib->sources[0]) && (!lib->mods || !lib->mods[0])) {
-		return Err(ERR_TARGET_NO_SOURCES, lib->name);
-	}
 	if (lib->type != STATIC && lib->type != SHARED) {
 		return Err(ERR_UNKNOWN_TARGET, lib->name);
 	}

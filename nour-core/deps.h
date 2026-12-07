@@ -28,6 +28,10 @@ typedef struct {
 	usize			   num_tested_exes;
 } DepTransitive;
 
+/* A Library with no path, no sources and no modules: it builds nothing and joins
+ * no link list, but its public flags and deps reach its dependents. */
+bool deps_header_only(const Library *lib);
+
 // How a Library reaches what depends on it.
 typedef enum {
 	LIB_LINK_NONE,
@@ -35,9 +39,9 @@ typedef enum {
 	LIB_LINK_SHARED,
 } LibLink;
 
-/* A built Library by its type. A prebuilt one by the name of its `path`: `.a`
- * is static; `.so`, `.so.<version>` and `.dylib` are shared; anything else is
- * NONE. */
+/* A header-only Library is NONE. A built one goes by its type. A prebuilt one
+ * by the name of its `path`: `.a` is static; `.so`, `.so.<version>` and `.dylib`
+ * are shared; anything else is NONE. */
 LibLink deps_lib_link(const Library *lib);
 
 Result deps_resolve(const Project *proj, const char *target_name, Arena *a, DepPlan *out_plan);
