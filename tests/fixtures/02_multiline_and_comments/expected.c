@@ -100,26 +100,31 @@ struct Project {
 };
 
 // ─────────────────── input.nour ───────────────────
+#line 1 "02_multiline_and_comments/input.nour"
 // Main configuration
 Executable server = {
     .kind = T_EXECUTABLE,
     .name = "server",
+#line 3 "02_multiline_and_comments/input.nour"
 	// Source glob
 	.sources = (const char*[]){
 		"src/server.c",
 		"src/net.c",
 	    NULL
 	},
+#line 8 "02_multiline_and_comments/input.nour"
 	.cflags = (const char*[]){
 		"-Wall",
 		"-Wextra",
 		"-std=c11",
 	    NULL
 	},
+#line 13 "02_multiline_and_comments/input.nour"
 };
 
 Project ServerProject = {
     .name = "ServerProject",
+#line 16 "02_multiline_and_comments/input.nour"
 	.targets = (void*[]){ &server , NULL },
 };
 

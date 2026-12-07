@@ -88,6 +88,38 @@ TEST(CLI, unknown_flag)
 	ASSERT_STR_CONTAINS(out.stderr_str, "error: unknown flag '--nonexistent-flag'");
 }
 
+// The compiler reports a manifest mistake at the `.nour` file and line it is
+// on, never at a line of the generated C.
+TEST(CLI, manifest_error_names_the_nour_file_and_line)
+{
+	TMPDIR_AUTO(td);
+	write_test_file(td.path, "main.c", "int main(void) { return 0; }\n");
+	write_test_file(
+		td.path, "core/mod.nour",
+		"// helpers\n"
+		"Module core = { .srcs = { \"*.c\" } };\n"
+	);
+	write_test_file(
+		td.path, "project.nour",
+		"#include \"core/mod.nour\"\n"
+		"\n"
+		"Executable app = {\n"
+		"    .root = \"main.c\",\n"
+		"    .mods = { &core },\n"
+		"    .bogus = 1,\n"
+		"};\n"
+		"\n"
+		"Project P = { .targets = { &app } };\n"
+	);
+
+	CliOutput out;
+	ASSERT_TRUE(run_cli(td.path, "build", &out));
+	ASSERT_EQ(out.exit_code, 1);
+	ASSERT_STR_CONTAINS(out.stderr_str, "core/mod.nour:2:");
+	ASSERT_STR_CONTAINS(out.stderr_str, "project.nour:6:");
+	ASSERT_TRUE(strstr(out.stderr_str, "project.nour.c:") == NULL);
+}
+
 TEST(CLI, new_requires_name)
 {
 	CliOutput out;

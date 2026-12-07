@@ -7,6 +7,7 @@
 
 #include <ctype.h>
 #include <errno.h>
+#include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -14,7 +15,9 @@
 /* Turns a project.nour manifest into C: declarations gain their generated
  * `.kind` and `.name` fields, `{ ... }` arrays gain a cast and a NULL
  * terminator, `#include "x.nour"` is inlined, and paths in included manifests
- * are rewritten to stay relative to the top-level project. */
+ * are rewritten to stay relative to the top-level project. `#line` markers map
+ * the output back to the manifest lines it came from, so compiler errors name
+ * the `.nour` file and line the user wrote. */
 
 #define MAX_INCLUDE_DEPTH 16
 
@@ -27,6 +30,9 @@ typedef struct {
 	bool		in_array; // inside a `{` ... `}` that spans lines
 	bool		in_path_array; // ... whose items are paths
 	char		last_ch; // last non-space character of that array so far
+	const char *mapped_file; // file the compiler assigns the next output line to
+	u32			mapped_line; // ... and its line number there
+	bool		at_line_start; // the output so far ends with a newline
 } Preprocessor;
 
 typedef struct {
@@ -63,6 +69,53 @@ static void attach_entrypoint(FILE *out, const char *project_name, const char *p
 	);
 }
 
+/* Every write to the body goes through here, so the line the compiler assigns
+ * to the next output line stays known. */
+static void emit(Preprocessor *pp, const char *s)
+{
+	fputs(s, pp->out);
+	for (const char *p = s; *p; ++p) {
+		pp->mapped_line += (*p == '\n');
+	}
+	if (*s) {
+		pp->at_line_start = s[strlen(s) - 1] == '\n';
+	}
+}
+
+PRINTF_FMT(2, 3) static void emitf(Preprocessor *pp, const char *fmt, ...)
+{
+	va_list ap;
+	va_start(ap, fmt);
+	const char *s = rnstr_vsprintf(pp->a, fmt, ap);
+	va_end(ap);
+	emit(pp, s);
+}
+
+/* Points the next output line at `line` of `src` with a `#line` marker, unless
+ * the compiler already counts it there. Lines the preprocessor adds (generated
+ * fields, terminators, banners) are what push the two apart. */
+static void map_line(Preprocessor *pp, const Source *src, u32 line)
+{
+	if (pp->mapped_file && strcmp(pp->mapped_file, src->source_name) == 0 &&
+		pp->mapped_line == line) {
+		return;
+	}
+	if (!pp->at_line_start) {
+		emit(pp, "\n"); // a directive must start its own line
+	}
+	fprintf(pp->out, "#line %u \"", line);
+	for (const char *p = src->source_name; *p; ++p) {
+		if (*p == '"' || *p == '\\') {
+			fputc('\\', pp->out);
+		}
+		fputc(*p, pp->out);
+	}
+	fputs("\"\n", pp->out);
+	pp->mapped_file = src->source_name;
+	pp->mapped_line = line;
+	pp->at_line_start = true;
+}
+
 static const char *display_name_of(const char *path)
 {
 	return (path[0] == '<') ? path : path_basename(path);
@@ -74,7 +127,7 @@ static void emit_banner(Preprocessor *pp, const Source *src)
 		return;
 	}
 	if (!pp->current_banner || strcmp(pp->current_banner, src->display_name) != 0) {
-		fputs(section_banner(src->display_name), pp->out);
+		emit(pp, section_banner(src->display_name));
 		pp->current_banner = src->display_name;
 	}
 }
@@ -160,28 +213,6 @@ static const char *next_line(Arena *a, const char **cursor)
 	usize len = nl ? (usize)(nl - line) + 1 : strlen(line);
 	*cursor			= line + len;
 	return rnstr_sprintf(a, "%.*s", (int)len, line);
-}
-
-static const char *normalize(Arena *a, const char *text)
-{
-	// Lines are copied out first: strbuf allows one open builder per arena.
-	usize cap = 16, count = 0;
-	const char **lines = arena_alloc(a, cap * sizeof(*lines));
-	for (const char *cursor = text, *line; (line = next_line(a, &cursor));) {
-		if (count == cap) {
-			const char **grown = arena_alloc(a, cap * 2 * sizeof(*grown));
-			memcpy(grown, lines, count * sizeof(*lines));
-			lines = grown;
-			cap *= 2;
-		}
-		lines[count++] = line;
-	}
-
-	strbuf_open(a);
-	for (usize i = 0; i < count; ++i) {
-		append_normalized_line(a, lines[i]);
-	}
-	return strbuf_finish(a);
 }
 
 /* ─── Paths in included manifests ─── */
@@ -283,11 +314,11 @@ static bool handle_declaration(Preprocessor *pp, const char *line, Result *err)
 		return true;
 	}
 
-	fputs(line, pp->out);
+	emit(pp, line);
 	if (kind) {
-		fprintf(pp->out, "    .kind = %s,\n", kind);
+		emitf(pp, "    .kind = %s,\n", kind);
 	}
-	fprintf(pp->out, "    .name = \"%s\",\n", name);
+	emitf(pp, "    .name = \"%s\",\n", name);
 	if (sv_eq(type, SV("Project"))) {
 		pp->project_name = name;
 	} else if (sv_eq(type, SV("Profile"))) {
@@ -343,13 +374,13 @@ static void continue_array(Preprocessor *pp, const Source *src, char *line)
 
 	char *close_brace = find_closing_brace(line, &pp->last_ch);
 	if (!close_brace) {
-		fputs(line, pp->out);
+		emit(pp, line);
 		return;
 	}
 
 	*close_brace	= '\0';
 	bool need_comma = pp->last_ch && pp->last_ch != ',';
-	fprintf(pp->out, "%s%s    NULL\n\t}%s", line, need_comma ? "," : "", close_brace + 1);
+	emitf(pp, "%s%s    NULL\n\t}%s", line, need_comma ? "," : "", close_brace + 1);
 	pp->in_array = false;
 	pp->in_path_array = false;
 }
@@ -379,7 +410,7 @@ static bool open_array(Preprocessor *pp, const Source *src, char *line)
 		*close_brace	 = '\0';
 		StrView body = sv_trim(sv_fromc(after));
 		const char *sep = (sv_empty(body) || sv_ends(body, SV(","))) ? " " : ", ";
-		fprintf(pp->out, "%s%s{%s%sNULL }%s", line, cast, after, sep, close_brace + 1);
+		emitf(pp, "%s%s{%s%sNULL }%s", line, cast, after, sep, close_brace + 1);
 		return true;
 	}
 
@@ -387,7 +418,7 @@ static bool open_array(Preprocessor *pp, const Source *src, char *line)
 	pp->in_path_array = is_path_array;
 	pp->last_ch = 0;
 	find_closing_brace(after, &pp->last_ch);
-	fprintf(pp->out, "%s%s{%s%s", line, cast, after, strchr(after, '\n') ? "" : "\n");
+	emitf(pp, "%s%s{%s%s", line, cast, after, strchr(after, '\n') ? "" : "\n");
 	return true;
 }
 
@@ -442,12 +473,14 @@ static bool include_manifest(Preprocessor *pp, const Source *src, StrView direct
 	return true;
 }
 
-static Result preprocess_line(Preprocessor *pp, const Source *src, char *line)
+// `line_no` is the line of `src` this line came from; the banner goes before its marker.
+static Result preprocess_line(Preprocessor *pp, const Source *src, char *line, u32 line_no)
 {
 	StrView trimmed = sv_trim(sv_fromc(line));
 	if (sv_starts(trimmed, SV("//"))) {
 		emit_banner(pp, src);
-		fputs(line, pp->out);
+		map_line(pp, src, line_no);
+		emit(pp, line);
 		return Ok(NULL);
 	}
 
@@ -460,6 +493,7 @@ static Result preprocess_line(Preprocessor *pp, const Source *src, char *line)
 	if (trimmed.len > 0) {
 		emit_banner(pp, src);
 	}
+	map_line(pp, src, line_no);
 
 	if (pp->in_array) {
 		continue_array(pp, src, line);
@@ -478,7 +512,7 @@ static Result preprocess_line(Preprocessor *pp, const Source *src, char *line)
 	if (in_subdirectory(src) && scalar_path && strchr(line, '"')) {
 		line = rewrite_paths(pp->a, line, src->rel_dir);
 	}
-	fputs(line, pp->out);
+	emit(pp, line);
 	return Ok(NULL);
 }
 
@@ -488,9 +522,16 @@ static Result preprocess_text(Preprocessor *pp, const Source *src, const char *t
 		return Err(ERR_DEPTH_LIMIT, MAX_INCLUDE_DEPTH, src->source_name);
 	}
 
-	const char *cursor = normalize(pp->a, text);
-	for (const char *line; (line = next_line(pp->a, &cursor));) {
-		Try(preprocess_line(pp, src, (char *)line));
+	u32 line_no = 0;
+	for (const char *cursor = text, *raw; (raw = next_line(pp->a, &cursor));) {
+		++line_no;
+		// A one-line declaration becomes several lines, all mapped to this one.
+		strbuf_open(pp->a);
+		append_normalized_line(pp->a, raw);
+		const char *normalized = strbuf_finish(pp->a);
+		for (const char *rest = normalized, *line; (line = next_line(pp->a, &rest));) {
+			Try(preprocess_line(pp, src, (char *)line, line_no));
+		}
 	}
 
 	if (pp->in_array) {
@@ -504,7 +545,7 @@ static Result preprocess_text(Preprocessor *pp, const Source *src, const char *t
 static Result preprocess_into(FILE *out, const char *source_name, const char *text)
 {
 	arena_scratch(a, 64 * 1024);
-	Preprocessor pp = {.a = &a, .out = out, .profiles = ""};
+	Preprocessor pp = {.a = &a, .out = out, .profiles = "", .at_line_start = true};
 	Source top = {
 			  .source_name	= source_name,
 			  .display_name = display_name_of(source_name),

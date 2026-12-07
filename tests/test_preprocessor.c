@@ -472,6 +472,22 @@ TEST(Preprocessor, include_nested_modules)
 	);
 }
 
+// Removes `#line` markers in place: the two forms map to different source lines.
+static void drop_line_markers(char *s)
+{
+	char *out = s;
+	for (char *line = s; *line;) {
+		char *nl = strchr(line, '\n');
+		usize len = nl ? (usize)(nl - line) + 1 : strlen(line);
+		if (strncmp(line, "#line ", 6) != 0) {
+			memmove(out, line, len);
+			out += len;
+		}
+		line += len;
+	}
+	*out = '\0';
+}
+
 /* A declaration written on one line must preprocess exactly like the same one
  * spread over several lines, which is the form the preprocessor always handled. */
 static void assert_same_output(const char *one_line, const char *multi_line)
@@ -480,6 +496,8 @@ static void assert_same_output(const char *one_line, const char *multi_line)
 	char *b __attribute__((cleanup(tf_free_str))) = NULL;
 	ASSERT_RESULT_OK(preprocess_str(one_line, &a));
 	ASSERT_RESULT_OK(preprocess_str(multi_line, &b));
+	drop_line_markers(a);
+	drop_line_markers(b);
 	ASSERT_STR_EQ(a, b);
 }
 
@@ -538,6 +556,42 @@ TEST(Preprocessor, declaration_that_starts_on_the_first_line_and_continues)
 		"    .targets = { &nums },\n"
 		"};\n"
 	);
+}
+
+/* A marker comes only where the generated C stops counting lines like the
+ * source: after added fields, inside a split one-line declaration, and on
+ * entering and leaving an included manifest. */
+TEST(Preprocessor, line_markers_map_output_to_manifest_lines)
+{
+	TMPDIR_AUTO(td);
+	arena_scratch(a);
+	write_test_file(td.path, "core/mod.nour", "Module core = { .sources = { \"*.c\" } };\n");
+	write_test_file(
+		td.path, "project.nour",
+		"#include \"core/mod.nour\"\n"
+		"Executable app = {\n"
+		"    .mods = { &core },\n"
+		"};\n"
+		"Project P = {\n"
+		"    .targets = { &app },\n"
+		"};\n"
+	);
+	const char *project = rnstr_path(&a, td.path, "project.nour", NULL);
+	const char *mod = rnstr_path(&a, td.path, "core/mod.nour", NULL);
+
+	char *out __attribute__((cleanup(tf_free_str))) = NULL;
+	ASSERT_RESULT_OK(preprocess_file(project, &out));
+
+	// Both lines the one-line declaration became point back at line 1.
+	ASSERT_STR_CONTAINS(out, rnstr_sprintf(&a, "#line 1 \"%s\"\nModule core = {\n", mod));
+	ASSERT_STR_CONTAINS(out, rnstr_sprintf(&a, "#line 1 \"%s\"\n    .sources = ", mod));
+	ASSERT_STR_CONTAINS(out, rnstr_sprintf(&a, "#line 2 \"%s\"\nExecutable app = {\n", project));
+	// `.kind` and `.name` were added after line 2, so line 3 needs a marker.
+	ASSERT_STR_CONTAINS(out, rnstr_sprintf(&a, "#line 3 \"%s\"\n    .mods = ", project));
+	// Line 4 follows line 3 with nothing added between: no marker.
+	ASSERT_TRUE(strstr(out, rnstr_sprintf(&a, "#line 4 \"%s\"", project)) == NULL);
+	// The include directive itself writes nothing and gets no marker.
+	ASSERT_TRUE(strstr(out, rnstr_sprintf(&a, "#line 1 \"%s\"", project)) == NULL);
 }
 
 TEST(Preprocessor, empty_and_multiline_declarations_are_untouched)

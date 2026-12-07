@@ -100,9 +100,11 @@ struct Project {
 };
 
 // ─────────────────── input.nour ───────────────────
+#line 1 "04_test_target/input.nour"
 Executable app = {
     .kind = T_EXECUTABLE,
     .name = "app",
+#line 2 "04_test_target/input.nour"
 	.root    = "src/main.c",
 	.sources = (const char*[]){ "src/*.c" , NULL },
 };
@@ -110,6 +112,7 @@ Executable app = {
 Test unit = {
     .kind = T_TEST,
     .name = "unit",
+#line 7 "04_test_target/input.nour"
 	.sources = (const char*[]){ "tests/test_*.c" , NULL },
 	.deps    = (void*[]){ &app , NULL },
 	.data    = "tests/fixtures",
@@ -118,6 +121,7 @@ Test unit = {
 
 Project TestProject = {
     .name = "TestProject",
+#line 14 "04_test_target/input.nour"
 	.targets = (void*[]){ &app , NULL },
 	.tests   = (void*[]){ &unit , NULL },
 };
