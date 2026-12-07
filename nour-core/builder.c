@@ -583,6 +583,12 @@ static const char *static_lib_path(Arena *a, const BuildEnv *env, const Library 
 	return l->path ? rnstr_path(a, env->project_dir, l->path, NULL) : lib_out_path(a, env, l);
 }
 
+// A prebuilt shared library is copied into the output directory under its own name.
+static const char *prebuilt_copy_path(Arena *a, const BuildEnv *env, const Library *l)
+{
+	return rnstr_path(a, env->project_dir, env->out_dir, path_basename(l->path), NULL);
+}
+
 static void append_dep_linkargs(Arena *a, const BuildEnv *env, const DepTransitive *trans)
 {
 	// Static archives: dependents before dependencies (trans order).
@@ -595,7 +601,13 @@ static void append_dep_linkargs(Arena *a, const BuildEnv *env, const DepTransiti
 		const char *out_dir = sh_quote(a, rnstr_path(a, env->project_dir, env->out_dir, NULL));
 		strbuf_printf(a, " -L%s", out_dir);
 		for (usize i = 0; i < trans->num_shared_libs; ++i) {
-			const char *name = trans->shared_libs[i]->name;
+			const Library *l = trans->shared_libs[i];
+			// By file: -l finds no .so.<version>, and a prebuilt name need not match.
+			if (l->path) {
+				strbuf_printf(a, " %s", sh_quote(a, prebuilt_copy_path(a, env, l)));
+				continue;
+			}
+			const char *name = l->name;
 			strbuf_printf(a, " -l%s", (strncmp(name, "lib", 3) == 0) ? name + 3 : name);
 		}
 		// $ORIGIN serves copies of the outputs. Run through the output symlink it
@@ -702,9 +714,18 @@ static Result build_library(
 ) {
 	// Header-only, or prebuilt static and linked from where it is. Its dependents
 	// get its flags through dependency collection; Nour builds nothing for it, so
-	// it has no status line either.
+	// it has no status line either. Neither has a prebuilt shared one.
 	if (deps_header_only(lib) || (lib->path && deps_lib_link(lib) == LIB_LINK_STATIC)) {
 		return Ok(NULL);
+	}
+	// Prebuilt shared: copied next to the program so the output directory runs
+	// on its own. Dependents' link keys hash the file, so this needs no cache entry.
+	if (lib->path) {
+		arena_scratch(a, 1024);
+		return fs_copy_file(
+			&a, rnstr_path(&a, env->project_dir, lib->path, NULL), prebuilt_copy_path(&a, env, lib),
+			NULL
+		);
 	}
 
 	target_begin();

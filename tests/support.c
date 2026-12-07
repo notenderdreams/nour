@@ -239,6 +239,27 @@ void vendor_hello(const char *dir, i32 value)
 		abort();
 }
 
+void vendor_hello_shared(const char *dir, i32 value, const char *file)
+{
+	arena_scratch(a, 4096);
+	write_test_file(dir, "vendor/hello/include/hello.h", "int hello(void);\n");
+	write_test_file(
+		dir, "vendor/hello/hello.c",
+		rnstr_sprintf(&a, "int hello(void) { return %d; }\n", (int)value)
+	);
+	// Found through the rpath, as the copy next to the program must be.
+#ifdef __APPLE__
+	const char *shared = rnstr_sprintf(&a, "-dynamiclib -install_name @rpath/%s", file);
+#else
+	const char *shared = rnstr_sprintf(&a, "-shared -fPIC -Wl,-soname,%s", file);
+#endif
+	const char *cmd = rnstr_sprintf(
+		&a, "cd \"%%s/vendor/hello\" && rm -f '%s' && cc %s -o '%s' hello.c", file, shared, file
+	);
+	if (!run_sh(cmd, dir))
+		abort();
+}
+
 void write_prebuilt_app(const char *dir, const char *cc, const char *path)
 {
 	arena_scratch(a, 4096);

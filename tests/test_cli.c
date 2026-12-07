@@ -1355,6 +1355,89 @@ TEST(CLI, prebuilt_library_with_sources_fails_before_any_compile)
 	ASSERT_STR_CONTAINS(out.stderr_str, ".path");
 }
 
+#ifdef __APPLE__
+#define SHARED_HELLO "libhello.dylib"
+#else
+#define SHARED_HELLO "libhello.so"
+#endif
+
+TEST(CLI, prebuilt_shared_library_is_copied_next_to_the_program)
+{
+	TMPDIR_AUTO(td);
+	LoggingCc w = logging_cc(td.path);
+	vendor_hello_shared(td.path, 7, SHARED_HELLO);
+	write_prebuilt_app(td.path, w.cc, "vendor/hello/" SHARED_HELLO);
+
+	CliOutput out;
+	ASSERT_TRUE(run_cli(td.path, "run", &out));
+	ASSERT_EQ(out.exit_code, 0);
+	ASSERT_STR_CONTAINS(out.stdout_str, "hello=7 mid=8");
+	ASSERT_EQ(cc_calls(&w).compiles, 2);
+	ASSERT_NULL(strstr(out.stdout_str, "hello "));
+
+	// The output directory runs on its own: the program loads the copy.
+	arena_scratch(a, 1024);
+	ASSERT_RESULT_OK(fs_rename(
+		rnstr_path(&a, td.path, "vendor/hello", NULL), rnstr_path(&a, td.path, "vendor/gone", NULL)
+	));
+	ASSERT_EQ(run_built(td.path, "build/debug/app"), 0);
+}
+
+TEST(CLI, replacing_a_prebuilt_shared_library_relinks_and_unchanged_does_not)
+{
+	TMPDIR_AUTO(td);
+	LoggingCc w = logging_cc(td.path);
+	vendor_hello_shared(td.path, 7, SHARED_HELLO);
+	write_prebuilt_app(td.path, w.cc, "vendor/hello/" SHARED_HELLO);
+
+	CliOutput out;
+	ASSERT_TRUE(run_cli(td.path, "build", &out));
+	ASSERT_EQ(out.exit_code, 0);
+
+	arena_scratch(a, 1024);
+	const char *copy = rnstr_path(&a, td.path, "build/debug", SHARED_HELLO, NULL);
+	struct stat before;
+	ASSERT_EQ(stat(copy, &before), 0);
+
+	remove(w.log);
+	ASSERT_TRUE(run_cli(td.path, "build", &out));
+	ASSERT_EQ(out.exit_code, 0);
+	ASSERT_EQ(cc_calls(&w).links, 0);
+	// An unchanged file is not copied again.
+	struct stat after;
+	ASSERT_EQ(stat(copy, &after), 0);
+	ASSERT_EQ(after.st_ino, before.st_ino);
+
+	vendor_hello_shared(td.path, 9, SHARED_HELLO);
+	remove(w.log);
+	ASSERT_TRUE(run_cli(td.path, "run", &out));
+	ASSERT_EQ(out.exit_code, 0);
+	ASSERT_STR_CONTAINS(out.stdout_str, "hello=9 mid=10");
+	ASSERT_EQ(cc_calls(&w).compiles, 0);
+	// mid is a static archive, so only the app links.
+	ASSERT_EQ(cc_calls(&w).links, 1);
+}
+
+TEST(CLI, prebuilt_shared_library_with_a_version_suffix_is_linked_by_file)
+{
+	TMPDIR_AUTO(td);
+	LoggingCc w = logging_cc(td.path);
+	vendor_hello_shared(td.path, 7, "libhello.so.1");
+	write_prebuilt_app(td.path, w.cc, "vendor/hello/libhello.so.1");
+
+	CliOutput out;
+	ASSERT_TRUE(run_cli(td.path, "build", &out));
+	ASSERT_EQ(out.exit_code, 0);
+	CcCalls c = cc_calls(&w);
+	ASSERT_NOT_NULL(strstr(c.link, "build/debug/libhello.so.1"));
+
+	arena_scratch(a, 1024);
+	ASSERT_RESULT_OK(fs_rename(
+		rnstr_path(&a, td.path, "vendor/hello", NULL), rnstr_path(&a, td.path, "vendor/gone", NULL)
+	));
+	ASSERT_EQ(run_built(td.path, "build/debug/app"), 0);
+}
+
 TEST(CLI, prebuilt_library_path_in_an_included_file_is_relative_to_it)
 {
 	TMPDIR_AUTO(td);

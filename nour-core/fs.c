@@ -214,6 +214,59 @@ Result fs_write_file_atomic(Arena *a, const char *path, const char *content)
 	return fs_rename(tmp, path);
 }
 
+static bool same_bytes(Arena *a, const char *path, const char *data, usize size)
+{
+	struct stat st;
+	if (stat(path, &st) || !S_ISREG(st.st_mode) || (usize)st.st_size != size) {
+		return false;
+	}
+	char *other;
+	Result r = fs_read_file(a, path, &other);
+	if (!r.ok) {
+		result_free(&r);
+		return false;
+	}
+	return memcmp(data, other, size) == 0;
+}
+
+static Result write_bytes(const char *path, const char *data, usize size, mode_t mode)
+{
+	FILE *f = fopen(path, "wb");
+	if (!f) {
+		return Err(ERR_FILE_OPEN, path, strerror(errno));
+	}
+	bool ok = fwrite(data, 1, size, f) == size;
+	ok = (fclose(f) == 0) && ok;
+	if (!ok || chmod(path, mode)) {
+		return Err(ERR_FILE_WRITE, path);
+	}
+	return Ok(NULL);
+}
+
+Result fs_copy_file(Arena *a, const char *from, const char *to, bool *out_changed)
+{
+	struct stat st;
+	if (stat(from, &st)) {
+		return Err(ERR_FILE_READ, from, strerror(errno));
+	}
+	char *data;
+	Try(fs_read_file(a, from, &data));
+	usize size = (usize)st.st_size;
+
+	bool changed = !same_bytes(a, to, data, size);
+	if (out_changed) {
+		*out_changed = changed;
+	}
+	if (!changed) {
+		return Ok(NULL);
+	}
+
+	const char *tmp = fs_temp_path(a, to);
+	defer(remove, tmp);
+	Try(write_bytes(tmp, data, size, st.st_mode & 07777));
+	return fs_rename(tmp, to);
+}
+
 static bool link_points_to(const char *link_path, const char *target)
 {
 	char	current[PATH_MAX];

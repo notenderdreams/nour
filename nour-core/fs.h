@@ -25,6 +25,11 @@ Result fs_read_link(Arena *a, const char *path, const char **out);
 // Writes through a temporary name and renames, so a reader never sees half a file.
 Result fs_write_file_atomic(Arena *a, const char *path, const char *content);
 
+/* Copies `from` to `to` through a temporary name and renames, keeping its mode.
+ * When `to` already holds the same bytes nothing is written and `*out_changed`
+ * (if given) is false. */
+Result fs_copy_file(Arena *a, const char *from, const char *to, bool *out_changed);
+
 /* Points the symlink `link_path` at `target` in one step, creating it at `tmp`
  * first. `*out_changed` is false when it already pointed there. When `tmp` is on
  * another filesystem, the link is made beside `link_path` instead. */
