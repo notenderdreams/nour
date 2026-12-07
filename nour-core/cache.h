@@ -69,6 +69,8 @@ typedef struct {
 	usize				 num_ldflags;
 	const char		   **dep_outputs; // output links of every library linked against
 	usize				 num_dep_outputs;
+	const char		   **prebuilt; // prebuilt library files linked against, hashed by content
+	usize				 num_prebuilt;
 } LinkJob;
 
 /* Points `out_path` at a stored executable or shared library, linking only when

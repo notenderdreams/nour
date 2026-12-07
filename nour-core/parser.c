@@ -473,7 +473,8 @@ static Result preprocess_line(Preprocessor *pp, const Source *src, char *line)
 	}
 
 	// Scalar path fields (`.root = "main.c",`) follow the same rewrite as arrays.
-	bool scalar_path = sv_starts(trimmed, SV(".root")) || sv_starts(trimmed, SV(".data"));
+	bool scalar_path = sv_starts(trimmed, SV(".root")) || sv_starts(trimmed, SV(".data")) ||
+					   sv_starts(trimmed, SV(".path"));
 	if (in_subdirectory(src) && scalar_path && strchr(line, '"')) {
 		line = rewrite_paths(pp->a, line, src->rel_dir);
 	}

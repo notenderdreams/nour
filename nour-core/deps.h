@@ -28,6 +28,18 @@ typedef struct {
 	usize			   num_tested_exes;
 } DepTransitive;
 
+// How a Library reaches what depends on it.
+typedef enum {
+	LIB_LINK_NONE,
+	LIB_LINK_STATIC,
+	LIB_LINK_SHARED,
+} LibLink;
+
+/* A built Library by its type. A prebuilt one by the name of its `path`: `.a`
+ * is static; `.so`, `.so.<version>` and `.dylib` are shared; anything else is
+ * NONE. */
+LibLink deps_lib_link(const Library *lib);
+
 Result deps_resolve(const Project *proj, const char *target_name, Arena *a, DepPlan *out_plan);
 // The targets a Test depends on, dependencies first. The Test itself is not in the plan.
 Result deps_resolve_test(const Project *proj, const Test *test, Arena *a, DepPlan *out_plan);

@@ -52,6 +52,7 @@ struct Library {
 	TargetKind	 kind;
 	const char	*name;
 	LibraryType	 type;
+	const char	*path; // a prebuilt .a, .so, .so.<version> or .dylib, used instead of building
 	const char **sources;
 	const char **includes;
 	Module	   **mods;

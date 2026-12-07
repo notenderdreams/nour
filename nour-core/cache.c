@@ -544,6 +544,11 @@ Result cache_link(
 		hasher_feed_str(&h, "dependency", path_basename(artifact));
 	}
 
+	// A prebuilt file has no key of its own: replacing it in place must relink.
+	for (usize i = 0; i < job->num_prebuilt; ++i) {
+		Try(hasher_feed_path(&h, "prebuilt", job->prebuilt[i]));
+	}
+
 	// Files handed to the linker by name, such as a prebuilt archive.
 	for (usize i = 0; i < job->num_ldflags; ++i) {
 		if (fs_file_exists(job->ldflags[i])) {

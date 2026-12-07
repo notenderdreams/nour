@@ -437,6 +437,34 @@ static Result resolve_system(const BuildEnv *env, Target *const *targets, usize 
 	return Ok(NULL);
 }
 
+/* ─── Prebuilt libraries ─── */
+
+/* Checks every prebuilt library in `targets`, so a wrong .path fails the build
+ * before anything compiles. */
+static Result check_prebuilt(const BuildEnv *env, Target *const *targets, usize count)
+{
+	arena_scratch(a, 1024);
+	for (usize i = 0; i < count; ++i) {
+		if (targets[i]->kind != T_LIBRARY) {
+			continue;
+		}
+		const Library *lib = (const Library *)targets[i];
+		if (!lib->path) {
+			continue;
+		}
+		if ((lib->sources && lib->sources[0]) || (lib->mods && lib->mods[0])) {
+			return Err(ERR_PREBUILT_WITH_SOURCES, lib->name);
+		}
+		if (deps_lib_link(lib) == LIB_LINK_NONE) {
+			return Err(ERR_PREBUILT_EXTENSION, lib->name, lib->path);
+		}
+		if (!fs_file_exists(rnstr_path(&a, env->project_dir, lib->path, NULL))) {
+			return Err(ERR_PREBUILT_MISSING, lib->name, lib->path);
+		}
+	}
+	return Ok(NULL);
+}
+
 /* ─── Compilation database ─── */
 
 static const char *json_escape(Arena *a, const char *s)
@@ -549,11 +577,17 @@ static const char *lib_out_path(Arena *a, const BuildEnv *env, const Library *l)
 	return rnstr_path(a, env->project_dir, env->out_dir, lib_file_name(a, l), NULL);
 }
 
+// A prebuilt static library is linked from where it is.
+static const char *static_lib_path(Arena *a, const BuildEnv *env, const Library *l)
+{
+	return l->path ? rnstr_path(a, env->project_dir, l->path, NULL) : lib_out_path(a, env, l);
+}
+
 static void append_dep_linkargs(Arena *a, const BuildEnv *env, const DepTransitive *trans)
 {
 	// Static archives: dependents before dependencies (trans order).
 	for (usize i = 0; i < trans->num_static_libs; ++i) {
-		strbuf_printf(a, " %s", sh_quote(a, lib_out_path(a, env, trans->static_libs[i])));
+		strbuf_printf(a, " %s", sh_quote(a, static_lib_path(a, env, trans->static_libs[i])));
 	}
 
 	// Shared libraries: -L + -l, with $ORIGIN rpath for sibling runtime layout.
@@ -614,13 +648,20 @@ static Result link_target(
 	copy_words(ldflags, &n, req->system_libs);
 	copy_words(ldflags, &n, profile_ldflags);
 
-	usize num_deps = trans->num_static_libs + trans->num_shared_libs;
-	const char **dep_outputs = arena_alloc(a, num_deps * sizeof(*dep_outputs));
-	for (usize i = 0; i < num_deps; ++i) {
+	// Built libraries are keyed by their output link, prebuilt ones by their file.
+	usize num_libs = trans->num_static_libs + trans->num_shared_libs;
+	const char **dep_outputs = arena_alloc(a, (num_libs ? num_libs : 1) * sizeof(*dep_outputs));
+	const char **prebuilt = arena_alloc(a, (num_libs ? num_libs : 1) * sizeof(*prebuilt));
+	usize num_deps = 0, num_prebuilt = 0;
+	for (usize i = 0; i < num_libs; ++i) {
 		bool is_static = i < trans->num_static_libs;
 		const Library *l =
 			is_static ? trans->static_libs[i] : trans->shared_libs[i - trans->num_static_libs];
-		dep_outputs[i] = lib_out_path(a, env, l);
+		if (l->path) {
+			prebuilt[num_prebuilt++] = rnstr_path(a, env->project_dir, l->path, NULL);
+		} else {
+			dep_outputs[num_deps++] = lib_out_path(a, env, l);
+		}
 	}
 
 	LinkJob job = {
@@ -634,6 +675,8 @@ static Result link_target(
 		.num_ldflags	 = num_ldflags,
 		.dep_outputs	 = dep_outputs,
 		.num_dep_outputs = num_deps,
+		.prebuilt		 = prebuilt,
+		.num_prebuilt	 = num_prebuilt,
 	};
 	const char *out_path = req->out_path ?
 							   req->out_path :
@@ -657,6 +700,12 @@ static Result link_and_commit(
 static Result build_library(
 	const Library *lib, const Project *proj, const BuildEnv *env, const DepTransitive *trans
 ) {
+	// Nothing to build: a prebuilt static library is linked from where it is, and
+	// gets no status line since Nour made nothing for it.
+	if (lib->path && deps_lib_link(lib) == LIB_LINK_STATIC) {
+		return Ok(NULL);
+	}
+
 	target_begin();
 	Try(generate_config_header(proj, (const Target *)lib, env->project_dir, env->profile));
 
@@ -1078,6 +1127,7 @@ Result build_target(
 
 	DepPlan plan = {0};
 	Try(deps_resolve(proj, target_name, &a, &plan));
+	Try(check_prebuilt(&env, plan.targets, plan.count));
 	Try(resolve_system(&env, plan.targets, plan.count));
 	return build_planned(proj, &env, &plan);
 }
@@ -1107,6 +1157,7 @@ Result build_tests(
 		arena_scratch(ta, 4096);
 		DepPlan plan = {0};
 		Try(deps_resolve_test(proj, test, &ta, &plan));
+		Try(check_prebuilt(&env, plan.targets, plan.count));
 		Try(resolve_system(&env, plan.targets, plan.count));
 		Target *self = (Target *)test;
 		Try(resolve_system(&env, &self, 1));

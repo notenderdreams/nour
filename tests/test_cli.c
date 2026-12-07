@@ -1151,3 +1151,140 @@ TEST(CLI, pkg_config_variable_may_carry_arguments)
 	ASSERT_EQ(out.exit_code, 0);
 	ASSERT_STR_CONTAINS(out.stdout_str, "greet=84");
 }
+
+TEST(CLI, prebuilt_static_library_reaches_the_app_through_another_library)
+{
+	TMPDIR_AUTO(td);
+	LoggingCc w = logging_cc(td.path);
+	vendor_hello(td.path, 7);
+	write_prebuilt_app(td.path, w.cc, "vendor/hello/libhello.a");
+
+	CliOutput out;
+	ASSERT_TRUE(run_cli(td.path, "run", &out));
+	ASSERT_EQ(out.exit_code, 0);
+	ASSERT_STR_CONTAINS(out.stdout_str, "hello=7 mid=8");
+	// Only mid and app compile; the prebuilt archive is linked from where it is.
+	ASSERT_EQ(cc_calls(&w).compiles, 2);
+	ASSERT_TRUE(every_call_has(&w, true, "vendor/hello/include"));
+
+	// GNU ld resolves left to right: the prebuilt archive follows the one that uses it.
+	CcCalls c = cc_calls(&w);
+	const char *mid = strstr(c.link, "libmid.a");
+	const char *hello = strstr(c.link, "vendor/hello/libhello.a");
+	ASSERT_TRUE(mid && hello && mid < hello);
+}
+
+TEST(CLI, replacing_a_prebuilt_static_library_relinks_and_unchanged_does_not)
+{
+	TMPDIR_AUTO(td);
+	LoggingCc w = logging_cc(td.path);
+	vendor_hello(td.path, 7);
+	write_prebuilt_app(td.path, w.cc, "vendor/hello/libhello.a");
+
+	CliOutput out;
+	ASSERT_TRUE(run_cli(td.path, "build", &out));
+	ASSERT_EQ(out.exit_code, 0);
+	// Nour built nothing for it, so it gets no status line.
+	ASSERT_NULL(strstr(out.stdout_str, "hello"));
+
+	remove(w.log);
+	ASSERT_TRUE(run_cli(td.path, "build", &out));
+	ASSERT_EQ(out.exit_code, 0);
+	ASSERT_EQ(cc_calls(&w).compiles, 0);
+	ASSERT_EQ(cc_calls(&w).links, 0);
+
+	vendor_hello(td.path, 9);
+	remove(w.log);
+	ASSERT_TRUE(run_cli(td.path, "run", &out));
+	ASSERT_EQ(out.exit_code, 0);
+	ASSERT_STR_CONTAINS(out.stdout_str, "hello=9 mid=10");
+	ASSERT_EQ(cc_calls(&w).compiles, 0);
+	ASSERT_EQ(cc_calls(&w).links, 1);
+}
+
+TEST(CLI, missing_prebuilt_library_fails_before_any_compile)
+{
+	TMPDIR_AUTO(td);
+	LoggingCc w = logging_cc(td.path);
+	vendor_hello(td.path, 7);
+	write_prebuilt_app(td.path, w.cc, "vendor/nope/libnope.a");
+
+	CliOutput out;
+	ASSERT_TRUE(run_cli(td.path, "build", &out));
+	ASSERT_NE(out.exit_code, 0);
+	ASSERT_EQ(cc_calls(&w).compiles, 0);
+	ASSERT_STR_CONTAINS(out.stderr_str, "'hello'");
+	ASSERT_STR_CONTAINS(out.stderr_str, "'vendor/nope/libnope.a'");
+}
+
+TEST(CLI, prebuilt_library_with_an_unknown_extension_fails_before_any_compile)
+{
+	TMPDIR_AUTO(td);
+	LoggingCc w = logging_cc(td.path);
+	vendor_hello(td.path, 7);
+	write_test_file(td.path, "vendor/hello/hello.lib", "not a library\n");
+	write_prebuilt_app(td.path, w.cc, "vendor/hello/hello.lib");
+
+	CliOutput out;
+	ASSERT_TRUE(run_cli(td.path, "build", &out));
+	ASSERT_NE(out.exit_code, 0);
+	ASSERT_EQ(cc_calls(&w).compiles, 0);
+	ASSERT_STR_CONTAINS(out.stderr_str, "'hello'");
+	ASSERT_STR_CONTAINS(out.stderr_str, ".a, .so, .so.<version> or .dylib");
+}
+
+TEST(CLI, prebuilt_library_with_sources_fails_before_any_compile)
+{
+	TMPDIR_AUTO(td);
+	LoggingCc w = logging_cc(td.path);
+	vendor_hello(td.path, 7);
+	arena_scratch(a, 4096);
+	write_test_file(
+		td.path, "project.nour",
+		rnstr_sprintf(
+			&a,
+			"Library hello = {\n    .path = \"vendor/hello/libhello.a\",\n"
+			"    .sources = { \"vendor/hello/hello.c\" },\n};\n"
+			"Executable app = {\n    .root = \"main.c\",\n    .deps = { &hello },\n};\n"
+			"Project P = {\n    .cc = \"%s\",\n    .targets = { &hello, &app },\n};\n",
+			w.cc
+		)
+	);
+	write_test_file(
+		td.path, "main.c", "int hello(void);\nint main(void) { return hello() - 7; }\n"
+	);
+
+	CliOutput out;
+	ASSERT_TRUE(run_cli(td.path, "build", &out));
+	ASSERT_NE(out.exit_code, 0);
+	ASSERT_EQ(cc_calls(&w).compiles, 0);
+	ASSERT_STR_CONTAINS(out.stderr_str, "'hello'");
+	ASSERT_STR_CONTAINS(out.stderr_str, ".path");
+}
+
+TEST(CLI, prebuilt_library_path_in_an_included_file_is_relative_to_it)
+{
+	TMPDIR_AUTO(td);
+	vendor_hello(td.path, 7);
+	write_test_file(
+		td.path, "vendor/hello/hello.nour",
+		"Library hello = {\n    .path = \"libhello.a\",\n"
+		"    .public_includes = { \"include\" },\n};\n"
+	);
+	write_test_file(
+		td.path, "project.nour",
+		"#include \"vendor/hello/hello.nour\"\n"
+		"Executable app = {\n    .root = \"main.c\",\n    .deps = { &hello },\n};\n"
+		"Project P = {\n    .targets = { &hello, &app },\n};\n"
+	);
+	write_test_file(
+		td.path, "main.c",
+		"#include <stdio.h>\n#include <hello.h>\n"
+		"int main(void) { printf(\"hello=%d\\n\", hello()); return 0; }\n"
+	);
+
+	CliOutput out;
+	ASSERT_TRUE(run_cli(td.path, "run", &out));
+	ASSERT_EQ(out.exit_code, 0);
+	ASSERT_STR_CONTAINS(out.stdout_str, "hello=7");
+}

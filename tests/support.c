@@ -224,6 +224,44 @@ void write_greet_app(const char *dir, const char *cc)
 	);
 }
 
+void vendor_hello(const char *dir, i32 value)
+{
+	arena_scratch(a, 4096);
+	write_test_file(dir, "vendor/hello/include/hello.h", "int hello(void);\n");
+	write_test_file(
+		dir, "vendor/hello/hello.c",
+		rnstr_sprintf(&a, "int hello(void) { return %d; }\n", (int)value)
+	);
+	if (!run_sh(
+			"cd \"%s/vendor/hello\" && cc -c hello.c && rm -f libhello.a && ar rcs libhello.a hello.o",
+			dir
+		))
+		abort();
+}
+
+void write_prebuilt_app(const char *dir, const char *cc, const char *path)
+{
+	arena_scratch(a, 4096);
+	write_test_file(
+		dir, "project.nour",
+		rnstr_sprintf(
+			&a,
+			"Library hello = {\n    .path = \"%s\",\n"
+			"    .public_includes = { \"vendor/hello/include\" },\n};\n"
+			"Library mid = {\n    .sources = { \"mid.c\" },\n    .deps = { &hello },\n};\n"
+			"Executable app = {\n    .root = \"main.c\",\n    .deps = { &mid },\n};\n"
+			"Project P = {\n    .cc = \"%s\",\n    .targets = { &hello, &mid, &app },\n};\n",
+			path, cc
+		)
+	);
+	write_test_file(dir, "mid.c", "#include <hello.h>\nint mid(void) { return hello() + 1; }\n");
+	write_test_file(
+		dir, "main.c",
+		"#include <stdio.h>\n#include <hello.h>\nint mid(void);\n"
+		"int main(void) { printf(\"hello=%d mid=%d\\n\", hello(), mid()); return 0; }\n"
+	);
+}
+
 void write_app_needing(const char *dir, const char *cc, const char *module)
 {
 	arena_scratch(a, 4096);

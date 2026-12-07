@@ -3,6 +3,7 @@
 #include "error.h"
 #include "fs.h"
 #include "proc.h"
+#include "utils.h"
 
 #include <stdlib.h>
 #include <string.h>
@@ -296,6 +297,48 @@ static bool lib_list_contains(const Library **list, usize count, const Library *
 	return false;
 }
 
+// `.so.1`, `.so.1.2.3`: digits between the dots.
+static bool is_so_version(StrView v)
+{
+	if (v.len == 0 || v.data[0] == '.' || v.data[v.len - 1] == '.')
+		return false;
+	for (usize i = 0; i < v.len; ++i) {
+		char c = v.data[i];
+		if (!(c >= '0' && c <= '9') && !(c == '.' && v.data[i - 1] != '.'))
+			return false;
+	}
+	return true;
+}
+
+LibLink deps_lib_link(const Library *lib)
+{
+	if (!lib->path) {
+		switch (lib->type) {
+		case STATIC:
+			return LIB_LINK_STATIC;
+		case SHARED:
+			return LIB_LINK_SHARED;
+		default:
+			return LIB_LINK_NONE;
+		}
+	}
+
+	StrView name = sv_fromc(path_basename(lib->path));
+	if (sv_ends(name, SV(".a"))) {
+		return LIB_LINK_STATIC;
+	}
+	if (sv_ends(name, SV(".so")) || sv_ends(name, SV(".dylib"))) {
+		return LIB_LINK_SHARED;
+	}
+	for (usize i = 0; i + 4 < name.len; ++i) {
+		if (memcmp(name.data + i, ".so.", 4) == 0 &&
+			is_so_version(sv_sub(name, i + 4, name.len - i - 4))) {
+			return LIB_LINK_SHARED;
+		}
+	}
+	return LIB_LINK_NONE;
+}
+
 static void add_unique(const char **list, usize *count, const char **items)
 {
 	for (const char **it = items; it && *it; ++it) {
@@ -343,9 +386,10 @@ Result deps_collect_transitive(
 			def_cap += count_cstr_list(lib->public_defines);
 			ld_cap += count_cstr_list(lib->ldflags);
 			sys_cap += count_cstr_list(lib->system);
-			if (lib->type == STATIC)
+			LibLink link = deps_lib_link(lib);
+			if (link == LIB_LINK_STATIC)
 				st_cap++;
-			else if (lib->type == SHARED)
+			else if (link == LIB_LINK_SHARED)
 				sh_cap++;
 		} else if (t->kind == T_EXECUTABLE) {
 			const Executable *exe = (const Executable *)t;
@@ -400,11 +444,12 @@ Result deps_collect_transitive(
 				}
 			}
 			add_unique(out_trans->system, &out_trans->num_system, lib->system);
-			if (lib->type == STATIC) {
+			LibLink link = deps_lib_link(lib);
+			if (link == LIB_LINK_STATIC) {
 				if (!lib_list_contains(out_trans->static_libs, out_trans->num_static_libs, lib)) {
 					out_trans->static_libs[out_trans->num_static_libs++] = lib;
 				}
-			} else if (lib->type == SHARED) {
+			} else if (link == LIB_LINK_SHARED) {
 				if (!lib_list_contains(out_trans->shared_libs, out_trans->num_shared_libs, lib)) {
 					out_trans->shared_libs[out_trans->num_shared_libs++] = lib;
 				}
