@@ -590,13 +590,14 @@ static Result link_target(
 	const CachedObjects *objects, const DepTransitive *trans, CachedArtifact *out
 ) {
 	// Dependency archives / shared libs / propagated ldflags go after the
-	// objects that reference them (GNU ld resolves left to right).
+	// objects that reference them (GNU ld resolves left to right). System
+	// libraries come last, since the archives may use them too.
 	strbuf_open(a);
 	append_each(a, " %s", req->ldflags);
+	append_dep_linkargs(a, env, trans);
 	for (const char **f = req->system_libs; f && *f; ++f) {
 		strbuf_printf(a, " %s", sh_quote(a, *f));
 	}
-	append_dep_linkargs(a, env, trans);
 	const char **profile_ldflags = env->declared ? env->declared->ldflags : NULL;
 	append_each(a, " %s", profile_ldflags);
 	const char *args = strbuf_finish(a);

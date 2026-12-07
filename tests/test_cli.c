@@ -1087,6 +1087,12 @@ TEST(CLI, library_system_library_reaches_dependents_through_another_library)
 	ASSERT_EQ(cc_calls(&w).compiles, 3);
 	ASSERT_TRUE(every_call_has(&w, true, "-DHAS_GREET"));
 	ASSERT_TRUE(every_call_has(&w, false, "-lgreet"));
+
+	// GNU ld resolves left to right: the library must follow the archive that uses it.
+	CcCalls c = cc_calls(&w);
+	const char *archive = strstr(c.link, "libwrap.a");
+	const char *lib = strstr(c.link, "-lgreet");
+	ASSERT_TRUE(archive && lib && archive < lib);
 }
 
 TEST(CLI, executable_system_library_reaches_the_test_of_it)
