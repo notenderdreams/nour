@@ -148,6 +148,12 @@ bool fs_is_up_to_date(const char *output, const char *input)
 
 Result fs_read_file(Arena *a, const char *path, char **out)
 {
+	usize len;
+	return fs_read_bytes(a, path, out, &len);
+}
+
+Result fs_read_bytes(Arena *a, const char *path, char **out, usize *out_len)
+{
 	FILE *f = fopen(path, "rb");
 	if (!f) {
 		return Err(ERR_FILE_OPEN, path, strerror(errno));
@@ -164,6 +170,7 @@ Result fs_read_file(Arena *a, const char *path, char **out)
 	}
 	buf[size] = '\0';
 	*out	  = buf;
+	*out_len  = (usize)size;
 	return Ok(NULL);
 }
 
@@ -221,12 +228,13 @@ static bool same_bytes(Arena *a, const char *path, const char *data, usize size)
 		return false;
 	}
 	char *other;
-	Result r = fs_read_file(a, path, &other);
+	usize other_len;
+	Result r = fs_read_bytes(a, path, &other, &other_len);
 	if (!r.ok) {
 		result_free(&r);
 		return false;
 	}
-	return memcmp(data, other, size) == 0;
+	return other_len == size && memcmp(data, other, size) == 0;
 }
 
 static Result write_bytes(const char *path, const char *data, usize size, mode_t mode)
@@ -245,13 +253,14 @@ static Result write_bytes(const char *path, const char *data, usize size, mode_t
 
 Result fs_copy_file(Arena *a, const char *from, const char *to, bool *out_changed)
 {
+	// The stat gives only the mode: the file may change size before it is read.
 	struct stat st;
 	if (stat(from, &st)) {
 		return Err(ERR_FILE_READ, from, strerror(errno));
 	}
 	char *data;
-	Try(fs_read_file(a, from, &data));
-	usize size = (usize)st.st_size;
+	usize size;
+	Try(fs_read_bytes(a, from, &data, &size));
 
 	bool changed = !same_bytes(a, to, data, size);
 	if (out_changed) {

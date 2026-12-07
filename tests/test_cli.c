@@ -1227,6 +1227,39 @@ TEST(CLI, header_only_library_passes_on_its_own_dependency)
 	ASSERT_TRUE(strstr(cc_calls(&w).link, "libnums.a") != NULL);
 }
 
+TEST(CLI, library_whose_modules_have_no_sources_is_header_only)
+{
+	TMPDIR_AUTO(td);
+	LoggingCc w = logging_cc(td.path);
+	arena_scratch(a, 4096);
+	write_test_file(
+		td.path, "project.nour",
+		rnstr_sprintf(
+			&a,
+			"Module inner = {\n    .includes = { \"vendor/stb\" },\n};\n"
+			"Module outer = {\n    .mods = { &inner },\n};\n"
+			"Library stb = {\n    .mods = { &outer },\n"
+			"    .public_includes = { \"vendor/stb\" },\n};\n"
+			"Executable app = {\n    .root = \"main.c\",\n    .deps = { &stb },\n};\n"
+			"Project P = {\n    .cc = \"%s\",\n    .targets = { &stb, &app },\n};\n",
+			w.cc
+		)
+	);
+	write_test_file(td.path, "vendor/stb/stb.h", "static inline int stb(void) { return 42; }\n");
+	write_test_file(
+		td.path, "main.c",
+		"#include <stdio.h>\n#include \"stb.h\"\n"
+		"int main(void) { printf(\"stb=%d\\n\", stb()); return 0; }\n"
+	);
+
+	CliOutput out;
+	ASSERT_TRUE(run_cli(td.path, "run", &out));
+	ASSERT_EQ(out.exit_code, 0);
+	ASSERT_STR_CONTAINS(out.stdout_str, "stb=42");
+	ASSERT_STR_CONTAINS(out.stdout_str, "(1 target,");
+	ASSERT_EQ(cc_calls(&w).compiles, 1);
+}
+
 TEST(CLI, library_sources_matching_nothing_is_not_header_only)
 {
 	TMPDIR_AUTO(td);
@@ -1295,6 +1328,20 @@ TEST(CLI, replacing_a_prebuilt_static_library_relinks_and_unchanged_does_not)
 	ASSERT_EQ(cc_calls(&w).links, 1);
 }
 
+TEST(CLI, prebuilt_library_with_an_absolute_path_is_used_from_there)
+{
+	TMPDIR_AUTO(td);
+	LoggingCc w = logging_cc(td.path);
+	vendor_hello(td.path, 7);
+	arena_scratch(a, 1024);
+	write_prebuilt_app(td.path, w.cc, rnstr_path(&a, td.path, "vendor/hello/libhello.a", NULL));
+
+	CliOutput out;
+	ASSERT_TRUE(run_cli(td.path, "run", &out));
+	ASSERT_EQ(out.exit_code, 0);
+	ASSERT_STR_CONTAINS(out.stdout_str, "hello=7 mid=8");
+}
+
 TEST(CLI, missing_prebuilt_library_fails_before_any_compile)
 {
 	TMPDIR_AUTO(td);
@@ -1355,6 +1402,34 @@ TEST(CLI, prebuilt_library_with_sources_fails_before_any_compile)
 	ASSERT_STR_CONTAINS(out.stderr_str, ".path");
 }
 
+TEST(CLI, prebuilt_archive_declared_shared_fails_before_any_compile)
+{
+	TMPDIR_AUTO(td);
+	LoggingCc w = logging_cc(td.path);
+	vendor_hello(td.path, 7);
+	arena_scratch(a, 4096);
+	write_test_file(
+		td.path, "project.nour",
+		rnstr_sprintf(
+			&a,
+			"Library hello = {\n    .type = SHARED,\n    .path = \"vendor/hello/libhello.a\",\n};\n"
+			"Executable app = {\n    .root = \"main.c\",\n    .deps = { &hello },\n};\n"
+			"Project P = {\n    .cc = \"%s\",\n    .targets = { &hello, &app },\n};\n",
+			w.cc
+		)
+	);
+	write_test_file(
+		td.path, "main.c", "int hello(void);\nint main(void) { return hello() - 7; }\n"
+	);
+
+	CliOutput out;
+	ASSERT_TRUE(run_cli(td.path, "build", &out));
+	ASSERT_NE(out.exit_code, 0);
+	ASSERT_EQ(cc_calls(&w).compiles, 0);
+	ASSERT_STR_CONTAINS(out.stderr_str, "'hello'");
+	ASSERT_STR_CONTAINS(out.stderr_str, "SHARED");
+}
+
 #ifdef __APPLE__
 #define SHARED_HELLO "libhello.dylib"
 #else
@@ -1382,6 +1457,53 @@ TEST(CLI, prebuilt_shared_library_is_copied_next_to_the_program)
 	));
 	ASSERT_EQ(run_built(td.path, "build/debug/app"), 0);
 }
+
+#ifdef __APPLE__
+#define VERSIONED_HELLO "libhello.1.dylib"
+#else
+#define VERSIONED_HELLO "libhello.so.1"
+#endif
+
+TEST(CLI, prebuilt_shared_library_is_copied_under_the_name_the_loader_looks_for)
+{
+	TMPDIR_AUTO(td);
+	LoggingCc w = logging_cc(td.path);
+	vendor_hello_shared(td.path, 7, SHARED_HELLO, VERSIONED_HELLO);
+	write_prebuilt_app(td.path, w.cc, "vendor/hello/" SHARED_HELLO);
+
+	CliOutput out;
+	ASSERT_TRUE(run_cli(td.path, "build", &out));
+	ASSERT_EQ(out.exit_code, 0);
+
+	arena_scratch(a, 1024);
+	ASSERT_TRUE(fs_file_exists(rnstr_path(&a, td.path, "build/debug", VERSIONED_HELLO, NULL)));
+	ASSERT_RESULT_OK(fs_rename(
+		rnstr_path(&a, td.path, "vendor/hello", NULL), rnstr_path(&a, td.path, "vendor/gone", NULL)
+	));
+	ASSERT_EQ(run_built(td.path, "build/debug/app"), 0);
+}
+
+#ifndef __APPLE__
+TEST(CLI, prebuilt_shared_library_without_a_soname_is_found_next_to_the_program)
+{
+	TMPDIR_AUTO(td);
+	LoggingCc w = logging_cc(td.path);
+	vendor_hello_shared(td.path, 7, "libhello.so", NULL);
+	write_prebuilt_app(td.path, w.cc, "vendor/hello/libhello.so");
+
+	CliOutput out;
+	ASSERT_TRUE(run_cli(td.path, "build", &out));
+	ASSERT_EQ(out.exit_code, 0);
+
+	// Linked by name: by path, the program would record the copy's absolute path.
+	ASSERT_NOT_NULL(strstr(cc_calls(&w).link, "-l:libhello.so"));
+	arena_scratch(a, 1024);
+	ASSERT_RESULT_OK(fs_rename(
+		rnstr_path(&a, td.path, "vendor/hello", NULL), rnstr_path(&a, td.path, "vendor/gone", NULL)
+	));
+	ASSERT_EQ(run_built(td.path, "build/debug/app"), 0);
+}
+#endif
 
 TEST(CLI, replacing_a_prebuilt_shared_library_relinks_and_unchanged_does_not)
 {
@@ -1418,7 +1540,7 @@ TEST(CLI, replacing_a_prebuilt_shared_library_relinks_and_unchanged_does_not)
 	ASSERT_EQ(cc_calls(&w).links, 1);
 }
 
-TEST(CLI, prebuilt_shared_library_with_a_version_suffix_is_linked_by_file)
+TEST(CLI, prebuilt_shared_library_with_a_version_suffix_is_linked_and_runs)
 {
 	TMPDIR_AUTO(td);
 	LoggingCc w = logging_cc(td.path);
@@ -1429,13 +1551,77 @@ TEST(CLI, prebuilt_shared_library_with_a_version_suffix_is_linked_by_file)
 	ASSERT_TRUE(run_cli(td.path, "build", &out));
 	ASSERT_EQ(out.exit_code, 0);
 	CcCalls c = cc_calls(&w);
+#ifdef __APPLE__
 	ASSERT_NOT_NULL(strstr(c.link, "build/debug/libhello.so.1"));
+#else
+	ASSERT_NOT_NULL(strstr(c.link, "-l:libhello.so.1"));
+#endif
 
 	arena_scratch(a, 1024);
 	ASSERT_RESULT_OK(fs_rename(
 		rnstr_path(&a, td.path, "vendor/hello", NULL), rnstr_path(&a, td.path, "vendor/gone", NULL)
 	));
 	ASSERT_EQ(run_built(td.path, "build/debug/app"), 0);
+}
+
+TEST(CLI, two_prebuilt_shared_libraries_copied_under_one_name_fail_before_any_compile)
+{
+	TMPDIR_AUTO(td);
+	LoggingCc w = logging_cc(td.path);
+	vendor_hello_shared(td.path, 7, "libhello.so", "libhello.so");
+	arena_scratch(a, 4096);
+	ASSERT_RESULT_OK(fs_copy_file(
+		&a, rnstr_path(&a, td.path, "vendor/hello/libhello.so", NULL),
+		rnstr_path(&a, td.path, "vendor/libhello.so", NULL), NULL
+	));
+	write_test_file(
+		td.path, "project.nour",
+		rnstr_sprintf(
+			&a,
+			"Library hello = {\n    .path = \"vendor/hello/libhello.so\",\n};\n"
+			"Library other = {\n    .path = \"vendor/libhello.so\",\n};\n"
+			"Executable app = {\n    .root = \"main.c\",\n    .deps = { &hello, &other },\n};\n"
+			"Project P = {\n    .cc = \"%s\",\n    .targets = { &hello, &other, &app },\n};\n",
+			w.cc
+		)
+	);
+	write_test_file(td.path, "main.c", "int main(void) { return 0; }\n");
+
+	CliOutput out;
+	ASSERT_TRUE(run_cli(td.path, "build", &out));
+	ASSERT_NE(out.exit_code, 0);
+	ASSERT_EQ(cc_calls(&w).compiles, 0);
+	ASSERT_STR_CONTAINS(out.stderr_str, "'hello'");
+	ASSERT_STR_CONTAINS(out.stderr_str, "'other'");
+	ASSERT_STR_CONTAINS(out.stderr_str, "'libhello.so'");
+}
+
+TEST(CLI, prebuilt_shared_library_copied_over_a_built_one_fails_before_any_compile)
+{
+	TMPDIR_AUTO(td);
+	LoggingCc w = logging_cc(td.path);
+	vendor_hello_shared(td.path, 7, "libhello.so", "libhello.so");
+	arena_scratch(a, 4096);
+	write_test_file(
+		td.path, "project.nour",
+		rnstr_sprintf(
+			&a,
+			"Library vendored = {\n    .path = \"vendor/hello/libhello.so\",\n};\n"
+			"Library hello = {\n    .type = SHARED,\n    .sources = { \"hello.c\" },\n};\n"
+			"Executable app = {\n    .root = \"main.c\",\n    .deps = { &vendored, &hello },\n};\n"
+			"Project P = {\n    .cc = \"%s\",\n    .targets = { &vendored, &hello, &app },\n};\n",
+			w.cc
+		)
+	);
+	write_test_file(td.path, "hello.c", "int built(void) { return 1; }\n");
+	write_test_file(td.path, "main.c", "int main(void) { return 0; }\n");
+
+	CliOutput out;
+	ASSERT_TRUE(run_cli(td.path, "build", &out));
+	ASSERT_NE(out.exit_code, 0);
+	ASSERT_EQ(cc_calls(&w).compiles, 0);
+	ASSERT_STR_CONTAINS(out.stderr_str, "'vendored'");
+	ASSERT_STR_CONTAINS(out.stderr_str, "'libhello.so'");
 }
 
 TEST(CLI, prebuilt_library_path_in_an_included_file_is_relative_to_it)

@@ -18,6 +18,8 @@ bool fs_mtime(const char *path, struct timespec *out);
 // True when `output` exists and was modified no earlier than `input`.
 bool   fs_is_up_to_date(const char *output, const char *input);
 Result fs_read_file(Arena *a, const char *path, char **out);
+// fs_read_file, also giving the number of bytes read: binary data may hold '\0'.
+Result fs_read_bytes(Arena *a, const char *path, char **out, usize *out_len);
 Result fs_remove_file(const char *path); // a missing file is fine
 Result fs_rename(const char *from, const char *to);
 Result fs_read_link(Arena *a, const char *path, const char **out);

@@ -173,9 +173,24 @@ dfs_sort(DepNode *node, VisitStack *vstack, Target **order, usize *order_len, us
 	return Ok(NULL);
 }
 
+// The same depth limit as module source collection, which a cycle would otherwise defeat.
+static bool mods_have_sources(Module *const *mods, usize depth)
+{
+	if (!mods || depth > 16) {
+		return false;
+	}
+	for (usize i = 0; mods[i]; ++i) {
+		if ((mods[i]->sources && mods[i]->sources[0]) ||
+			mods_have_sources(mods[i]->mods, depth + 1)) {
+			return true;
+		}
+	}
+	return false;
+}
+
 bool deps_header_only(const Library *lib)
 {
-	return !lib->path && (!lib->sources || !lib->sources[0]) && (!lib->mods || !lib->mods[0]);
+	return !lib->path && (!lib->sources || !lib->sources[0]) && !mods_have_sources(lib->mods, 0);
 }
 
 Result deps_resolve(const Project *proj, const char *target_name, Arena *a, DepPlan *out_plan)

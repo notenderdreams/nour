@@ -28,7 +28,7 @@ typedef struct {
 	usize			   num_tested_exes;
 } DepTransitive;
 
-/* A Library with no path, no sources and no modules: it builds nothing and joins
+/* A Library with no path, no sources and no module with sources: it builds nothing and joins
  * no link list, but its public flags and deps reach its dependents. */
 bool deps_header_only(const Library *lib);
 
