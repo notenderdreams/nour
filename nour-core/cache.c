@@ -380,7 +380,7 @@ static Result compile_jobs(
 			keep_first(&failure, Err(ERR_BUILD_FAILED, scope->target));
 			continue;
 		}
-		ObjectEntry entry;
+		ObjectEntry entry = {0};
 		Result filed = file_object(a, store, done, &entry);
 		if (!filed.ok) {
 			keep_first(&failure, filed);
@@ -417,7 +417,7 @@ Result cache_objects(
 	CompileJob *jobs = arena_alloc(a, (count ? count : 1) * sizeof(*jobs));
 	usize num_jobs = 0;
 	for (usize i = 0; i < count; ++i) {
-		ObjectEntry entry;
+		ObjectEntry entry = {0};
 		CompileJob	job;
 		Try(find_object(a, scope, &store, flags, srcs[i], i, &entry, &job));
 		if (job.cmd) {

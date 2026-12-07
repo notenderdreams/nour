@@ -1,3 +1,4 @@
+#define _DEFAULT_SOURCE 1 // realpath on glibc, hidden by _POSIX_C_SOURCE
 #include "cmd.h"
 #include "arena.h"
 #include "builder.h"
