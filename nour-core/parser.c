@@ -22,6 +22,7 @@ typedef struct {
 	Arena	   *a;
 	FILE	   *out;
 	const char *project_name; // the Project declaration's name, once seen
+	const char *profiles; // `&a, &b, ` for every Profile declared so far
 	const char *current_banner; // section banner last written
 	bool		in_array; // inside a `{` ... `}` that spans lines
 	bool		in_path_array; // ... whose items are paths
@@ -50,10 +51,16 @@ static void attach_header(FILE *out)
 	}
 }
 
-static void attach_entrypoint(FILE *out, const char *project_name)
+// Profiles are found, not listed: one written but left out of a list would
+// otherwise be ignored without a word.
+static void attach_entrypoint(FILE *out, const char *project_name, const char *profiles)
 {
 	fputs(section_banner("Entrypoint"), out);
-	fprintf(out, "Project *nour_get_project(void) { return &%s; }\n", project_name);
+	fprintf(out, "static Profile *nour_profiles[] = { %sNULL };\n", profiles);
+	fprintf(
+		out, "Project *nour_get_project(void) { %s.profiles = nour_profiles; return &%s; }\n",
+		project_name, project_name
+	);
 }
 
 static const char *display_name_of(const char *path)
@@ -283,6 +290,8 @@ static bool handle_declaration(Preprocessor *pp, const char *line, Result *err)
 	fprintf(pp->out, "    .name = \"%s\",\n", name);
 	if (sv_eq(type, SV("Project"))) {
 		pp->project_name = name;
+	} else if (sv_eq(type, SV("Profile"))) {
+		pp->profiles = rnstr_sprintf(pp->a, "%s&%s, ", pp->profiles, name);
 	}
 	return true;
 }
@@ -294,8 +303,6 @@ static const char *get_array_cast(StrView line)
 		return "(void*[])";
 	if (sv_contains(line, SV(".mods")))
 		return "(Module*[])";
-	if (sv_contains(line, SV(".profiles")))
-		return "(Profile*[])";
 	return "(const char*[])";
 }
 
@@ -496,7 +503,7 @@ static Result preprocess_text(Preprocessor *pp, const Source *src, const char *t
 static Result preprocess_into(FILE *out, const char *source_name, const char *text)
 {
 	arena_scratch(a, 64 * 1024);
-	Preprocessor pp = {.a = &a, .out = out};
+	Preprocessor pp = {.a = &a, .out = out, .profiles = ""};
 	Source top = {
 			  .source_name	= source_name,
 			  .display_name = display_name_of(source_name),
@@ -509,7 +516,7 @@ static Result preprocess_into(FILE *out, const char *source_name, const char *te
 	if (!pp.project_name) {
 		return Err(ERR_NO_PROJECT, source_name);
 	}
-	attach_entrypoint(out, pp.project_name);
+	attach_entrypoint(out, pp.project_name, pp.profiles);
 	return Ok(NULL);
 }
 

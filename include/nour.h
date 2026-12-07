@@ -92,5 +92,5 @@ struct Project {
 	const char *build_dir;
 	void	  **targets;
 	void	  **tests;
-	Profile	  **profiles;
+	Profile	  **profiles; // set by Nour to every Profile declared
 };

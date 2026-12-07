@@ -92,7 +92,7 @@ struct Project {
 	const char *build_dir;
 	void	  **targets;
 	void	  **tests;
-	Profile	  **profiles;
+	Profile	  **profiles; // set by Nour to every Profile declared
 };
 
 // ─────────────────── input.nour ───────────────────
@@ -116,4 +116,5 @@ Project FullProject = {
 };
 
 // ─────────────────── Entrypoint ───────────────────
-Project *nour_get_project(void) { return &FullProject; }
+static Profile *nour_profiles[] = { NULL };
+Project *nour_get_project(void) { FullProject.profiles = nour_profiles; return &FullProject; }

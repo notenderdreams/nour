@@ -614,9 +614,8 @@ TEST(CLITest, run_sets_manifest_dir)
 }
 
 // A shared library and an app that prints what the profile defined for each.
-// `profiles` holds the Profile declarations and `list` the `.profiles` entries.
-static void
-write_profile_project(const char *dir, const char *cc, const char *profiles, const char *list)
+// `profiles` holds the Profile declarations, which Nour finds without a list.
+static void write_profile_project(const char *dir, const char *cc, const char *profiles)
 {
 	arena_scratch(a, 4096);
 	write_test_file(
@@ -627,8 +626,8 @@ write_profile_project(const char *dir, const char *cc, const char *profiles, con
 			"Library val = {\n    .type = SHARED,\n    .sources = { \"lib/*.c\" },\n};\n"
 			"Executable app = {\n    .root = \"main.c\",\n    .deps = { &val },\n};\n"
 			"Project Prof = {\n    .cc = \"%s\",\n    .targets = { &val, &app },\n"
-			"    .profiles = { %s },\n};\n",
-			profiles, cc, list
+			"};\n",
+			profiles, cc
 		)
 	);
 	write_test_file(
@@ -653,7 +652,7 @@ TEST(CLI, declared_profile_reaches_every_compile_and_link)
 {
 	TMPDIR_AUTO(td);
 	LoggingCc w = logging_cc(td.path);
-	write_profile_project(td.path, w.cc, FAST_PROFILE("3"), "&fast");
+	write_profile_project(td.path, w.cc, FAST_PROFILE("3"));
 
 	CliOutput out;
 	ASSERT_TRUE(run_cli(td.path, "run -p fast", &out));
@@ -670,7 +669,7 @@ TEST(CLI, declared_release_replaces_the_built_in_flags)
 	TMPDIR_AUTO(td);
 	LoggingCc w = logging_cc(td.path);
 	write_profile_project(
-		td.path, w.cc, "Profile release = {\n    .defines = { \"LEVEL=9\" },\n};\n", "&release"
+		td.path, w.cc, "Profile release = {\n    .defines = { \"LEVEL=9\" },\n};\n"
 	);
 
 	CliOutput out;
@@ -689,13 +688,13 @@ TEST(CLI, editing_a_profile_recompiles_and_switching_back_does_not)
 {
 	TMPDIR_AUTO(td);
 	LoggingCc w = logging_cc(td.path);
-	write_profile_project(td.path, w.cc, FAST_PROFILE("3"), "&fast");
+	write_profile_project(td.path, w.cc, FAST_PROFILE("3"));
 
 	CliOutput out;
 	ASSERT_TRUE(run_cli(td.path, "build -p fast", &out));
 	ASSERT_EQ(out.exit_code, 0);
 
-	write_profile_project(td.path, w.cc, FAST_PROFILE("4"), "&fast");
+	write_profile_project(td.path, w.cc, FAST_PROFILE("4"));
 	remove(w.log);
 	ASSERT_TRUE(run_cli(td.path, "run -p fast", &out));
 	ASSERT_EQ(out.exit_code, 0);
@@ -705,7 +704,7 @@ TEST(CLI, editing_a_profile_recompiles_and_switching_back_does_not)
 	// Both earlier builds are cached, so switching between them compiles nothing.
 	ASSERT_TRUE(run_cli(td.path, "build", &out));
 	ASSERT_EQ(out.exit_code, 0);
-	write_profile_project(td.path, w.cc, FAST_PROFILE("3"), "&fast");
+	write_profile_project(td.path, w.cc, FAST_PROFILE("3"));
 	remove(w.log);
 	ASSERT_TRUE(run_cli(td.path, "run -p fast", &out));
 	ASSERT_EQ(out.exit_code, 0);
@@ -719,8 +718,7 @@ TEST(CLI, unknown_profile_fails_only_when_profiles_are_declared)
 	LoggingCc w = logging_cc(td.path);
 	write_profile_project(
 		td.path, w.cc,
-		FAST_PROFILE("3") "Profile release = {\n    .defines = { \"LEVEL=9\" },\n};\n",
-		"&fast, &release"
+		FAST_PROFILE("3") "Profile release = {\n    .defines = { \"LEVEL=9\" },\n};\n"
 	);
 
 	CliOutput out;
@@ -730,7 +728,7 @@ TEST(CLI, unknown_profile_fails_only_when_profiles_are_declared)
 	ASSERT_STR_CONTAINS(out.stderr_str, "debug, release, fast");
 	ASSERT_EQ(cc_calls(&w).compiles, 0);
 
-	write_profile_project(td.path, w.cc, "", "");
+	write_profile_project(td.path, w.cc, "");
 	ASSERT_TRUE(run_cli(td.path, "build -p fsat", &out));
 	ASSERT_EQ(out.exit_code, 0);
 }
@@ -742,7 +740,7 @@ TEST(CLI, nour_test_applies_the_profile)
 		td.path, "project.nour",
 		"Profile fast = {\n    .defines = { \"LEVEL=3\" },\n};\n"
 		"Test unit = {\n    .sources = { \"t.c\" },\n};\n"
-		"Project Prof = {\n    .tests = { &unit },\n    .profiles = { &fast },\n};\n"
+		"Project Prof = {\n    .tests = { &unit },\n};\n"
 	);
 	write_test_file(
 		td.path, "t.c", "#include <nour/test.h>\nTEST(Level, is_set) { ASSERT_EQ(LEVEL, 3); }\n"
@@ -761,7 +759,7 @@ TEST(CLI, unknown_profile_fails_in_a_project_without_targets)
 		td.path, "project.nour",
 		"Profile fast = {\n    .defines = { \"LEVEL=3\" },\n};\n"
 		"Test unit = {\n    .sources = { \"t.c\" },\n};\n"
-		"Project Prof = {\n    .tests = { &unit },\n    .profiles = { &fast },\n};\n"
+		"Project Prof = {\n    .tests = { &unit },\n};\n"
 	);
 	write_test_file(td.path, "t.c", "#include <nour/test.h>\nTEST(A, b) {}\n");
 
@@ -769,4 +767,27 @@ TEST(CLI, unknown_profile_fails_in_a_project_without_targets)
 	ASSERT_TRUE(run_cli(td.path, "build -p fsat", &out));
 	ASSERT_TRUE(out.exit_code != 0);
 	ASSERT_STR_CONTAINS(out.stderr_str, "unknown profile 'fsat'");
+}
+
+TEST(CLI, profile_in_an_included_file_is_found)
+{
+	TMPDIR_AUTO(td);
+	write_test_file(
+		td.path, "profiles.nour", "Profile fast = {\n    .defines = { \"LEVEL=3\" },\n};\n"
+	);
+	write_test_file(
+		td.path, "project.nour",
+		"#include \"profiles.nour\"\n"
+		"Executable app = {\n    .root = \"main.c\",\n};\n"
+		"Project Prof = {\n    .targets = { &app },\n};\n"
+	);
+	write_test_file(
+		td.path, "main.c",
+		"#include <stdio.h>\nint main(void) { printf(\"LEVEL=%d\\n\", LEVEL); }\n"
+	);
+
+	CliOutput out;
+	ASSERT_TRUE(run_cli(td.path, "run -p fast", &out));
+	ASSERT_EQ(out.exit_code, 0);
+	ASSERT_STR_CONTAINS(out.stdout_str, "LEVEL=3");
 }

@@ -143,7 +143,7 @@ TEST(Preprocessor, simple_executable)
 		"};\n",
 		".kind = T_EXECUTABLE,", ".name = \"app\",", "(const char*[]){ \"src/main.c\" , NULL }",
 		".name = \"SimpleProj\",", "(void*[]){ &app , NULL }",
-		"Project *nour_get_project(void) { return &SimpleProj; }"
+		"Project *nour_get_project(void) { SimpleProj.profiles = nour_profiles; return &SimpleProj; }"
 	);
 }
 
@@ -464,7 +464,12 @@ TEST(Preprocessor, include_nested_modules)
 	ASSERT_TRUE(strstr(buf, "\"core/../include\"") != NULL);
 
 	// Check entrypoint function
-	ASSERT_TRUE(strstr(buf, "Project *nour_get_project(void) { return &NestedProj; }") != NULL);
+	ASSERT_TRUE(
+		strstr(
+			buf,
+			"Project *nour_get_project(void) { NestedProj.profiles = nour_profiles; return &NestedProj; }"
+		) != NULL
+	);
 }
 
 /* A declaration written on one line must preprocess exactly like the same one
