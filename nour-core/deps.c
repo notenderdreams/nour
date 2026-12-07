@@ -331,7 +331,7 @@ Result deps_collect_transitive(
 	}
 
 	// Pass 1: count exact upper bounds (no dedup, so these never under-size).
-	usize inc_cap = 0, def_cap = 0, ld_cap = 0, st_cap = 0, sh_cap = 0, exe_cap = 0;
+	usize inc_cap = 0, def_cap = 0, ld_cap = 0, st_cap = 0, sh_cap = 0, exe_cap = 0, sys_cap = 0;
 	for (usize idx = sub_plan.count; idx > 0; --idx) {
 		Target *t = sub_plan.targets[idx - 1];
 		if (t == target)
@@ -342,6 +342,7 @@ Result deps_collect_transitive(
 			inc_cap += count_cstr_list(lib->public_includes);
 			def_cap += count_cstr_list(lib->public_defines);
 			ld_cap += count_cstr_list(lib->ldflags);
+			sys_cap += count_cstr_list(lib->system);
 			if (lib->type == STATIC)
 				st_cap++;
 			else if (lib->type == SHARED)
@@ -352,6 +353,7 @@ Result deps_collect_transitive(
 			if (is_tested_exe(target, t)) {
 				inc_cap += count_cstr_list(exe->includes);
 				def_cap += count_cstr_list(exe->defines);
+				sys_cap += count_cstr_list(exe->system);
 				exe_cap++;
 			}
 		}
@@ -363,6 +365,7 @@ Result deps_collect_transitive(
 	out_trans->shared_libs = arena_alloc(a, (sh_cap ? sh_cap : 1) * sizeof(const Library *));
 	out_trans->ldflags = arena_alloc(a, (ld_cap ? ld_cap : 1) * sizeof(const char *));
 	out_trans->tested_exes = arena_alloc(a, (exe_cap ? exe_cap : 1) * sizeof(const Executable *));
+	out_trans->system = arena_alloc(a, (sys_cap ? sys_cap : 1) * sizeof(const char *));
 
 	// Pass 2: collect includes, defines, ldflags, and libraries in reverse
 	// topological order (dependents before dependencies).
@@ -396,6 +399,7 @@ Result deps_collect_transitive(
 					}
 				}
 			}
+			add_unique(out_trans->system, &out_trans->num_system, lib->system);
 			if (lib->type == STATIC) {
 				if (!lib_list_contains(out_trans->static_libs, out_trans->num_static_libs, lib)) {
 					out_trans->static_libs[out_trans->num_static_libs++] = lib;
@@ -411,6 +415,7 @@ Result deps_collect_transitive(
 			if (is_tested_exe(target, t)) {
 				add_unique(out_trans->public_includes, &out_trans->num_includes, exe->includes);
 				add_unique(out_trans->public_defines, &out_trans->num_defines, exe->defines);
+				add_unique(out_trans->system, &out_trans->num_system, exe->system);
 				out_trans->tested_exes[out_trans->num_tested_exes++] = exe;
 			}
 		}

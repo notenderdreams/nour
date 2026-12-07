@@ -20,6 +20,9 @@ typedef struct {
 	usize			num_shared_libs;
 	const char	  **ldflags;
 	usize			num_ldflags;
+	// pkg-config modules of the Libraries depended on, and of the Executables a Test tests.
+	const char **system;
+	usize		 num_system;
 	// Executables a Test depends on directly: their code, minus root, goes into the Test.
 	const Executable **tested_exes;
 	usize			   num_tested_exes;

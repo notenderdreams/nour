@@ -156,6 +156,25 @@ bool every_call_has(const LoggingCc *w, bool compiles, const char *flag)
 	return seen > 0;
 }
 
+usize link_arg_count(const LoggingCc *w, const char *arg)
+{
+	FILE *f = fopen(w->log, "r");
+	if (!f)
+		return 0;
+	defer(fclose, f);
+
+	usize n = 0;
+	char line[4096];
+	while (fgets(line, sizeof(line), f)) {
+		if (strstr(line, " -c ") || strncmp(line, "-c ", 3) == 0)
+			continue;
+		for (char *word = strtok(line, " \n"); word; word = strtok(NULL, " \n")) {
+			n += strcmp(word, arg) == 0;
+		}
+	}
+	return n;
+}
+
 /* Builds once and reports only the compiler calls made by that build. */
 CcCalls build_calls(const Project *proj, const char *dir, const LoggingCc *w, Result *res)
 {

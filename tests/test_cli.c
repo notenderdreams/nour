@@ -949,3 +949,104 @@ TEST(CLI, test_target_builds_against_its_system_library)
 	ASSERT_EQ(out.exit_code, 0);
 	ASSERT_STR_CONTAINS(out.stdout_str, "1 passed");
 }
+
+TEST(CLI, library_system_library_reaches_dependents_through_another_library)
+{
+	TMPDIR_AUTO(td);
+	LoggingCc w = logging_cc(td.path);
+	install_greet(td.path, "-DHAS_GREET");
+	arena_scratch(a, 4096);
+	write_test_file(
+		td.path, "project.nour",
+		rnstr_sprintf(
+			&a,
+			"Library wrap = {\n    .sources = { \"wrap.c\" },\n    .system = { \"greet\" },\n};\n"
+			"Library mid = {\n    .sources = { \"mid.c\" },\n    .deps = { &wrap },\n};\n"
+			"Executable app = {\n    .root = \"main.c\",\n    .deps = { &mid },\n};\n"
+			"Project P = {\n    .cc = \"%s\",\n    .targets = { &wrap, &mid, &app },\n};\n",
+			w.cc
+		)
+	);
+	write_test_file(
+		td.path, "wrap.c", "#include <greet.h>\nint wrap(void) { return greet() + 1; }\n"
+	);
+	write_test_file(
+		td.path, "mid.c",
+		"#include <greet.h>\nint wrap(void);\nint mid(void) { return wrap() + 1; }\n"
+	);
+	write_test_file(
+		td.path, "main.c",
+		"#include <stdio.h>\n#include <greet.h>\nint mid(void);\n"
+		"int main(void) { printf(\"sum=%d\\n\", mid() + greet()); return 0; }\n"
+	);
+
+	CliOutput out;
+	ASSERT_TRUE(run_cli(td.path, "run", &out));
+	unsetenv("PKG_CONFIG");
+	ASSERT_EQ(out.exit_code, 0);
+	ASSERT_STR_CONTAINS(out.stdout_str, "sum=86");
+	ASSERT_EQ(cc_calls(&w).compiles, 3);
+	ASSERT_TRUE(every_call_has(&w, true, "-DHAS_GREET"));
+	ASSERT_TRUE(every_call_has(&w, false, "-lgreet"));
+}
+
+TEST(CLI, executable_system_library_reaches_the_test_of_it)
+{
+	TMPDIR_AUTO(td);
+	install_greet(td.path, "");
+	write_test_file(
+		td.path, "project.nour",
+		"Executable app = {\n    .sources = { \"src/*.c\" },\n    .system = { \"greet\" },\n};\n"
+		"Test unit = {\n    .sources = { \"t.c\" },\n    .deps = { &app },\n};\n"
+		"Project P = {\n    .targets = { &app },\n    .tests = { &unit },\n};\n"
+	);
+	write_test_file(
+		td.path, "src/main.c", "int twice(void);\nint main(void) { return twice(); }\n"
+	);
+	write_test_file(
+		td.path, "src/twice.c", "#include <greet.h>\nint twice(void) { return 2 * greet(); }\n"
+	);
+	write_test_file(
+		td.path, "t.c",
+		"#include <nour/test.h>\nint twice(void);\n"
+		"TEST(Twice, doubles) { ASSERT_EQ(twice(), 84); }\n"
+	);
+
+	CliOutput out;
+	ASSERT_TRUE(run_cli(td.path, "test", &out));
+	unsetenv("PKG_CONFIG");
+	ASSERT_EQ(out.exit_code, 0);
+	ASSERT_STR_CONTAINS(out.stdout_str, "1 passed");
+}
+
+TEST(CLI, system_library_named_by_a_library_and_its_app_is_linked_once)
+{
+	TMPDIR_AUTO(td);
+	LoggingCc w = logging_cc(td.path);
+	install_greet(td.path, "");
+	arena_scratch(a, 4096);
+	write_test_file(
+		td.path, "project.nour",
+		rnstr_sprintf(
+			&a,
+			"Library wrap = {\n    .sources = { \"wrap.c\" },\n    .system = { \"greet\" },\n};\n"
+			"Executable app = {\n    .root = \"main.c\",\n    .deps = { &wrap },\n"
+			"    .system = { \"greet\" },\n};\n"
+			"Project P = {\n    .cc = \"%s\",\n    .targets = { &wrap, &app },\n};\n",
+			w.cc
+		)
+	);
+	write_test_file(
+		td.path, "wrap.c", "#include <greet.h>\nint wrap(void) { return greet() + 1; }\n"
+	);
+	write_test_file(
+		td.path, "main.c",
+		"#include <greet.h>\nint wrap(void);\nint main(void) { return wrap() - greet() - 1; }\n"
+	);
+
+	CliOutput out;
+	ASSERT_TRUE(run_cli(td.path, "run", &out));
+	unsetenv("PKG_CONFIG");
+	ASSERT_EQ(out.exit_code, 0);
+	ASSERT_EQ(link_arg_count(&w, "-lgreet"), 1);
+}
