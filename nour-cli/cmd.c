@@ -383,6 +383,12 @@ Result cmd_run(Context *ctx)
 	}
 	const char *cmd_line = strbuf_finish(&a);
 	ui_running(cmd_line);
+
+	// So the program can find files relative to the project, whatever its cwd.
+	char abs_dir[PATH_MAX];
+	if (realpath(project_dir, abs_dir)) {
+		setenv("NOUR_MANIFEST_DIR", abs_dir, 1);
+	}
 	i32 ret = system(cmd_line);
 
 	if (ret != 0) {

@@ -58,13 +58,14 @@ static ProcSpec run_spec(Arena *a, const RunEnv *env, const TestBinary *bin, boo
 {
 	// A Test with `.data` runs inside it, and also finds it through NOUR_TEST_DATA.
 	const char	*data = bin->test->data ? rnstr_path(a, env->dir, bin->test->data, NULL) : NULL;
-	const char **vars = arena_alloc(a, 3 * sizeof(*vars));
+	const char **vars = arena_alloc(a, 4 * sizeof(*vars));
 	usize k = 0;
 	if (!list) {
 		vars[k++] = rnstr_sprintf(a, "NOUR_TEST_REPORT=%d", PROC_REPORT_FD);
 	}
 	// Set even without `.data`: an empty value hides one inherited from an outer run.
 	vars[k++] = rnstr_sprintf(a, "NOUR_TEST_DATA=%s", data ? data : "");
+	vars[k++] = rnstr_sprintf(a, "NOUR_MANIFEST_DIR=%s", env->dir);
 	vars[k] = NULL;
 
 	return (ProcSpec){

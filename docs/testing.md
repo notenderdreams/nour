@@ -120,7 +120,9 @@ message, the signal that ended the binary, and everything the binary printed.
    source are written to `.nour/config/<profile>/<test>/nour/`.
 2. `testrun` (`nour-core/testrun.c`) runs each binary with `--list` to learn
    its cases. A binary with no case matching the filter is not run.
-3. Each binary then runs inside `.data`, with `NOUR_TEST_REPORT` naming fd 3.
+3. Each binary then runs inside `.data`, with `NOUR_TEST_REPORT` naming fd 3
+   and `NOUR_MANIFEST_DIR` set to the absolute project directory. `nour run`
+   sets `NOUR_MANIFEST_DIR` too.
    The runner writes one tab-separated event per line to that fd:
 
    ```

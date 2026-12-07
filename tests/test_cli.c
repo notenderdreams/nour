@@ -592,3 +592,23 @@ TEST(CLI, shared_library_edit_relinks_dependent_and_gc)
 	ASSERT_TRUE(run_cli(td.path, "gc", &out));
 	ASSERT_STR_CONTAINS(out.stdout_str, "Nothing to remove");
 }
+
+TEST(CLITest, run_sets_manifest_dir)
+{
+	TMPDIR_AUTO(td);
+	write_test_file(
+		td.path, "project.nour",
+		"Executable app = {\n    .root = \"src/main.c\",\n};\n"
+		"Project P = {\n    .targets = { &app },\n};\n"
+	);
+	write_test_file(
+		td.path, "src/main.c",
+		"#include <stdio.h>\n#include <stdlib.h>\n"
+		"int main(void) { printf(\"ROOT=%s\\n\", getenv(\"NOUR_MANIFEST_DIR\")); return 0; }\n"
+	);
+
+	CliOutput out;
+	ASSERT_TRUE(run_cli(td.path, "run", &out));
+	ASSERT_EQ(out.exit_code, 0);
+	ASSERT_STR_CONTAINS(out.stdout_str, "ROOT=/");
+}

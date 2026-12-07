@@ -228,6 +228,31 @@ TEST(TestRun, data_is_cleared_without_a_data_dir)
 	ASSERT_EQ(s.passed, 1);
 }
 
+TEST(TestRun, manifest_dir_is_the_project_root)
+{
+	TMPDIR_AUTO(td);
+	const char *const files[] = {
+		"tests/env.c",
+		H
+		"#include <stdlib.h>\n"
+		"#include <string.h>\n"
+		"#include <unistd.h>\n"
+		"TEST(env, root) {\n"
+		"  const char *d = getenv(\"NOUR_MANIFEST_DIR\");\n"
+		"  ASSERT_TRUE(d != NULL);\n"
+		"  char here[4096];\n"
+		"  ASSERT_TRUE(chdir(d) == 0 && getcwd(here, sizeof here));\n"
+		"  ASSERT_TRUE(access(\"tests/env.c\", F_OK) == 0);\n"
+		"}\n",
+		NULL,
+	};
+	arena_scratch(a, 16 * 1024);
+	TestOptions opts = {.profile = "debug"};
+	TestSummary s;
+	ASSERT_RESULT_OK(run_files_of(td.path, files, &opts, &a, &s));
+	ASSERT_EQ(s.passed, 1);
+}
+
 /* ─── Edge cases ─── */
 
 TEST(TestRun, crash_keeps_output_printed_without_a_flush)
