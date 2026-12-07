@@ -2,6 +2,6 @@
 
 #include "str.h"
 
-// Headers baked into the binary by `just gen`.
+// Headers baked into the binary by `make gen`.
 StrView embedded_nour_h(void);
 StrView embedded_test_h(void);

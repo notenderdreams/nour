@@ -53,7 +53,7 @@ static void first_diff(const char *a, const char *b, char *out, usize cap)
 		++a;
 		++b;
 	}
-	snprintf(out, cap, "differs from expected.c at line %d (bless: just test-bless)", line);
+	snprintf(out, cap, "differs from expected.c at line %d (bless: make test-bless)", line);
 }
 
 // Each fixture dir holds input.nour and the expected.c it preprocesses to.
@@ -132,7 +132,7 @@ TEST(Snapshots, fixtures)
 					}
 				}
 			} else if (!expected_content) {
-				snprintf(err_buf, sizeof(err_buf), "missing expected.c (bless: just test-bless)");
+				snprintf(err_buf, sizeof(err_buf), "missing expected.c (bless: make test-bless)");
 			} else if (strcmp(actual_content, expected_content) != 0) {
 				first_diff(actual_content, expected_content, err_buf, sizeof(err_buf));
 			}

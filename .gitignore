@@ -17,7 +17,7 @@ sandbox/.nour/
 # macOS debug symbol bundles
 *.dSYM/
 
-# Generated header (baked-in by justfile / xxd)
+# Generated header (baked-in by the Makefile / xxd)
 nour-core/nour_header.h
 
 # Clang / LSP caches
