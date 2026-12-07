@@ -950,6 +950,105 @@ TEST(CLI, test_target_builds_against_its_system_library)
 	ASSERT_STR_CONTAINS(out.stdout_str, "1 passed");
 }
 
+// A Library with no system libraries, and an app that uses it and names `module`.
+static void write_app_needing(const char *dir, const char *cc, const char *module)
+{
+	arena_scratch(a, 4096);
+	write_test_file(
+		dir, "project.nour",
+		rnstr_sprintf(
+			&a,
+			"Library base = {\n    .sources = { \"lib/*.c\" },\n};\n"
+			"Executable app = {\n    .root = \"main.c\",\n    .deps = { &base },\n"
+			"    .system = { \"%s\" },\n};\n"
+			"Project P = {\n    .cc = \"%s\",\n    .targets = { &base, &app },\n};\n",
+			module, cc
+		)
+	);
+	write_test_file(dir, "lib/base.c", "int base(void) { return 1; }\n");
+	write_test_file(dir, "main.c", "int base(void);\nint main(void) { return base() - 1; }\n");
+}
+
+TEST(CLI, missing_system_library_fails_before_any_compile)
+{
+	TMPDIR_AUTO(td);
+	LoggingCc w = logging_cc(td.path);
+	install_greet(td.path, "");
+	write_app_needing(td.path, w.cc, "nosuchlib");
+
+	CliOutput out;
+	ASSERT_TRUE(run_cli(td.path, "build", &out));
+	unsetenv("PKG_CONFIG");
+	ASSERT_NE(out.exit_code, 0);
+	ASSERT_EQ(cc_calls(&w).compiles, 0);
+	ASSERT_STR_CONTAINS(out.stderr_str, "'nosuchlib'");
+	ASSERT_STR_CONTAINS(out.stderr_str, "'app'");
+	ASSERT_STR_CONTAINS(
+		out.stderr_str, "Package nosuchlib was not found in the pkg-config search path."
+	);
+}
+
+TEST(CLI, missing_system_library_of_a_test_fails_before_any_compile)
+{
+	TMPDIR_AUTO(td);
+	LoggingCc w = logging_cc(td.path);
+	install_greet(td.path, "");
+	arena_scratch(a, 4096);
+	write_test_file(
+		td.path, "project.nour",
+		rnstr_sprintf(
+			&a,
+			"Library base = {\n    .sources = { \"lib/*.c\" },\n};\n"
+			"Test unit = {\n    .sources = { \"t.c\" },\n    .deps = { &base },\n"
+			"    .system = { \"nosuchlib\" },\n};\n"
+			"Project P = {\n    .cc = \"%s\",\n    .targets = { &base },\n"
+			"    .tests = { &unit },\n};\n",
+			w.cc
+		)
+	);
+	write_test_file(td.path, "lib/base.c", "int base(void) { return 1; }\n");
+	write_test_file(td.path, "t.c", "#include <nour/test.h>\nTEST(Base, ok) { }\n");
+
+	CliOutput out;
+	ASSERT_TRUE(run_cli(td.path, "test", &out));
+	unsetenv("PKG_CONFIG");
+	ASSERT_NE(out.exit_code, 0);
+	ASSERT_EQ(cc_calls(&w).compiles, 0);
+	ASSERT_STR_CONTAINS(out.stderr_str, "system library 'nosuchlib' of 'unit'");
+}
+
+TEST(CLI, system_library_without_pkg_config_says_it_is_needed)
+{
+	TMPDIR_AUTO(td);
+	LoggingCc w = logging_cc(td.path);
+	write_app_needing(td.path, w.cc, "greet");
+
+	setenv("PKG_CONFIG", "/nonexistent/pkg-config", 1);
+	CliOutput out;
+	ASSERT_TRUE(run_cli(td.path, "build", &out));
+	unsetenv("PKG_CONFIG");
+	ASSERT_NE(out.exit_code, 0);
+	ASSERT_EQ(cc_calls(&w).compiles, 0);
+	ASSERT_STR_CONTAINS(
+		out.stderr_str,
+		"cannot run '/nonexistent/pkg-config', needed for system library 'greet' of 'app'"
+	);
+}
+
+TEST(CLI, missing_system_library_of_a_target_not_built_does_not_fail)
+{
+	TMPDIR_AUTO(td);
+	LoggingCc w = logging_cc(td.path);
+	install_greet(td.path, "");
+	write_app_needing(td.path, w.cc, "nosuchlib");
+
+	CliOutput out;
+	ASSERT_TRUE(run_cli(td.path, "build -t base", &out));
+	unsetenv("PKG_CONFIG");
+	ASSERT_EQ(out.exit_code, 0);
+	ASSERT_EQ(cc_calls(&w).compiles, 1);
+}
+
 TEST(CLI, library_system_library_reaches_dependents_through_another_library)
 {
 	TMPDIR_AUTO(td);

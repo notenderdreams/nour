@@ -503,11 +503,11 @@ static Result pkg_config(
 	char *err = read_and_remove(a, spec.err_path);
 
 	if (exit.signaled || exit.code == 127) {
-		return Err("cannot run '%s' for system library '%s' of '%s'", name, module, target);
+		return Err(ERR_PKG_CONFIG_START, name, module, target);
 	}
 	if (exit.code != 0) {
 		err[strcspn(err, "\n")] = '\0';
-		return Err("system library '%s' of '%s': %s", module, target, err);
+		return Err(ERR_SYSTEM_LIB, module, target, err);
 	}
 	*out = split_words(a, text);
 	return Ok(NULL);

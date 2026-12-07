@@ -76,6 +76,8 @@ typedef enum {
 	ERR_PROC_WAIT,
 	ERR_TEST_NO_DATA,
 	ERR_UNKNOWN_PROFILE,
+	ERR_PKG_CONFIG_START,
+	ERR_SYSTEM_LIB,
 	ERR_MAX,
 } ErrorCode;
 
@@ -153,6 +155,9 @@ __attribute__((unused)) static const char *const messages[] = {
 	[ERR_PROC_WAIT] = "waiting for a child process failed: %s",
 	[ERR_TEST_NO_DATA] = "Test '%s': data directory '%s' not found",
 	[ERR_UNKNOWN_PROFILE] = "unknown profile '%s'; valid profiles: %s",
+	[ERR_PKG_CONFIG_START] =
+		"cannot run '%s', needed for system library '%s' of '%s'; install pkg-config or set PKG_CONFIG",
+	[ERR_SYSTEM_LIB] = "system library '%s' of '%s': %s",
 };
 
 #define error_messages messages
