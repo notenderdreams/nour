@@ -2,6 +2,7 @@
 #include "support.h"
 #include "arena.h"
 #include "fs.h"
+#include "json.h"
 #include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -27,6 +28,62 @@ TEST(CLI, help_flag)
 	ASSERT_TRUE(run_cli(NULL, "-h", &out_short));
 	ASSERT_EQ(out_short.exit_code, 0);
 	ASSERT_STR_CONTAINS(out_short.stdout_str, "USAGE");
+}
+
+TEST(CLI, help_hides_lsp)
+{
+	CliOutput out;
+	ASSERT_TRUE(run_cli(NULL, "--help", &out));
+	ASSERT_EQ(out.exit_code, 0);
+	ASSERT_NULL(strstr(out.stdout_str, "lsp"));
+}
+
+// Appends one LSP message, framed with its Content-Length header.
+static void frame(char *buf, usize cap, const char *body)
+{
+	usize used = strlen(buf);
+	snprintf(buf + used, cap - used, "Content-Length: %zu\r\n\r\n%s", strlen(body), body);
+}
+
+TEST(CLI, lsp_answers_initialize_and_exits_cleanly)
+{
+	TMPDIR_AUTO(td);
+	char in[2048] = {0};
+	frame(
+		in, sizeof(in),
+		"{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"capabilities\":{}}}"
+	);
+	frame(in, sizeof(in), "{\"jsonrpc\":\"2.0\",\"method\":\"initialized\",\"params\":{}}");
+	frame(in, sizeof(in), "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"shutdown\"}");
+	frame(in, sizeof(in), "{\"jsonrpc\":\"2.0\",\"method\":\"exit\"}");
+	write_test_file(td.path, "in.lsp", in);
+
+	CliOutput out;
+	ASSERT_TRUE(run_cli(td.path, "lsp < in.lsp", &out));
+	ASSERT_EQ(out.exit_code, 0);
+
+	// stdout holds exactly the two framed responses and nothing else.
+	arena_scratch(a);
+	const char *p = out.stdout_str;
+	for (i32 id = 1; id <= 2; id++) {
+		usize len = 0;
+		i32 hdr = 0;
+		ASSERT_EQ(sscanf(p, "Content-Length: %zu\r\n\r\n%n", &len, &hdr), 1);
+		ASSERT_GT(hdr, 0);
+		p += hdr;
+		Result r = json_parse(&a, sv_new(p, len));
+		ASSERT_TRUE(r.ok);
+		const JsonValue *msg = r.value;
+		ASSERT_EQ(json_get(msg, "id")->num, id);
+		if (id == 1) {
+			ASSERT_STR_EQ(json_path_str(msg, "result.capabilities.positionEncoding"), "utf-16");
+			ASSERT_STR_EQ(json_path_str(msg, "result.serverInfo.name"), "nour");
+		} else {
+			ASSERT_TRUE(json_is(json_get(msg, "result"), JSON_NULL));
+		}
+		p += len;
+	}
+	ASSERT_STR_EQ(p, "");
 }
 
 TEST(CLI, version_flag)

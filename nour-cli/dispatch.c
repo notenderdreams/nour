@@ -91,6 +91,8 @@ static Command *find_closest_cmd(Command **cmds, const char *name)
 	StrView name_sv = sv_fromc(name);
 
 	for (i32 i = 0; cmds[i]; ++i) {
+		if (cmds[i]->hidden)
+			continue;
 		usize d = levenshtein_dist_sv(name_sv, sv_fromc(cmds[i]->name));
 		if (d < best_dist) {
 			best_dist = d;
@@ -219,6 +221,8 @@ static void help_cli(CLI *cli)
 	arena_scratch(a, 512);
 	for (i32 i = 0; i < DISPATCH_MAX_COMMANDS && cli->commands[i]; ++i) {
 		Command *cmd = cli->commands[i];
+		if (cmd->hidden)
+			continue;
 		const char *label =
 			cmd->alias ? rnstr_sprintf(&a, "%s, %s", cmd->name, cmd->alias) : cmd->name;
 		print_entry(label, cmd->usage);

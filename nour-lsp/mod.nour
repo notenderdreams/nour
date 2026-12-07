@@ -1,0 +1,5 @@
+Module lsp = {
+	.sources  = { "*.c" },
+	.includes = { "." },
+	.mods     = { &core },
+};

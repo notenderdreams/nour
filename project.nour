@@ -1,9 +1,10 @@
 #include "nour-core/mod.nour"
+#include "nour-lsp/mod.nour"
 #include "nour-cli/mod.nour"
 
 Executable nour = {
 	.root     = "nour-cli/main.c",
-	.mods     = { &core, &cli },
+	.mods     = { &core, &lsp, &cli },
 	.sources  = { "third_party/blake3/*.c" },
 	.includes = { "include", "third_party/blake3" },
 	.defines  = {

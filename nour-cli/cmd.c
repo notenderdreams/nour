@@ -6,6 +6,7 @@
 #include "cache.h"
 #include "fs.h"
 #include "loader.h"
+#include "lsp.h"
 #include "parser.h"
 #include "str.h"
 #include "templates.h"
@@ -100,6 +101,14 @@ Command gc_cmd = {
 		 {"dir", 'C', FLAG_STR, .val.s = ".", "project directory", "<path>"},
 		 FLAG_END,
 	 },
+};
+
+// Hidden until completion, navigation and diagnostics land.
+Command lsp_cmd = {
+	.name	= "lsp",
+	.usage	= "Run the language server for .nour manifests on stdin and stdout",
+	.action = cmd_lsp,
+	.hidden = true,
 };
 
 Command clean_cmd = {
@@ -710,5 +719,11 @@ Result cmd_gc(Context *ctx)
 		ui_status("Removed", "%zu unused cache entries", removed);
 	else
 		ui_info("Nothing to remove");
+	return Ok(NULL);
+}
+
+Result cmd_lsp(Context *ctx)
+{
+	ctx->exit_code = lsp_run(stdin, stdout);
 	return Ok(NULL);
 }
