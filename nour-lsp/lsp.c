@@ -324,7 +324,7 @@ static Result on_exit(Call *c)
 static Result on_did_open(Call *c)
 {
 	const char *uri;
-	StrView text;
+	StrView text = {0};
 	Try(param_str(c, "textDocument.uri", &uri));
 	Try(param_text(c->params, "textDocument.text", &text));
 	return doc_open(c->s, uri, text, param_version(c, "textDocument.version"));
@@ -344,7 +344,7 @@ static Result on_did_change(Call *c)
 		return Err("missing 'contentChanges' in params");
 	}
 	// Full sync: the last change holds the whole document.
-	StrView text;
+	StrView text = {0};
 	Try(param_text(changes->arr.items[changes->arr.len - 1], "text", &text));
 	return doc_set_text(d, text, param_version(c, "textDocument.version"));
 }
