@@ -591,6 +591,34 @@ TEST(LspDiagnostics, a_module_beside_a_project_at_the_filesystem_root_is_checked
 	EXPECT_EQ(publish_count(&p, mod), 1);
 }
 
+TEST(LspDiagnostics, closing_a_document_clears_its_diagnostics)
+{
+	TMPDIR_AUTO(td);
+	arena_scratch(a);
+	LspSession s __attribute__((cleanup(lsp_session_free)));
+	lsp_session_init(&s);
+	session_up(&s, &a);
+
+	const char *uri = file_uri(&a, td.path, "project.nour");
+	open_doc(&s, &a, uri, 1, "Executable app = {\n\t.srcs = { \"m.c\" },\n};\n" APP_PROJECT);
+	Published p = idle(&s, &a);
+	ASSERT_EQ(diagnostics_for(&p, uri)->arr.len, 1);
+
+	const char *close = rnstr_sprintf(
+		&a,
+		"{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didClose\","
+		"\"params\":{\"textDocument\":{\"uri\":\"%s\"}}}",
+		uri
+	);
+	LspReplies r = lsp_handle(&s, &a, sv_fromc(close));
+	ASSERT_EQ(r.len, 1);
+	const JsonValue *msg = json_parse(&a, sv_fromc(r.items[0])).value;
+	ASSERT_STR_EQ(json_path_str(msg, "method"), "textDocument/publishDiagnostics");
+	ASSERT_STR_EQ(json_path_str(msg, "params.uri"), uri);
+	ASSERT_EQ(json_path(msg, "params.diagnostics")->arr.len, 0);
+	EXPECT_EQ(s.n_published, 0);
+}
+
 TEST(LspDiagnostics, fixing_the_text_publishes_an_empty_list)
 {
 	TMPDIR_AUTO(td);

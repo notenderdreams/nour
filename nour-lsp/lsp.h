@@ -56,6 +56,9 @@ bool lsp_checks_pending(const LspSession *s);
 
 void lsp_replies_push(Arena *a, LspReplies *out, const char *msg);
 void lsp_published_free(LspSession *s);
+/* Publishes an empty list for `uri` and forgets it was published: a closed
+ * document keeps no diagnostics. */
+void lsp_clear_diagnostics(LspSession *s, Arena *a, LspReplies *out, const char *uri);
 
 // The open document at `uri`, or NULL.
 const LspDocument *lsp_document(const LspSession *s, const char *uri);

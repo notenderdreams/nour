@@ -631,6 +631,31 @@ static void publish_check(const Check *c, LspReplies *out)
 	}
 }
 
+void lsp_clear_diagnostics(LspSession *s, Arena *a, LspReplies *out, const char *uri)
+{
+	JsonWriter w = json_writer_open(a);
+	json_obj_begin(&w);
+	json_key(&w, "jsonrpc");
+	json_str(&w, "2.0");
+	json_key(&w, "method");
+	json_str(&w, "textDocument/publishDiagnostics");
+	json_key(&w, "params");
+	json_obj_begin(&w);
+	json_key(&w, "uri");
+	json_str(&w, uri);
+	json_key(&w, "diagnostics");
+	json_raw(&w, "[]");
+	json_obj_end(&w);
+	json_obj_end(&w);
+	lsp_replies_push(a, out, json_writer_finish(&w));
+
+	for (usize i = s->n_published; i > 0; i--) {
+		if (strcmp(s->published[i - 1].uri, uri) == 0) {
+			forget_published(s, i - 1);
+		}
+	}
+}
+
 void lsp_published_free(LspSession *s)
 {
 	while (s->n_published)

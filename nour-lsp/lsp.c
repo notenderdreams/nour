@@ -369,6 +369,7 @@ static Result on_did_close(Call *c)
 	const char *uri;
 	Try(param_str(c, "textDocument.uri", &uri));
 	doc_close(c->s, uri);
+	lsp_clear_diagnostics(c->s, c->a, c->out, uri);
 	return Ok(NULL);
 }
 
