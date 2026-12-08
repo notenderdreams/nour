@@ -446,6 +446,9 @@ i32 dispatch(CLI *cli, i32 argc, char **argv)
 
 	i32 arg_start = 1;
 	Command *cmd = resolve_command(cli, argc, argv, &arg_start);
+	if (!cmd && cli->fallback && argv[1][0] != '-') {
+		cmd = cli->fallback;
+	}
 	if (!cmd) {
 		return report_unknown_command(cli, argv[1]);
 	}
@@ -467,6 +470,9 @@ i32 dispatch(CLI *cli, i32 argc, char **argv)
 	}
 
 	res = cmd->action(&ctx);
+	if (res.ok && ctx.unknown_command) {
+		return report_unknown_command(cli, argv[1]);
+	}
 	if (!res.ok) {
 		ui_error("%s", res.error);
 		return ctx.exit_code ? ctx.exit_code : 1;

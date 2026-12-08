@@ -41,6 +41,7 @@ typedef struct {
 	const char *forwarded_args[MAX_ARGS];
 	u32			n_forwarded;
 	i32			exit_code; // set by an action whose outcome is not just success or error
+	bool		unknown_command; // set by the fallback when it does not know its first argument
 } Context;
 
 struct Command {
@@ -58,6 +59,9 @@ struct CLI {
 	const char *version;
 	const char *description;
 	Command	   *commands[DISPATCH_MAX_COMMANDS];
+	/* Run when the first word names no command, with that word as its first
+	 * argument. It sets ctx->unknown_command when it does not know it either. */
+	Command *fallback;
 };
 
 bool		dispatch_flag_bool(Context *ctx, const char *name, bool fallback);

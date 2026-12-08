@@ -1,5 +1,6 @@
 #define _DEFAULT_SOURCE 1 // realpath on glibc, hidden by _POSIX_C_SOURCE
 #include "cmd.h"
+#include "actions.h"
 #include "arena.h"
 #include "builder.h"
 #include "progress.h"
@@ -110,6 +111,29 @@ Command clean_cmd = {
 		 {"dir", 'C', FLAG_STR, .val.s = ".", "project directory", "<path>"},
 		 FLAG_END,
 	 },
+};
+
+Command actions_cmd = {
+	.name	= "actions",
+	.usage	= "List the project's actions",
+	.action = cmd_actions,
+	.flags	= {
+		 {"dir", 'C', FLAG_STR, .val.s = ".", "project directory", "<path>"},
+		 FLAG_END,
+	 },
+};
+
+Command action_cmd = {
+	.name		 = "<action>",
+	.usage		 = "Run an action of the manifest",
+	.description = "Runs the action of that name, whatever its 'only:' says.",
+	.action		 = cmd_action,
+	.flags		 = {
+		  {"dir", 'C', FLAG_STR, .val.s = ".", "project directory", "<path>"},
+		  {"profile", 'p', FLAG_STR, .val.s = "", "build profile (e.g. debug, release)", "<name>"},
+		  {"release", 'r', FLAG_BOOL, .val.b = false, "shorthand for --profile release"},
+		  FLAG_END,
+	  },
 };
 
 static Result scaffold_project(const char *name, const char *base_dir)
@@ -245,6 +269,21 @@ prepare_manifest(Arena *a, const char *project_dir, ManifestTiming *timing, cons
 	return Ok(NULL);
 }
 
+// `nour <name>` must always mean the command, so no action may take its name.
+static Result check_action_names(const CLI *cli, const Project *proj)
+{
+	for (Action **it = proj->actions; it && *it; ++it) {
+		const char *name = (*it)->name;
+		for (i32 i = 0; i < DISPATCH_MAX_COMMANDS && cli->commands[i]; ++i) {
+			const Command *cmd = cli->commands[i];
+			if (strcmp(cmd->name, name) == 0 || (cmd->alias && strcmp(cmd->alias, name) == 0)) {
+				return Err(ERR_ACTION_NAME_TAKEN, name);
+			}
+		}
+	}
+	return Ok(NULL);
+}
+
 // The target named `name`; `*out` stays NULL when no name is given.
 static Result find_target(const Project *proj, const char *name, Target **out)
 {
@@ -301,7 +340,7 @@ static Result run_target_path(
 /* Builds the project. With `out_bin`, also resolves the executable to run, held
  * in `a`. */
 static Result execute_project_build(
-	Arena *a, const char *project_dir, const char *target_name, const char *profile,
+	Arena *a, const CLI *cli, const char *project_dir, const char *target_name, const char *profile,
 	const char **out_bin
 ) {
 	f64 total_start = time_ms();
@@ -312,6 +351,7 @@ static Result execute_project_build(
 
 	Project *proj = Unwrap(load_manifest(so_path));
 	defer(unload_manifest);
+	Try(check_action_names(cli, proj));
 
 	Target *named = NULL;
 	Try(find_target(proj, target_name, &named));
@@ -370,7 +410,8 @@ Result cmd_build(Context *ctx)
 
 	arena_scratch(a, 4096);
 	return execute_project_build(
-		&a, project_dir, (target_name && target_name[0]) ? target_name : NULL, profile, NULL
+		&a, ctx->cli, project_dir, (target_name && target_name[0]) ? target_name : NULL, profile,
+		NULL
 	);
 }
 
@@ -387,7 +428,7 @@ Result cmd_run(Context *ctx)
 
 	arena_scratch(a, 4096);
 	const char *bin_path = NULL;
-	Try(execute_project_build(&a, project_dir, target_name, profile, &bin_path));
+	Try(execute_project_build(&a, ctx->cli, project_dir, target_name, profile, &bin_path));
 	if (!bin_path) {
 		return Err(ERR_NO_EXE_TARGET, project_dir);
 	}
@@ -586,6 +627,7 @@ Result cmd_test(Context *ctx)
 	Try(prepare_manifest(&a, project_dir, &timing, &so_path));
 	Project *proj = Unwrap(load_manifest(so_path));
 	defer(unload_manifest);
+	Try(check_action_names(ctx->cli, proj));
 
 	printf(
 		"\n  %s%sTesting%s %s%s%s v%s [%s]\n", th.bold, th.teal, th.reset, th.white, proj->name,
@@ -614,6 +656,79 @@ Result cmd_test(Context *ctx)
 	}
 	ctx->exit_code = (s.failed || s.crashed) ? 1 : 0;
 	return Ok(NULL);
+}
+
+/* ─── Actions ─── */
+
+Result cmd_actions(Context *ctx)
+{
+	const char *project_dir = flag(ctx, "dir", ".");
+	if (ctx->n_args > 0)
+		project_dir = ctx->args[0];
+
+	arena_scratch(a, 4096);
+	ManifestTiming timing;
+	const char *so_path = NULL;
+	Try(prepare_manifest(&a, project_dir, &timing, &so_path));
+	Project *proj = Unwrap(load_manifest(so_path));
+	defer(unload_manifest);
+	Try(check_action_names(ctx->cli, proj));
+
+	if (!proj->actions || !proj->actions[0]) {
+		ui_info("No actions declared");
+		return Ok(NULL);
+	}
+	i32 width = 0;
+	for (Action **it = proj->actions; *it; ++it) {
+		i32 len = (i32)strlen((*it)->name);
+		width = len > width ? len : width;
+	}
+	for (Action **it = proj->actions; *it; ++it) {
+		printf("  %s%-*s%s", th.teal, width, (*it)->name, th.reset);
+		// A doc of several lines keeps its lines under the first.
+		const char *doc = (*it)->doc ? (*it)->doc : "";
+		for (const char *line = doc; *line;) {
+			const char *end = strchr(line, '\n');
+			usize len = end ? (usize)(end - line) : strlen(line);
+			printf("%*s%.*s", line == doc ? 3 : width + 5, "", (int)len, line);
+			line += len + (end ? 1 : 0);
+			if (*line) {
+				printf("\n");
+			}
+		}
+		printf("\n");
+	}
+	return Ok(NULL);
+}
+
+Result cmd_action(Context *ctx)
+{
+	const char *name = ctx->args[0];
+	const char *project_dir = flag(ctx, "dir", ".");
+	arena_scratch(a, 4096);
+	// Outside a project no action can be meant.
+	if (!fs_file_exists(rnstr_path(&a, project_dir, "project.nour", NULL))) {
+		ctx->unknown_command = true;
+		return Ok(NULL);
+	}
+
+	ManifestTiming timing;
+	const char *so_path = NULL;
+	Try(prepare_manifest(&a, project_dir, &timing, &so_path));
+	Project *proj = Unwrap(load_manifest(so_path));
+	defer(unload_manifest);
+	Try(check_action_names(ctx->cli, proj));
+
+	const Action *action = actions_find(proj, name);
+	if (!action) {
+		ctx->unknown_command = true;
+		return Ok(NULL);
+	}
+	if (ctx->n_args > 1) {
+		return Err("action '%s' takes no arguments", name);
+	}
+	fflush(stdout); // before the action's own output
+	return action_run_named(proj, project_dir, action, resolve_profile(ctx));
 }
 
 // Refuse paths that could escape the project directory during clean.
