@@ -1019,14 +1019,20 @@ static Result run_before_actions(Arena *a, const BuildEnv *env, Target *const *t
 	return action_queue_run(&queue, &opts);
 }
 
-// A target's after actions, once its artifact was built rather than kept.
-static Result run_after_actions(Arena *a, const BuildEnv *env, const Target *t)
+/* A target's after actions. When its artifact was kept rather than `built`, only
+ * those with `needs:` or `makes:`, which skip themselves while up to date. */
+static Result run_after_actions(Arena *a, const BuildEnv *env, const Target *t, bool built)
 {
 	Action **before, **after;
 	target_hooks(t, &before, &after);
 	ActionScope scope = action_scope(a, env, t, true);
 	ActionOptions opts = action_options();
-	return actions_run_hook(after, &scope, &opts);
+	for (; after && *after; ++after) {
+		if (built || action_is_tracked(*after)) {
+			Try(action_run(*after, &scope, &opts));
+		}
+	}
+	return Ok(NULL);
 }
 
 /* ─── Tests ─── */
@@ -1307,7 +1313,7 @@ static Result plan_targets(
 }
 
 /* Archives and links planned executables and libraries, in order, each
- * followed by its after actions when `with_after` and it was built. */
+ * followed by its after actions when `with_after`. */
 static Result
 finish_targets(Arena *a, const BuildEnv *env, PlannedTarget *planned, usize count, bool with_after)
 {
@@ -1322,8 +1328,8 @@ finish_targets(Arena *a, const BuildEnv *env, PlannedTarget *planned, usize coun
 		} else {
 			Try(finish_library(a, env, pt, &built));
 		}
-		if (built && with_after) {
-			Try(run_after_actions(a, env, pt->target));
+		if (with_after) {
+			Try(run_after_actions(a, env, pt->target, built));
 		}
 	}
 	return Ok(NULL);

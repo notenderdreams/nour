@@ -112,6 +112,198 @@ static const char **placeholder_env(Arena *a, const ActionScope *scope)
 	return env;
 }
 
+/* ─── Skipping ─── */
+
+bool action_is_tracked(const Action *action)
+{
+	return (action->needs && action->needs[0]) || (action->makes && action->makes[0]);
+}
+
+typedef struct {
+	const char **items;
+	usize		 count;
+	usize		 cap;
+} PathList;
+
+static Result path_list_push(Arena *a, PathList *l, const char *path)
+{
+	if (l->count == l->cap) {
+		usize cap = l->cap ? l->cap * 2 : 16;
+		const char **items = arena_alloc(a, cap * sizeof(*items));
+		if (!items) {
+			return Err(ERR_OUT_OF_MEMORY, (int)(cap * sizeof(*items)));
+		}
+		if (l->count) {
+			memcpy(items, l->items, l->count * sizeof(*items));
+		}
+		l->items = items;
+		l->cap = cap;
+	}
+	l->items[l->count++] = path;
+	return Ok(NULL);
+}
+
+// `rel` and, when it is a directory, every file under it, relative to `root`.
+static Result add_need(Arena *a, const char *root, const char *rel, usize depth, PathList *out)
+{
+	const char *path = rnstr_path(a, root, rel, NULL);
+	if (!fs_dir_exists(path)) {
+		return path_list_push(a, out, rel);
+	}
+	if (depth > 32) { // a link loop, most likely
+		return Ok(NULL);
+	}
+	const char **names;
+	usize count;
+	Try(fs_list_dir(a, path, &names, &count));
+	for (usize i = 0; i < count; ++i) {
+		Try(add_need(a, root, rnstr_path(a, rel, names[i], NULL), depth + 1, out));
+	}
+	return Ok(NULL);
+}
+
+static int by_path(const void *x, const void *y)
+{
+	return strcmp(*(const char *const *)x, *(const char *const *)y);
+}
+
+// Every file `needs:` names, relative to the project: patterns and directories expanded, sorted.
+static Result expand_needs(Arena *a, const Action *action, const char *project_dir, PathList *out)
+{
+	usize root_len = strlen(project_dir);
+	for (const char **need = action->needs; need && *need; ++need) {
+		if (!strpbrk(*need, "*?[")) {
+			Try(add_need(a, project_dir, *need, 0, out));
+			continue;
+		}
+		const char **matches;
+		usize count;
+		Try(fs_glob(a, rnstr_path(a, project_dir, *need, NULL), &matches, &count));
+		for (usize i = 0; i < count; ++i) {
+			const char *rel = matches[i] + root_len;
+			while (*rel == '/') {
+				rel++;
+			}
+			Try(add_need(a, project_dir, rel, 0, out));
+		}
+	}
+	if (out->count) {
+		qsort(out->items, out->count, sizeof(*out->items), by_path);
+	}
+	return Ok(NULL);
+}
+
+static void feed_list(Hasher *h, const char *label, const char **items)
+{
+	for (; items && *items; ++items) {
+		hasher_feed_str(h, label, *items);
+	}
+}
+
+/* Where the stamp of `action` in `scope` lives, and what it must hold for the
+ * action to be skipped: a hash of its body, options and every needed file. */
+typedef struct {
+	const char *path;
+	const char *value;
+} Stamp;
+
+static Result
+action_stamp(Arena *a, const Action *action, const ActionScope *scope, const char *body, Stamp *out)
+{
+	// Keyed by what tells one action from another, so an edited body replaces its stamp.
+	Hasher key;
+	hasher_init(&key);
+	hasher_feed_str(&key, "target", scope->target ? scope->target : "");
+	hasher_feed_str(&key, "after", scope->after ? "1" : "0");
+	feed_list(&key, "needs", action->needs);
+	feed_list(&key, "makes", action->makes);
+	const char *dir = rnstr_path(a, scope->project_dir, ".nour", "actions", NULL);
+	const char *name = rnstr_sprintf(a, "%s-%s.stamp", action_label(action), hasher_hex(a, &key));
+	out->path = rnstr_path(a, dir, name, NULL);
+
+	Hasher h;
+	hasher_init(&h);
+	hasher_feed_str(&h, "body", body);
+	feed_list(&h, "needs", action->needs);
+	feed_list(&h, "makes", action->makes);
+	hasher_feed_str(&h, "in", action->in ? action->in : "");
+	feed_list(&h, "env", action->env);
+	PathList files = {0};
+	Try(expand_needs(a, action, scope->project_dir, &files));
+	for (usize i = 0; i < files.count; ++i) {
+		const char *path = rnstr_path(a, scope->project_dir, files.items[i], NULL);
+		if (fs_file_exists(path)) {
+			Try(hasher_feed_path(&h, files.items[i], path));
+		} else {
+			// Once it appears, the action reruns.
+			hasher_feed_str(&h, "missing", files.items[i]);
+		}
+	}
+	out->value = hasher_hex(a, &h);
+	return Ok(NULL);
+}
+
+// The first `makes:` path that does not exist, or NULL.
+static const char *missing_output(Arena *a, const Action *action, const char *project_dir)
+{
+	for (const char **made = action->makes; made && *made; ++made) {
+		const char *path = rnstr_path(a, project_dir, *made, NULL);
+		if (!fs_file_exists(path) && !fs_dir_exists(path)) {
+			return *made;
+		}
+	}
+	return NULL;
+}
+
+// Why `action` need not run, or NULL when it must.
+static const char *
+skip_reason(Arena *a, const Action *action, const ActionScope *scope, const Stamp *stamp)
+{
+	char *held = NULL;
+	Result read = fs_read_file(a, stamp->path, &held);
+	result_free(&read); // no stamp: it never ran
+	if (!read.ok || strcmp(held, stamp->value) != 0 ||
+		missing_output(a, action, scope->project_dir)) {
+		return NULL;
+	}
+	return action->needs && action->needs[0] ? "inputs unchanged" : "outputs present";
+}
+
+static Result push_outputs(Arena *a, Action **actions, PathList *out)
+{
+	for (; actions && *actions; ++actions) {
+		for (const char **made = (*actions)->makes; made && *made; ++made) {
+			bool seen = false;
+			for (usize i = 0; i < out->count && !seen; ++i) {
+				seen = strcmp(out->items[i], *made) == 0;
+			}
+			if (!seen) {
+				Try(path_list_push(a, out, *made));
+			}
+		}
+	}
+	return Ok(NULL);
+}
+
+Result actions_outputs(Arena *a, const Project *proj, const char ***out_paths)
+{
+	PathList made = {0};
+	Try(push_outputs(a, proj->actions, &made));
+	for (void **it = proj->targets; it && *it; ++it) {
+		const Target *t = *it;
+		if (t->kind == T_EXECUTABLE) {
+			Try(push_outputs(a, ((const Executable *)t)->before, &made));
+			Try(push_outputs(a, ((const Executable *)t)->after, &made));
+		} else if (t->kind == T_LIBRARY) {
+			Try(push_outputs(a, ((const Library *)t)->before, &made));
+			Try(push_outputs(a, ((const Library *)t)->after, &made));
+		}
+	}
+	Try(path_list_push(a, &made, NULL));
+	*out_paths = made.items;
+	return Ok(NULL);
+}
+
 /* ─── Running ─── */
 
 static void action_begin(const ActionOptions *opts, const char *label, bool after)
@@ -131,6 +323,33 @@ static void action_end(const ActionOptions *opts, const ActionEnd *end)
 	}
 }
 
+/* Whether a tracked action is up to date, and if so says it skipped. Otherwise
+ * `stamp` is what to write once it ran; its path stays NULL for an untracked one. */
+static Result check_stamp(
+	Arena *a, const Action *action, const ActionScope *scope, const ActionOptions *opts,
+	const char *body, Stamp *stamp, bool *skipped
+) {
+	*skipped = false;
+	if (!action_is_tracked(action)) {
+		return Ok(NULL);
+	}
+	Try(action_stamp(a, action, scope, body, stamp));
+	const char *reason = opts->force ? NULL : skip_reason(a, action, scope, stamp);
+	if (reason) {
+		ActionEnd end = {
+			.name	 = action_label(action),
+			.after	 = scope->after,
+			.outcome = ACTION_SKIPPED,
+			.reason	 = reason,
+		};
+		action_end(opts, &end);
+		*skipped = true;
+		return Ok(NULL);
+	}
+	// A run that stops part way must not leave the old stamp vouching for its outputs.
+	return fs_remove_file(stamp->path);
+}
+
 Result action_run(const Action *action, const ActionScope *scope, const ActionOptions *opts)
 {
 	if (!opts->any_profile && !runs_in_profile(action, scope->profile)) {
@@ -144,6 +363,12 @@ Result action_run(const Action *action, const ActionScope *scope, const ActionOp
 	// Named by content, so a build and `nour <name>` running at once share a file only if equal.
 	const char *dir = rnstr_path(&a, scope->project_dir, ".nour", "actions", NULL);
 	Try(fs_create_dir(dir));
+	Stamp stamp = {0};
+	bool skipped = false;
+	Try(check_stamp(&a, action, scope, opts, body, &stamp, &skipped));
+	if (skipped) {
+		return Ok(NULL);
+	}
 	Hasher h;
 	hasher_init(&h);
 	hasher_feed_str(&h, "body", body);
@@ -174,7 +399,9 @@ Result action_run(const Action *action, const ActionScope *scope, const ActionOp
 		.ms		 = time_ms() - start,
 	};
 
-	if (exit.signaled || exit.code != 0) {
+	bool failed = exit.signaled || exit.code != 0;
+	const char *missing = failed ? NULL : missing_output(&a, action, scope->project_dir);
+	if (failed || missing) {
 		char *output = NULL;
 		if (!opts->live) {
 			Result read = fs_read_file(&a, log, &output);
@@ -183,7 +410,13 @@ Result action_run(const Action *action, const ActionScope *scope, const ActionOp
 		end.outcome = ACTION_FAILED;
 		end.output = output;
 		action_end(opts, &end);
+		if (missing) {
+			return Err(ERR_ACTION_NO_OUTPUT, label, missing);
+		}
 		return Err(ERR_ACTION_FAILED, label, cwd, exit.signaled ? 128 + exit.signal : exit.code);
+	}
+	if (stamp.path) {
+		Try(fs_write_file_atomic(&a, stamp.path, stamp.value));
 	}
 	action_end(opts, &end);
 	return Ok(NULL);
@@ -216,7 +449,7 @@ Result action_run_named(
 		.profile	 = profile_name(profile),
 		.out_dir	 = rnstr_path(&a, abs_dir, out_dir, NULL),
 	};
-	ActionOptions opts = {.any_profile = true, .live = true};
+	ActionOptions opts = {.any_profile = true, .live = true, .force = true};
 	return action_run(action, &scope, &opts);
 }
 
