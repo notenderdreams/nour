@@ -51,3 +51,5 @@ bool		fs_is_stale_temp(const char *name);
 Result fs_list_dir(Arena *a, const char *path, const char ***out_names, usize *out_count);
 // Paths matching a shell pattern, sorted. No match is empty.
 Result fs_glob(Arena *a, const char *pattern, const char ***out_paths, usize *out_count);
+// `path` as a pattern for fs_glob that matches only itself.
+const char *fs_glob_escape(Arena *a, const char *path);

@@ -139,6 +139,18 @@ Result fs_list_dir(Arena *a, const char *path, const char ***out_names, usize *o
 	return Ok(NULL);
 }
 
+const char *fs_glob_escape(Arena *a, const char *path)
+{
+	strbuf_open(a);
+	for (const char *p = path; *p; ++p) {
+		if (strchr("*?[]\\", *p)) {
+			strbuf_putc(a, '\\');
+		}
+		strbuf_putc(a, *p);
+	}
+	return strbuf_finish(a);
+}
+
 Result fs_glob(Arena *a, const char *pattern, const char ***out_paths, usize *out_count)
 {
 	*out_paths = NULL;

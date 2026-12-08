@@ -296,7 +296,9 @@ static Result expand_needs(Arena *a, const Action *action, const char *project_d
 		}
 		const char **matches;
 		usize count;
-		Try(fs_glob(a, rnstr_path(a, project_dir, *need, NULL), &matches, &count));
+		// The project's own path is matched as it is, though it holds `[` or `*`.
+		const char *pattern = rnstr_path(a, fs_glob_escape(a, project_dir), *need, NULL);
+		Try(fs_glob(a, pattern, &matches, &count));
 		for (usize i = 0; i < count; ++i) {
 			const char *rel = matches[i] + root_len;
 			while (*rel == '/') {

@@ -506,6 +506,27 @@ TEST(Actions, files_under_a_needed_pattern_and_directory_are_tracked)
 	ASSERT_STR_EQ(marker(&a, td.path), "ran\nran\nran\n");
 }
 
+TEST(Actions, needed_pattern_matches_in_a_project_whose_path_has_glob_characters)
+{
+	TMPDIR_AUTO(td);
+	arena_scratch(a);
+	const char *dir = rnstr_path(&a, td.path, "app [old]", NULL);
+	write_tracked_project(dir, "needs: \"schema/*.json\"", "");
+	write_test_file(dir, "schema/a.json", "{}\n");
+
+	CliOutput out;
+	ASSERT_TRUE(run_cli(dir, "build", &out));
+	ASSERT_EQ(out.exit_code, 0);
+	ASSERT_TRUE(run_cli(dir, "build", &out));
+	ASSERT_EQ(out.exit_code, 0);
+	ASSERT_STR_EQ(marker(&a, dir), "ran\n");
+
+	write_test_file(dir, "schema/a.json", "{\"changed\": 1}\n");
+	ASSERT_TRUE(run_cli(dir, "build", &out));
+	ASSERT_EQ(out.exit_code, 0);
+	ASSERT_STR_EQ(marker(&a, dir), "ran\nran\n");
+}
+
 TEST(Actions, deleted_output_reruns_and_present_outputs_skip)
 {
 	TMPDIR_AUTO(td);
