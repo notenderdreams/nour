@@ -584,10 +584,22 @@ Result action_run_named(
 
 /* ─── Queue ─── */
 
-static bool queue_holds(const ActionQueue *q, const Action *action)
+static bool same_target(const char *x, const char *y)
+{
+	return x == y || (x && y && strcmp(x, y) == 0);
+}
+
+/* Whether `action` is queued in `scope`. A hook runs once per target and side;
+ * an action `after:` pulls in has no target (`scope->target` is NULL), and once
+ * queued in any scope it has done what waiting for it asks. */
+static bool queue_holds(const ActionQueue *q, const Action *action, const ActionScope *scope)
 {
 	for (usize i = 0; i < q->count; ++i) {
-		if (q->actions[i] == action) {
+		if (q->actions[i] != action) {
+			continue;
+		}
+		if (!scope->target || (same_target(q->scopes[i].target, scope->target) &&
+							   q->scopes[i].after == scope->after)) {
 			return true;
 		}
 	}
@@ -643,12 +655,16 @@ static Result queue_chain(
 			return Err(ERR_ACTION_CYCLE, cycle_names(a, waiting, action));
 		}
 	}
-	if (queue_holds(q, action)) {
+	if (queue_holds(q, action, scope)) {
 		return Ok(NULL);
 	}
-	Waiting self = {.action = action, .next = waiting};
+	// What an action waits for is shared by every target, so it runs outside any.
+	ActionScope shared = *scope;
+	shared.target	   = NULL;
+	shared.out		   = NULL;
+	Waiting self	   = {.action = action, .next = waiting};
 	for (Action **it = action->after; it && *it; ++it) {
-		Try(queue_chain(a, q, *it, scope, &self));
+		Try(queue_chain(a, q, *it, &shared, &self));
 	}
 	return queue_append(a, q, action, scope);
 }

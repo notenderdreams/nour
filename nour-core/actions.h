@@ -23,8 +23,8 @@ typedef struct {
 	bool			   force; // run despite an up-to-date stamp, as `nour <name>` does
 } ActionOptions;
 
-/* The actions a build runs, each with its scope, in order: every action once,
- * after its `after:` chain. */
+/* The actions a build runs, each with its scope, in order, after its `after:`
+ * chain: a hook once per target and side, an action waited for once. */
 typedef struct {
 	const Action **actions;
 	ActionScope	  *scopes;
@@ -52,7 +52,8 @@ Result action_run_named(
 );
 
 /* Queues `action` to run in `scope`, after the actions its `after:` chain names,
- * unless the queue holds it already. The scope's strings must outlive the queue. */
+ * which run with no target, unless the queue holds it in that scope already.
+ * The scope's strings must outlive the queue. */
 Result action_queue_push(Arena *a, ActionQueue *q, const Action *action, const ActionScope *scope);
 // Runs what was queued since it last ran, stopping at the first failure.
 Result action_queue_run(ActionQueue *q, const ActionOptions *opts);

@@ -651,7 +651,7 @@ TEST(Actions, running_by_name_ignores_the_stamp)
 
 /* ─── after:, in:, env:, #! and {exe:} ─── */
 
-TEST(Actions, after_chain_runs_first_and_a_shared_action_runs_once)
+TEST(Actions, after_chain_runs_first_and_an_action_waited_for_runs_once)
 {
 	TMPDIR_AUTO(td);
 	write_test_file(
@@ -671,12 +671,39 @@ TEST(Actions, after_chain_runs_first_and_a_shared_action_runs_once)
 	ASSERT_TRUE(run_cli(td.path, "build", &out));
 	ASSERT_EQ(out.exit_code, 0);
 	arena_scratch(a);
-	ASSERT_STR_EQ(marker(&a, td.path), "fetch\ngen\ndocs\n");
+	// `docs` finds `gen` done by lib's hook; app's own `gen` hook still runs.
+	ASSERT_STR_EQ(marker(&a, td.path), "fetch\ngen\ndocs\ngen\n");
 
 	// By name, the chain runs too.
 	ASSERT_TRUE(run_cli(td.path, "docs", &out));
 	ASSERT_EQ(out.exit_code, 0);
-	ASSERT_STR_EQ(marker(&a, td.path), "fetch\ngen\ndocs\nfetch\ngen\ndocs\n");
+	ASSERT_STR_EQ(marker(&a, td.path), "fetch\ngen\ndocs\ngen\nfetch\ngen\ndocs\n");
+}
+
+TEST(Actions, action_used_as_a_hook_on_two_targets_runs_for_each)
+{
+	TMPDIR_AUTO(td);
+	write_test_file(
+		td.path, "project.nour",
+		"Action fetch = script {\n\techo fetch >> marker\n};\n"
+		"Action note = script(after: fetch) {\n\techo {target} {out} >> marker\n};\n"
+		"Executable a = {\n\t.root = \"a.c\",\n\t.before = { &note },\n\t.after = { &note },\n};\n"
+		"Executable b = {\n\t.root = \"b.c\",\n\t.before = { &note },\n\t.after = { &note },\n};\n"
+		"Project P = {\n\t.build_dir = \"out\",\n\t.targets = { &a, &b },\n};\n"
+	);
+	write_test_file(td.path, "a.c", "int main(void) { return 0; }\n");
+	write_test_file(td.path, "b.c", "int main(void) { return 0; }\n");
+
+	CliOutput out;
+	ASSERT_TRUE(run_cli(td.path, "build", &out));
+	ASSERT_EQ(out.exit_code, 0);
+	arena_scratch(a);
+	const char *dir = rnstr_path(&a, real_dir(&a, td.path), "out", "debug", NULL);
+	// The chain it waits for has no target, so it runs once.
+	ASSERT_STR_EQ(
+		marker(&a, td.path),
+		rnstr_sprintf(&a, "fetch\na %s/a\nb %s/b\na %s/a\nb %s/b\n", dir, dir, dir, dir)
+	);
 }
 
 TEST(Actions, cycle_in_after_fails_naming_its_actions)
