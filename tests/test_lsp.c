@@ -751,6 +751,8 @@ TEST(Lsp, initialize_advertises_completion_and_hover)
 	ASSERT_TRUE(json_path(r, "result.capabilities.hoverProvider")->b);
 	ASSERT_TRUE(json_path(r, "result.capabilities.definitionProvider")->b);
 	ASSERT_TRUE(json_path(r, "result.capabilities.documentSymbolProvider")->b);
+	ASSERT_TRUE(json_path(r, "result.capabilities.referencesProvider")->b);
+	ASSERT_TRUE(json_path(r, "result.capabilities.renameProvider.prepareProvider")->b);
 }
 
 TEST(Lsp, completes_kinds_at_the_top_level)
@@ -1166,4 +1168,125 @@ TEST(Lsp, references_list_each_use_of_a_name_across_files)
 	r = references(&s, &a, uri, USES_CORE, true);
 	ASSERT_EQ(r->arr.len, 3);
 	expect_location(r->arr.items[1], mod, 0, 7, 11);
+}
+
+// Rename at the `|` of `text`, opened as `uri`; returns the whole response.
+static const JsonValue *
+rename_to(LspSession *s, Arena *a, const char *uri, const char *text, const char *new_name)
+{
+	i32 line, col;
+	open_at_cursor(s, a, uri, text, &line, &col);
+	const char *extra = rnstr_sprintf(a, ",\"newName\":\"%s\"", new_name);
+	return request_at(s, a, "textDocument/rename", uri, line, col, extra);
+}
+
+// The edits of a WorkspaceEdit for `uri`, or NULL.
+static const JsonValue *edits_for(const JsonValue *edit, const char *uri)
+{
+	const JsonValue *changes = json_get(edit, "changes");
+	if (!json_is(changes, JSON_OBJECT))
+		return NULL;
+	for (usize i = 0; i < changes->obj.len; i++) {
+		if (sv_eq_cstr(changes->obj.members[i].key, uri))
+			return changes->obj.members[i].value;
+	}
+	return NULL;
+}
+
+static void expect_edit(const JsonValue *edit, i32 line, i32 start_col, i32 end_col)
+{
+	ASSERT_NOT_NULL(edit);
+	EXPECT_STR_EQ(json_path_str(edit, "newText"), "base");
+	EXPECT_EQ(json_path(edit, "range.start.line")->num, line);
+	EXPECT_EQ(json_path(edit, "range.start.character")->num, start_col);
+	EXPECT_EQ(json_path(edit, "range.end.character")->num, end_col);
+}
+
+TEST(Lsp, rename_edits_the_declaration_and_every_reference)
+{
+	arena_scratch(a);
+	TMPDIR_AUTO(td);
+	write_test_file(td.path, "core/mod.nour", CORE_MOD);
+	write_test_file(td.path, "util/mod.nour", "Library util = {\n\t.type = STATIC,\n};\n");
+	LspSession s __attribute__((cleanup(lsp_session_free)));
+	lsp_session_init(&s);
+	session_up(&s, &a);
+
+	const char *uri = rnstr_sprintf(&a, "file://%s/project.nour", td.path);
+	const char *mod = rnstr_sprintf(&a, "file://%s/core/mod.nour", td.path);
+	const JsonValue *r = json_get(
+		  rename_to(
+			  &s, &a, uri,
+			  "#include \"core/mod.nour\"\n#include \"util/mod.nour\"\n"
+			  "Executable app = {\n\t.mods = { &co|re },\n\t// &core\n};\n",
+			  "base"
+		  ),
+		  "result"
+	  );
+	const JsonValue *changes = json_get(r, "changes");
+	ASSERT_TRUE(json_is(changes, JSON_OBJECT));
+	ASSERT_EQ(changes->obj.len, 2);
+
+	const JsonValue *here = edits_for(r, uri);
+	ASSERT_TRUE(json_is(here, JSON_ARRAY));
+	ASSERT_EQ(here->arr.len, 1);
+	expect_edit(here->arr.items[0], 3, 12, 16);
+
+	const JsonValue *there = edits_for(r, mod);
+	ASSERT_TRUE(json_is(there, JSON_ARRAY));
+	ASSERT_EQ(there->arr.len, 2);
+	expect_edit(there->arr.items[0], 0, 7, 11);
+	expect_edit(there->arr.items[1], 3, 12, 16);
+}
+
+TEST(Lsp, rename_refuses_an_invalid_or_taken_name_with_a_message)
+{
+	arena_scratch(a);
+	TMPDIR_AUTO(td);
+	write_test_file(td.path, "core/mod.nour", CORE_MOD);
+	LspSession s __attribute__((cleanup(lsp_session_free)));
+	lsp_session_init(&s);
+	session_up(&s, &a);
+
+	const char *uri = rnstr_sprintf(&a, "file://%s/project.nour", td.path);
+	static const char *const bad[] = {"9x", "a-b", "", "int", "tool", "app"};
+	static const char *const says[] = {
+		"not a valid C identifier", "not a valid C identifier", "not a valid C identifier",
+		"not a valid C identifier", "already declared",			"already declared",
+	};
+	for (usize i = 0; i < 6; i++) {
+		const JsonValue *r = rename_to(&s, &a, uri, USES_CORE, bad[i]);
+		EXPECT_NULL(json_get(r, "result"));
+		const char *msg = json_path_str(r, "error.message");
+		ASSERT_NOT_NULL(msg);
+		EXPECT_STR_CONTAINS(msg, says[i]);
+	}
+}
+
+TEST(Lsp, prepare_rename_allows_names_and_refuses_kinds_fields_strings_and_comments)
+{
+	arena_scratch(a);
+	LspSession s __attribute__((cleanup(lsp_session_free)));
+	lsp_session_init(&s);
+	session_up(&s, &a);
+
+	const char *uri = "file:///p/project.nour";
+	static const char *const allowed[] = {
+		"Module co|re = {\n};\n",
+		"Module core = {\n};\nExecutable app = {\n\t.mods = { &co|re },\n};\n",
+	};
+	for (usize i = 0; i < 2; i++) {
+		const JsonValue *r = at_cursor(&s, &a, "textDocument/prepareRename", uri, allowed[i]);
+		ASSERT_STR_EQ(json_path_str(r, "placeholder"), "core");
+	}
+	static const char *const refused[] = {
+		"Execu|table app = {\n};\n",
+		"Executable app = {\n\t.sou|rces = { \"*.c\" },\n};\n",
+		"Executable app = {\n\t.sources = { \"co|re.c\" },\n};\n",
+		"Executable app = {\n\t// uses &co|re\n};\n",
+	};
+	for (usize i = 0; i < 4; i++) {
+		const JsonValue *r = at_cursor(&s, &a, "textDocument/prepareRename", uri, refused[i]);
+		EXPECT_TRUE(json_is(r, JSON_NULL));
+	}
 }

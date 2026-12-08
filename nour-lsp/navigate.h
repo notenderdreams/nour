@@ -9,4 +9,7 @@
  * A document that is not open gets an empty result, not an error. */
 Result lsp_definition(const LspSession *s, Arena *a, const JsonValue *params);
 Result lsp_references(const LspSession *s, Arena *a, const JsonValue *params);
+Result lsp_prepare_rename(const LspSession *s, Arena *a, const JsonValue *params);
+// A refused rename is an error whose message says why.
+Result lsp_rename(const LspSession *s, Arena *a, const JsonValue *params);
 Result lsp_document_symbol(const LspSession *s, Arena *a, const JsonValue *params);

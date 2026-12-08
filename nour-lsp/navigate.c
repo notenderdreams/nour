@@ -1,6 +1,8 @@
 #include "navigate.h"
 #include "index.h"
 
+#include <ctype.h>
+
 static void write_location(JsonWriter *w, const IndexFile *f, Span span, bool utf8)
 {
 	json_obj_begin(w);
@@ -99,6 +101,101 @@ Result lsp_references(const LspSession *s, Arena *a, const JsonValue *params)
 		}
 	}
 	json_arr_end(&w);
+	return Ok((void *)json_writer_finish(&w));
+}
+
+Result lsp_prepare_rename(const LspSession *s, Arena *a, const JsonValue *params)
+{
+	Index idx;
+	const IndexFile *f;
+	const Symbol	*sym;
+	Try(cursor_symbol(s, a, params, &idx, &f, &sym));
+	if (!is_name(sym))
+		return Ok((void *)"null");
+
+	JsonWriter w = json_writer_open(a);
+	json_obj_begin(&w);
+	json_key(&w, "range");
+	index_write_range(&w, f->text, sym->span, s->utf8);
+	json_key(&w, "placeholder");
+	json_strsv(&w, sym->name);
+	json_obj_end(&w);
+	return Ok((void *)json_writer_finish(&w));
+}
+
+// The manifest is C: a name must be an identifier, and a keyword is none.
+static bool is_c_identifier(StrView name)
+{
+	static const char *const keywords[] = {
+		"auto",		  "break",	   "case",			 "char",
+		"const",	  "continue",  "default",		 "do",
+		"double",	  "else",	   "enum",			 "extern",
+		"float",	  "for",	   "goto",			 "if",
+		"inline",	  "int",	   "long",			 "register",
+		"restrict",	  "return",	   "short",			 "signed",
+		"sizeof",	  "static",	   "struct",		 "switch",
+		"typedef",	  "union",	   "unsigned",		 "void",
+		"volatile",	  "while",	   "_Alignas",		 "_Alignof",
+		"_Atomic",	  "_Bool",	   "_Complex",		 "_Generic",
+		"_Imaginary", "_Noreturn", "_Static_assert", "_Thread_local",
+	};
+	if (name.len == 0 || !(isalpha((u8)name.data[0]) || name.data[0] == '_'))
+		return false;
+	for (usize i = 1; i < name.len; i++) {
+		if (!isalnum((u8)name.data[i]) && name.data[i] != '_')
+			return false;
+	}
+	for (usize i = 0; i < sizeof(keywords) / sizeof(keywords[0]); i++) {
+		if (sv_eq_cstr(name, keywords[i]))
+			return false;
+	}
+	return true;
+}
+
+Result lsp_rename(const LspSession *s, Arena *a, const JsonValue *params)
+{
+	const JsonValue *new_name = json_get(params, "newName");
+	if (!json_is(new_name, JSON_STRING))
+		return Err("missing string 'newName' in params");
+	Index idx;
+	const IndexFile *f;
+	const Symbol	*sym;
+	Try(cursor_symbol(s, a, params, &idx, &f, &sym));
+	if (!is_name(sym))
+		return Err("only a declared name or a &reference can be renamed");
+	StrView name = new_name->str;
+	if (!is_c_identifier(name))
+		return Err("'%.*s' is not a valid C identifier", (int)name.len, name.data);
+	if (index_declaration(&idx, name, NULL))
+		return Err("'%.*s' is already declared", (int)name.len, name.data);
+
+	JsonWriter w = json_writer_open(a);
+	json_obj_begin(&w);
+	json_key(&w, "changes");
+	json_obj_begin(&w);
+	for (usize i = 0; i < idx.n_files; i++) {
+		const IndexFile *file = &idx.files[i];
+		bool open = false;
+		for (usize k = 0; k < file->n_syms; k++) {
+			if (!is_use(&file->syms[k], sym->name, true))
+				continue;
+			if (!open) {
+				json_key(&w, file->uri);
+				json_arr_begin(&w);
+				open = true;
+			}
+			json_obj_begin(&w);
+			json_key(&w, "range");
+			index_write_range(&w, file->text, file->syms[k].span, s->utf8);
+			json_key(&w, "newText");
+			json_strsv(&w, new_name->str);
+			json_obj_end(&w);
+		}
+		if (open)
+			json_arr_end(&w);
+	}
+	json_obj_end(&w);
+	json_obj_end(&w);
 	return Ok((void *)json_writer_finish(&w));
 }
 

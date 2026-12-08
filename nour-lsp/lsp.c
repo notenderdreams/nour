@@ -279,6 +279,8 @@ static Result on_initialize(Call *c)
 	json_bool(&w, true);
 	json_key(&w, "referencesProvider");
 	json_bool(&w, true);
+	json_key(&w, "renameProvider");
+	json_raw(&w, "{\"prepareProvider\":true}");
 	json_obj_end(&w);
 	json_key(&w, "serverInfo");
 	json_obj_begin(&w);
@@ -381,6 +383,16 @@ static Result on_references(Call *c)
 	return lsp_references(c->s, c->a, c->params);
 }
 
+static Result on_prepare_rename(Call *c)
+{
+	return lsp_prepare_rename(c->s, c->a, c->params);
+}
+
+static Result on_rename(Call *c)
+{
+	return lsp_rename(c->s, c->a, c->params);
+}
+
 static Result on_document_symbol(Call *c)
 {
 	return lsp_document_symbol(c->s, c->a, c->params);
@@ -401,6 +413,8 @@ static const Route requests[] = {
 	{"textDocument/definition", on_definition},
 	{"textDocument/documentSymbol", on_document_symbol},
 	{"textDocument/references", on_references},
+	{"textDocument/prepareRename", on_prepare_rename},
+	{"textDocument/rename", on_rename},
 };
 
 static const Route notifications[] = {
