@@ -57,12 +57,14 @@ typedef struct {
 
 static void *grow(Arena *a, void *items, usize len, usize *cap, usize size)
 {
-	if (len < *cap)
+	if (len < *cap) {
 		return items;
+	}
 	usize n = *cap ? *cap * 2 : 8;
 	void *grown = arena_alloc(a, n * size);
-	if (len)
+	if (len) {
 		memcpy(grown, items, len * size);
+	}
 	*cap = n;
 	return grown;
 }
@@ -72,8 +74,9 @@ static const CheckedFile *find_file(const Check *c, const char *path);
 // A file included twice is published once.
 static void add_file(Check *c, const char *path, const char *text)
 {
-	if (find_file(c, path))
+	if (find_file(c, path)) {
 		return;
+	}
 	c->files = grow(c->a, c->files, c->n_files, &c->cap_files, sizeof(*c->files));
 	c->files[c->n_files++] = (CheckedFile){.path = path, .text = text};
 }
@@ -81,8 +84,9 @@ static void add_file(Check *c, const char *path, const char *text)
 static const CheckedFile *find_file(const Check *c, const char *path)
 {
 	for (usize i = 0; i < c->n_files; i++) {
-		if (strcmp(c->files[i].path, path) == 0)
+		if (strcmp(c->files[i].path, path) == 0) {
 			return &c->files[i];
+		}
 	}
 	return NULL;
 }
@@ -123,12 +127,14 @@ static Result read_manifest(void *ctx, const char *path, const char **out)
 
 static bool parse_u32(StrView sv, u32 *out)
 {
-	if (sv.len == 0 || sv.len > 9)
+	if (sv.len == 0 || sv.len > 9) {
 		return false;
+	}
 	u32 n = 0;
 	for (usize i = 0; i < sv.len; i++) {
-		if (!isdigit((u8)sv.data[i]))
+		if (!isdigit((u8)sv.data[i])) {
 			return false;
+		}
 		n = n * 10 + (u32)(sv.data[i] - '0');
 	}
 	*out = n;
@@ -164,15 +170,17 @@ static void parse_output_line(Check *c, StrView line)
 	const char *text = rnstr_sv_dup(c->a, line);
 	for (usize k = 0; k < sizeof(kinds) / sizeof(kinds[0]); k++) {
 		const char *at = strstr(text, kinds[k].marker);
-		if (!at)
+		if (!at) {
 			continue;
+		}
 
 		// `path:line:col`, or `path:line` from a compiler that gives no column.
 		StrView path, last, head, prev;
 		u32 line_no = 0, col = 1;
 		if (!split_last_colon(sv_new(text, (usize)(at - text)), &path, &last) ||
-			!parse_u32(last, &line_no))
+			!parse_u32(last, &line_no)) {
 			return;
+		}
 		if (split_last_colon(path, &head, &prev) && parse_u32(prev, &line_no)) {
 			parse_u32(last, &col);
 			path = head;
@@ -199,8 +207,9 @@ static StrView line_of(const char *text, u32 *line)
 	u32 i = 0;
 	for (; i < *line; i++) {
 		const char *nl = strchr(start, '\n');
-		if (!nl || !nl[1])
+		if (!nl || !nl[1]) {
 			break;
+		}
 		start = nl + 1;
 	}
 	*line		   = i;
@@ -217,18 +226,22 @@ static StrView line_of(const char *text, u32 *line)
 // `#line N "path"` as the preprocessor writes it.
 static bool parse_line_marker(Arena *a, StrView line, u32 *line_no, const char **path)
 {
-	if (!sv_starts(line, SV("#line ")))
+	if (!sv_starts(line, SV("#line "))) {
 		return false;
+	}
 	usize i = strlen("#line ");
 	u32 n = 0;
-	for (; i < line.len && isdigit((u8)line.data[i]); i++)
+	for (; i < line.len && isdigit((u8)line.data[i]); i++) {
 		n = n * 10 + (u32)(line.data[i] - '0');
-	if (i + 1 >= line.len || line.data[i] != ' ' || line.data[i + 1] != '"')
+	}
+	if (i + 1 >= line.len || line.data[i] != ' ' || line.data[i + 1] != '"') {
 		return false;
+	}
 	strbuf_open(a);
 	for (i += 2; i < line.len && line.data[i] != '"'; i++) {
-		if (line.data[i] == '\\' && i + 1 < line.len)
+		if (line.data[i] == '\\' && i + 1 < line.len) {
 			i++;
+		}
 		strbuf_putc(a, line.data[i]);
 	}
 	*path	 = path_normalize(a, strbuf_finish(a));
@@ -444,13 +457,15 @@ static void run_check(Check *c, bool lone)
 // Byte `col` of `line` in the client's units: UTF-8 bytes, or UTF-16 code units.
 static u32 to_client_col(const LspSession *s, StrView line, usize col)
 {
-	if (s->utf8)
+	if (s->utf8) {
 		return (u32)col;
+	}
 	u32 units = 0;
 	for (usize i = 0; i < col && i < line.len; i++) {
 		u8 ch = (u8)line.data[i];
-		if ((ch & 0xC0) == 0x80)
+		if ((ch & 0xC0) == 0x80) {
 			continue; // continuation byte
+		}
 		units += (ch >= 0xF0) ? 2 : 1;
 	}
 	return units;
@@ -479,10 +494,12 @@ static void write_diag(const Check *c, JsonWriter *w, const Diag *d, const char 
 		start = t.len ? (usize)(t.data - line.data) : 0;
 		end = start + t.len;
 	}
-	while (end < line.len && is_ident_char(line.data[end]))
+	while (end < line.len && is_ident_char(line.data[end])) {
 		end++;
-	if (end == start && end < line.len)
+	}
+	if (end == start && end < line.len) {
 		end++;
+	}
 
 	json_obj_begin(w);
 	json_key(w, "range");
@@ -573,13 +590,15 @@ static void forget_published(LspSession *s, usize i)
 static void remember_published(LspSession *s, const char *root, const char *uri)
 {
 	usize at;
-	if (find_published(s, root, uri, &at))
+	if (find_published(s, root, uri, &at)) {
 		return;
+	}
 	if (s->n_published == s->cap_published) {
 		usize cap = s->cap_published ? s->cap_published * 2 : 8;
 		LspPublished *grown = realloc(s->published, cap * sizeof(*grown));
-		if (!grown)
+		if (!grown) {
 			return;
+		}
 		s->published = grown;
 		s->cap_published = cap;
 	}
@@ -600,21 +619,24 @@ static void publish_check(const Check *c, LspReplies *out)
 	const char **uris = arena_alloc(c->a, (c->n_files + 1) * sizeof(*uris));
 	for (usize i = 0; i < c->n_files; i++) {
 		uris[i] = uri_of(c, c->files[i].path);
-		if (publish(c, out, uris[i], &c->files[i]))
+		if (publish(c, out, uris[i], &c->files[i])) {
 			remember_published(s, c->root, uris[i]);
-		else {
+		} else {
 			usize at;
-			if (find_published(s, c->root, uris[i], &at))
+			if (find_published(s, c->root, uris[i], &at)) {
 				forget_published(s, at);
+			}
 		}
 	}
 	for (usize i = s->n_published; i > 0; i--) {
 		const LspPublished *p = &s->published[i - 1];
-		if (strcmp(p->root, c->root) != 0)
+		if (strcmp(p->root, c->root) != 0) {
 			continue;
+		}
 		bool read = false;
-		for (usize j = 0; j < c->n_files && !read; j++)
+		for (usize j = 0; j < c->n_files && !read; j++) {
 			read = strcmp(uris[j], p->uri) == 0;
+		}
 		if (!read) {
 			publish(c, out, p->uri, NULL);
 			forget_published(s, i - 1);
@@ -649,8 +671,9 @@ void lsp_clear_diagnostics(LspSession *s, Arena *a, LspReplies *out, const char 
 
 void lsp_published_free(LspSession *s)
 {
-	while (s->n_published)
+	while (s->n_published) {
 		forget_published(s, s->n_published - 1);
+	}
 	free(s->published);
 	s->published = NULL;
 	s->cap_published = 0;
@@ -661,8 +684,9 @@ void lsp_published_free(LspSession *s)
 bool lsp_checks_pending(const LspSession *s)
 {
 	for (usize i = 0; i < s->n_docs; i++) {
-		if (s->docs[i].check_pending)
+		if (s->docs[i].check_pending) {
 			return true;
+		}
 	}
 	return false;
 }
@@ -670,8 +694,9 @@ bool lsp_checks_pending(const LspSession *s)
 static Check *checked(Check **checks, usize n, const char *root)
 {
 	for (usize i = 0; i < n; i++) {
-		if (strcmp(checks[i]->root, root) == 0)
+		if (strcmp(checks[i]->root, root) == 0) {
 			return checks[i];
+		}
 	}
 	return NULL;
 }
@@ -692,25 +717,30 @@ LspReplies lsp_idle(LspSession *s, Arena *a)
 	usize n_checks = 0;
 
 	for (usize i = 0; i < s->n_docs; i++) {
-		if (!s->docs[i].check_pending)
+		if (!s->docs[i].check_pending) {
 			continue;
+		}
 		s->docs[i].check_pending = false;
 		const char *path = lsp_uri_to_path(a, s->docs[i].uri);
-		if (!path)
+		if (!path) {
 			continue;
+		}
 
 		/* A file is checked as part of its project; one the project does not
 		 * include, or one outside any project, is checked on its own. */
 		const char *root = index_project_of(a, s, path);
 		if (root) {
 			Check *c = checked(checks, n_checks, root);
-			if (!c)
+			if (!c) {
 				c = checks[n_checks++] = check(s, a, &out, root, false);
-			if (!c->preprocessed || find_file(c, path))
+			}
+			if (!c->preprocessed || find_file(c, path)) {
 				continue;
+			}
 		}
-		if (!checked(checks, n_checks, path))
+		if (!checked(checks, n_checks, path)) {
 			checks[n_checks++] = check(s, a, &out, path, true);
+		}
 	}
 	return out;
 }

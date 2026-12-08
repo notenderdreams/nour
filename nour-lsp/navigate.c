@@ -23,15 +23,18 @@ static Result cursor_symbol(
 ) {
 	*out			= NULL;
 	const char *uri = json_path_str(params, "textDocument.uri");
-	if (!uri)
+	if (!uri) {
 		return Err("missing string 'textDocument.uri' in params");
-	if (!lsp_document(s, uri))
+	}
+	if (!lsp_document(s, uri)) {
 		return Ok(NULL);
+	}
 
 	*idx			   = index_build(a, s, uri);
 	const IndexFile *f = index_file(idx, uri);
-	if (!f)
+	if (!f) {
 		return Ok(NULL);
+	}
 	const JsonValue *line = json_path(params, "position.line");
 	const JsonValue *col = json_path(params, "position.character");
 	usize offset = index_offset_at(
@@ -49,8 +52,9 @@ Result lsp_definition(const LspSession *s, Arena *a, const JsonValue *params)
 	const IndexFile *f;
 	const Symbol	*sym;
 	Try(cursor_symbol(s, a, params, &idx, &f, &sym));
-	if (!sym)
+	if (!sym) {
 		return Ok((void *)"null");
+	}
 
 	const IndexFile *target = NULL;
 	Span span = {0, 0};
@@ -58,11 +62,13 @@ Result lsp_definition(const LspSession *s, Arena *a, const JsonValue *params)
 		target = &idx.files[sym->file];
 	} else if (sym->role != SYM_INCLUDE) {
 		const Symbol *decl = index_declaration(&idx, sym->name, &target);
-		if (decl)
+		if (decl) {
 			span = decl->span;
+		}
 	}
-	if (!target)
+	if (!target) {
 		return Ok((void *)"null");
+	}
 
 	JsonWriter w = json_writer_open(a);
 	write_location(&w, target, span, s->utf8);
@@ -88,8 +94,9 @@ Result lsp_references(const LspSession *s, Arena *a, const JsonValue *params)
 	const IndexFile *f;
 	const Symbol	*sym;
 	Try(cursor_symbol(s, a, params, &idx, &f, &sym));
-	if (!is_name(sym))
+	if (!is_name(sym)) {
 		return Ok((void *)"[]");
+	}
 
 	const JsonValue *decl = json_path(params, "context.includeDeclaration");
 	bool with_declaration = json_is(decl, JSON_BOOL) && decl->b;
@@ -98,8 +105,9 @@ Result lsp_references(const LspSession *s, Arena *a, const JsonValue *params)
 	for (usize i = 0; i < idx.n_files; i++) {
 		const IndexFile *file = &idx.files[i];
 		for (usize k = 0; k < file->n_syms; k++) {
-			if (is_use(&file->syms[k], sym->name, with_declaration))
+			if (is_use(&file->syms[k], sym->name, with_declaration)) {
 				write_location(&w, file, file->syms[k].span, s->utf8);
+			}
 		}
 	}
 	json_arr_end(&w);
@@ -112,8 +120,9 @@ Result lsp_prepare_rename(const LspSession *s, Arena *a, const JsonValue *params
 	const IndexFile *f;
 	const Symbol	*sym;
 	Try(cursor_symbol(s, a, params, &idx, &f, &sym));
-	if (!is_name(sym))
+	if (!is_name(sym)) {
 		return Ok((void *)"null");
+	}
 
 	JsonWriter w = json_writer_open(a);
 	json_obj_begin(&w);
@@ -226,24 +235,28 @@ static bool is_reserved(StrView name)
 Result lsp_rename(const LspSession *s, Arena *a, const JsonValue *params)
 {
 	const JsonValue *new_name = json_get(params, "newName");
-	if (!json_is(new_name, JSON_STRING))
+	if (!json_is(new_name, JSON_STRING)) {
 		return Err("missing string 'newName' in params");
+	}
 	Index idx;
 	const IndexFile *f;
 	const Symbol	*sym;
 	Try(cursor_symbol(s, a, params, &idx, &f, &sym));
-	if (!is_name(sym))
+	if (!is_name(sym)) {
 		return Err("only a declared name or a &reference can be renamed");
+	}
 	StrView name = new_name->str;
-	if (!is_c_identifier(name))
+	if (!is_c_identifier(name)) {
 		return Err("'%.*s' is not a valid C identifier", (int)name.len, name.data);
+	}
 	if (is_reserved(name)) {
 		return Err(
 			"'%.*s' is reserved: the manifest's C already uses it", (int)name.len, name.data
 		);
 	}
-	if (index_declaration(&idx, name, NULL))
+	if (index_declaration(&idx, name, NULL)) {
 		return Err("'%.*s' is already declared", (int)name.len, name.data);
+	}
 
 	JsonWriter w = json_writer_open(a);
 	json_obj_begin(&w);
@@ -253,8 +266,9 @@ Result lsp_rename(const LspSession *s, Arena *a, const JsonValue *params)
 		const IndexFile *file = &idx.files[i];
 		bool open = false;
 		for (usize k = 0; k < file->n_syms; k++) {
-			if (!is_use(&file->syms[k], sym->name, true))
+			if (!is_use(&file->syms[k], sym->name, true)) {
 				continue;
+			}
 			if (!open) {
 				json_key(&w, file->uri);
 				json_arr_begin(&w);
@@ -267,8 +281,9 @@ Result lsp_rename(const LspSession *s, Arena *a, const JsonValue *params)
 			json_strsv(&w, new_name->str);
 			json_obj_end(&w);
 		}
-		if (open)
+		if (open) {
 			json_arr_end(&w);
+		}
 	}
 	json_obj_end(&w);
 	json_obj_end(&w);
@@ -280,23 +295,28 @@ static i32 symbol_kind(const SchemaKind *kind)
 {
 	enum { SYMBOL_MODULE = 2, SYMBOL_PACKAGE = 4, SYMBOL_CLASS = 5, SYMBOL_OBJECT = 19 };
 	StrView name = sv_fromc(kind->name);
-	if (sv_eq_cstr(name, "Module"))
+	if (sv_eq_cstr(name, "Module")) {
 		return SYMBOL_MODULE;
-	if (sv_eq_cstr(name, "Project"))
+	}
+	if (sv_eq_cstr(name, "Project")) {
 		return SYMBOL_PACKAGE;
-	if (sv_eq_cstr(name, "Profile"))
+	}
+	if (sv_eq_cstr(name, "Profile")) {
 		return SYMBOL_OBJECT;
+	}
 	return SYMBOL_CLASS;
 }
 
 Result lsp_document_symbol(const LspSession *s, Arena *a, const JsonValue *params)
 {
 	const char *uri = json_path_str(params, "textDocument.uri");
-	if (!uri)
+	if (!uri) {
 		return Err("missing string 'textDocument.uri' in params");
+	}
 	const LspDocument *d = lsp_document(s, uri);
-	if (!d)
+	if (!d) {
 		return Ok((void *)"[]");
+	}
 
 	// The outline needs this file only, not its includes.
 	IndexFile f = index_scan(a, sv_new(d->text, d->text_len));
@@ -304,8 +324,9 @@ Result lsp_document_symbol(const LspSession *s, Arena *a, const JsonValue *param
 	json_arr_begin(&w);
 	for (usize i = 0; i < f.n_syms; i++) {
 		const Symbol *sym = &f.syms[i];
-		if (sym->role != SYM_DECLARATION)
+		if (sym->role != SYM_DECLARATION) {
 			continue;
+		}
 		json_obj_begin(&w);
 		json_key(&w, "name");
 		json_strsv(&w, sym->name);

@@ -39,21 +39,24 @@ static Result parse_value(Parser *ps, const char *start);
 static bool match_word(Parser *ps, const char *word)
 {
 	usize n = strlen(word);
-	if ((usize)(ps->end - ps->p) < n || memcmp(ps->p, word, n) != 0)
+	if ((usize)(ps->end - ps->p) < n || memcmp(ps->p, word, n) != 0) {
 		return false;
+	}
 	ps->p += n;
 	return true;
 }
 
 static bool read_hex4(Parser *ps, u32 *out)
 {
-	if (ps->end - ps->p < 4)
+	if (ps->end - ps->p < 4) {
 		return false;
+	}
 	u32 v = 0;
 	for (i32 i = 0; i < 4; i++) {
 		i32 d = hex_value(ps->p[i]);
-		if (d < 0)
+		if (d < 0) {
 			return false;
+		}
 		v = (v << 4) | (u32)d;
 	}
 	ps->p += 4;
@@ -83,15 +86,18 @@ static void put_utf8(Arena *a, u32 cp)
 // \uXXXX, with a following \uXXXX when the first is a high surrogate.
 static bool parse_unicode_escape(Parser *ps, u32 *cp)
 {
-	if (!read_hex4(ps, cp))
+	if (!read_hex4(ps, cp)) {
 		return false;
+	}
 	if (*cp >= 0xD800 && *cp <= 0xDBFF) {
 		u32 low = 0;
-		if (ps->end - ps->p < 2 || ps->p[0] != '\\' || ps->p[1] != 'u')
+		if (ps->end - ps->p < 2 || ps->p[0] != '\\' || ps->p[1] != 'u') {
 			return false;
+		}
 		ps->p += 2;
-		if (!read_hex4(ps, &low) || low < 0xDC00 || low > 0xDFFF)
+		if (!read_hex4(ps, &low) || low < 0xDC00 || low > 0xDFFF) {
 			return false;
+		}
 		*cp = 0x10000 + ((*cp - 0xD800) << 10) + (low - 0xDC00);
 	} else if (*cp >= 0xDC00 && *cp <= 0xDFFF) {
 		return false;
@@ -114,8 +120,9 @@ static Result parse_string_body(Parser *ps, const char *start, StrView *out)
 			strbuf_putc(ps->a, c);
 			continue;
 		}
-		if (ps->p >= ps->end)
+		if (ps->p >= ps->end) {
 			break;
+		}
 		char e = *ps->p++;
 		u32 cp = 0;
 		switch (e) {
@@ -150,16 +157,19 @@ static Result parse_string_body(Parser *ps, const char *start, StrView *out)
 			err = Err("invalid escape '\\%c' at offset %zu", e, offset(ps, start));
 			break;
 		}
-		if (!err.ok)
+		if (!err.ok) {
 			break;
+		}
 	}
 	// The length counts what was decoded, before strbuf_finish ends the string.
 	usize len = ps->a->str_len;
 	const char *s = strbuf_finish(ps->a);
-	if (!err.ok)
+	if (!err.ok) {
 		return err;
-	if (ps->p >= ps->end)
+	}
+	if (ps->p >= ps->end) {
 		return Err("unterminated string at offset %zu", offset(ps, start));
+	}
 	ps->p++;
 	*out = sv_new(s ? s : "", s ? len : 0);
 	return Ok(NULL);
@@ -168,32 +178,38 @@ static Result parse_string_body(Parser *ps, const char *start, StrView *out)
 static Result parse_number(Parser *ps, const char *start)
 {
 	const char *b = ps->p;
-	if (ps->p < ps->end && *ps->p == '-')
+	if (ps->p < ps->end && *ps->p == '-') {
 		ps->p++;
+	}
 	usize digits = 0;
 	while (ps->p < ps->end && *ps->p >= '0' && *ps->p <= '9') {
 		ps->p++;
 		digits++;
 	}
-	if (digits == 0)
+	if (digits == 0) {
 		return Err("invalid number at offset %zu", (usize)(b - start));
+	}
 	if (ps->p < ps->end && *ps->p == '.') {
 		ps->p++;
-		while (ps->p < ps->end && *ps->p >= '0' && *ps->p <= '9')
+		while (ps->p < ps->end && *ps->p >= '0' && *ps->p <= '9') {
 			ps->p++;
+		}
 	}
 	if (ps->p < ps->end && (*ps->p == 'e' || *ps->p == 'E')) {
 		ps->p++;
-		if (ps->p < ps->end && (*ps->p == '+' || *ps->p == '-'))
+		if (ps->p < ps->end && (*ps->p == '+' || *ps->p == '-')) {
 			ps->p++;
-		while (ps->p < ps->end && *ps->p >= '0' && *ps->p <= '9')
+		}
+		while (ps->p < ps->end && *ps->p >= '0' && *ps->p <= '9') {
 			ps->p++;
+		}
 	}
 	char *text = rnstr_sv_dup(ps->a, sv_new(b, (usize)(ps->p - b)));
 	char *stop = NULL;
 	f64 n = strtod(text, &stop);
-	if (!stop || *stop)
+	if (!stop || *stop) {
 		return Err("invalid number at offset %zu", (usize)(b - start));
+	}
 
 	JsonValue *v = new_value(ps, JSON_NUMBER);
 	v->num = n;
@@ -214,8 +230,9 @@ static Result parse_array(Parser *ps, const char *start)
 		if (v->arr.len == cap) {
 			cap = cap ? cap * 2 : 4;
 			JsonValue **grown = arena_alloc(ps->a, cap * sizeof(*grown));
-			if (v->arr.len)
+			if (v->arr.len) {
 				memcpy(grown, v->arr.items, v->arr.len * sizeof(*grown));
+			}
 			v->arr.items = grown;
 		}
 		v->arr.items[v->arr.len++] = item;
@@ -243,21 +260,24 @@ static Result parse_object(Parser *ps, const char *start)
 	}
 	for (;;) {
 		skip_ws(ps);
-		if (ps->p >= ps->end || *ps->p != '"')
+		if (ps->p >= ps->end || *ps->p != '"') {
 			return Err("expected a key at offset %zu", offset(ps, start));
+		}
 		ps->p++;
 		StrView key;
 		Try(parse_string_body(ps, start, &key));
 		skip_ws(ps);
-		if (ps->p >= ps->end || *ps->p != ':')
+		if (ps->p >= ps->end || *ps->p != ':') {
 			return Err("expected ':' at offset %zu", offset(ps, start));
+		}
 		ps->p++;
 		JsonValue *value = Unwrap(parse_value(ps, start));
 		if (v->obj.len == cap) {
 			cap = cap ? cap * 2 : 4;
 			JsonMember *grown = arena_alloc(ps->a, cap * sizeof(*grown));
-			if (v->obj.len)
+			if (v->obj.len) {
 				memcpy(grown, v->obj.members, v->obj.len * sizeof(*grown));
+			}
 			v->obj.members = grown;
 		}
 		v->obj.members[v->obj.len++] = (JsonMember){.key = key, .value = value};
@@ -277,10 +297,12 @@ static Result parse_object(Parser *ps, const char *start)
 static Result parse_value(Parser *ps, const char *start)
 {
 	skip_ws(ps);
-	if (ps->p >= ps->end)
+	if (ps->p >= ps->end) {
 		return Err("unexpected end of JSON");
-	if (ps->depth >= JSON_MAX_DEPTH)
+	}
+	if (ps->depth >= JSON_MAX_DEPTH) {
 		return Err("JSON nested deeper than %d levels", JSON_MAX_DEPTH);
+	}
 
 	char c = *ps->p;
 	if (c == '{' || c == '[') {
@@ -296,16 +318,18 @@ static Result parse_value(Parser *ps, const char *start)
 		Try(parse_string_body(ps, start, &v->str));
 		return Ok(v);
 	}
-	if (c == '-' || (c >= '0' && c <= '9'))
+	if (c == '-' || (c >= '0' && c <= '9')) {
 		return parse_number(ps, start);
+	}
 	bool is_true = match_word(ps, "true");
 	if (is_true || match_word(ps, "false")) {
 		JsonValue *v = new_value(ps, JSON_BOOL);
 		v->b = is_true;
 		return Ok(v);
 	}
-	if (match_word(ps, "null"))
+	if (match_word(ps, "null")) {
 		return Ok(new_value(ps, JSON_NULL));
+	}
 	return Err("unexpected '%c' at offset %zu", c, offset(ps, start));
 }
 
@@ -314,8 +338,9 @@ Result json_parse(Arena *a, StrView text)
 	Parser ps = {.a = a, .p = text.data, .end = text.data + text.len};
 	JsonValue *v = Unwrap(parse_value(&ps, text.data));
 	skip_ws(&ps);
-	if (ps.p != ps.end)
+	if (ps.p != ps.end) {
 		return Err("trailing characters at offset %zu", offset(&ps, text.data));
+	}
 	return Ok(v);
 }
 
@@ -326,11 +351,13 @@ bool json_is(const JsonValue *v, JsonKind kind)
 
 const JsonValue *json_get(const JsonValue *obj, const char *key)
 {
-	if (!json_is(obj, JSON_OBJECT))
+	if (!json_is(obj, JSON_OBJECT)) {
 		return NULL;
+	}
 	for (usize i = 0; i < obj->obj.len; i++) {
-		if (sv_eq_cstr(obj->obj.members[i].key, key))
+		if (sv_eq_cstr(obj->obj.members[i].key, key)) {
 			return obj->obj.members[i].value;
+		}
 	}
 	return NULL;
 }
@@ -388,8 +415,9 @@ static void before_value(JsonWriter *w)
 		w->after_key = false;
 		return;
 	}
-	if (!w->first[w->depth])
+	if (!w->first[w->depth]) {
 		strbuf_putc(w->a, ',');
+	}
 	w->first[w->depth] = false;
 }
 
@@ -397,16 +425,18 @@ static void open_container(JsonWriter *w, char c)
 {
 	before_value(w);
 	strbuf_putc(w->a, c);
-	if (w->depth + 1 < sizeof(w->first) / sizeof(w->first[0]))
+	if (w->depth + 1 < sizeof(w->first) / sizeof(w->first[0])) {
 		w->depth++;
+	}
 	w->first[w->depth] = true;
 }
 
 static void close_container(JsonWriter *w, char c)
 {
 	strbuf_putc(w->a, c);
-	if (w->depth > 0)
+	if (w->depth > 0) {
 		w->depth--;
+	}
 }
 
 void json_obj_begin(JsonWriter *w)
@@ -457,10 +487,11 @@ static void write_string(Arena *a, StrView s)
 			strbuf_append(a, "\\f");
 			break;
 		default:
-			if ((u8)c < 0x20)
+			if ((u8)c < 0x20) {
 				strbuf_printf(a, "\\u%04x", (u8)c);
-			else
+			} else {
 				strbuf_putc(a, c);
+			}
 		}
 	}
 	strbuf_putc(a, '"');
@@ -506,8 +537,9 @@ void json_num(JsonWriter *w, f64 n)
 	char buf[32];
 	for (i32 prec = 1; prec <= 17; prec++) {
 		snprintf(buf, sizeof(buf), "%.*g", prec, n);
-		if (strtod(buf, NULL) == n)
+		if (strtod(buf, NULL) == n) {
 			break;
+		}
 	}
 	strbuf_append(w->a, buf);
 }
@@ -551,8 +583,9 @@ void json_value(JsonWriter *w, const JsonValue *v)
 		break;
 	case JSON_ARRAY:
 		json_arr_begin(w);
-		for (usize i = 0; i < v->arr.len; i++)
+		for (usize i = 0; i < v->arr.len; i++) {
 			json_value(w, v->arr.items[i]);
+		}
 		json_arr_end(w);
 		break;
 	case JSON_OBJECT:

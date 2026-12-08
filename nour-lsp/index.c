@@ -16,12 +16,15 @@ static usize utf16_units(u8 lead)
 
 static usize utf8_len(u8 lead)
 {
-	if (lead >= 0xF0)
+	if (lead >= 0xF0) {
 		return 4;
-	if (lead >= 0xE0)
+	}
+	if (lead >= 0xE0) {
 		return 3;
-	if (lead >= 0xC0)
+	}
+	if (lead >= 0xC0) {
 		return 2;
+	}
 	return 1;
 }
 
@@ -29,8 +32,9 @@ usize index_offset_at(StrView text, i64 line, i64 character, bool utf8)
 {
 	usize i = 0;
 	for (i64 l = 0; l < line && i < text.len; i++) {
-		if (text.data[i] == '\n')
+		if (text.data[i] == '\n') {
 			l++;
+		}
 	}
 	for (i64 units = 0; units < character && i < text.len && text.data[i] != '\n';) {
 		u8 lead = (u8)text.data[i];
@@ -53,8 +57,9 @@ static void write_position(JsonWriter *w, StrView text, usize offset, bool utf8)
 	if (utf8) {
 		col = offset - line_start;
 	} else {
-		for (usize i = line_start; i < offset; i += utf8_len((u8)text.data[i]))
+		for (usize i = line_start; i < offset; i += utf8_len((u8)text.data[i])) {
 			col += utf16_units((u8)text.data[i]);
+		}
 	}
 	json_obj_begin(w);
 	json_key(w, "line");
@@ -88,8 +93,9 @@ static usize push_symbol(SymList *l, Symbol sym)
 	if (l->len == l->cap) {
 		usize	cap = l->cap ? l->cap * 2 : 16;
 		Symbol *grown = arena_alloc(l->a, cap * sizeof(*grown));
-		if (l->len)
+		if (l->len) {
 			memcpy(grown, l->items, l->len * sizeof(*grown));
+		}
 		l->items = grown;
 		l->cap = cap;
 	}
@@ -99,15 +105,17 @@ static usize push_symbol(SymList *l, Symbol sym)
 
 static usize skip_spaces(StrView text, usize i, usize end)
 {
-	while (i < end && (text.data[i] == ' ' || text.data[i] == '\t'))
+	while (i < end && (text.data[i] == ' ' || text.data[i] == '\t')) {
 		i++;
+	}
 	return i;
 }
 
 static usize skip_ident(StrView text, usize i, usize end)
 {
-	while (i < end && is_ident_char(text.data[i]))
+	while (i < end && is_ident_char(text.data[i])) {
 		i++;
+	}
 	return i;
 }
 
@@ -118,16 +126,19 @@ static bool scan_declaration(StrView text, usize start, usize end, Symbol *out)
 	usize kind_start = skip_spaces(text, start, end);
 	usize kind_end = skip_ident(text, kind_start, end);
 	const SchemaKind *kind = schema_kind(sv_sub(text, kind_start, kind_end - kind_start));
-	if (!kind || kind_end == end || !isspace((u8)text.data[kind_end]))
+	if (!kind || kind_end == end || !isspace((u8)text.data[kind_end])) {
 		return false;
+	}
 	usize name_start = skip_spaces(text, kind_end, end);
 	usize name_end = skip_ident(text, name_start, end);
 	usize eq = skip_spaces(text, name_end, end);
-	if (name_end == name_start || eq == end || text.data[eq] != '=')
+	if (name_end == name_start || eq == end || text.data[eq] != '=') {
 		return false;
+	}
 	usize brace = skip_spaces(text, eq + 1, end);
-	if (brace == end || text.data[brace] != '{')
+	if (brace == end || text.data[brace] != '{') {
 		return false;
+	}
 	*out = (Symbol){
 		.role  = SYM_DECLARATION,
 		.name  = sv_sub(text, name_start, name_end - name_start),
@@ -143,18 +154,22 @@ static bool scan_declaration(StrView text, usize start, usize end, Symbol *out)
 static bool scan_include(StrView text, usize start, usize end, Symbol *out)
 {
 	usize i = skip_spaces(text, start, end);
-	if (!sv_starts(sv_sub(text, i, end - i), SV("#include")))
+	if (!sv_starts(sv_sub(text, i, end - i), SV("#include"))) {
 		return false;
+	}
 	i = skip_spaces(text, i + 8, end);
-	if (i == end || text.data[i] != '"')
+	if (i == end || text.data[i] != '"') {
 		return false;
+	}
 	const char *close = memchr(text.data + i + 1, '"', end - i - 1);
-	if (!close)
+	if (!close) {
 		return false;
+	}
 	usize	path_end = (usize)(close - text.data);
 	StrView path = sv_sub(text, i + 1, path_end - i - 1);
-	if (!sv_ends(path, SV(".nour")))
+	if (!sv_ends(path, SV(".nour"))) {
 		return false;
+	}
 	*out = (Symbol){.role = SYM_INCLUDE, .name = path, .span = {i + 1, path_end}, .file = -1};
 	return true;
 }
@@ -172,8 +187,9 @@ typedef struct {
 
 static void capture(Scan *sc, usize at, bool in_string, bool line_comment)
 {
-	if (sc->captured || at < sc->stop)
+	if (sc->captured || at < sc->stop) {
 		return;
+	}
 	sc->captured = true;
 	sc->ctx_decl = sc->open;
 	sc->ctx = (IndexContext){
@@ -185,8 +201,9 @@ static void capture(Scan *sc, usize at, bool in_string, bool line_comment)
 
 static void close_block(Scan *sc, usize end)
 {
-	if (sc->open >= 0)
+	if (sc->open >= 0) {
 		sc->syms.items[sc->open].block.end = end;
+	}
 	sc->open = -1;
 }
 
@@ -214,10 +231,11 @@ static void scan_line(Scan *sc, StrView text, usize start, usize end)
 				i++;
 			}
 		} else if (in_string) {
-			if (ch == '\\')
+			if (ch == '\\') {
 				i++;
-			else if (ch == '"')
+			} else if (ch == '"') {
 				in_string = false;
+			}
 		} else if (ch == '"') {
 			in_string = true;
 		} else if (ch == '/' && next == '/') {
@@ -253,8 +271,9 @@ static Scan scan_text(Arena *a, StrView text, usize stop)
 		const char *nl = memchr(text.data + start, '\n', text.len - start);
 		usize end = nl ? (usize)(nl - text.data) : text.len;
 		scan_line(&sc, text, start, end);
-		if (!nl)
+		if (!nl) {
 			break;
+		}
 		start = end + 1;
 	}
 	close_block(&sc, text.len);
@@ -276,8 +295,9 @@ IndexFile index_scan(Arena *a, StrView text)
 const Symbol *index_symbol_at(const IndexFile *f, usize offset)
 {
 	for (usize i = 0; i < f->n_syms; i++) {
-		if (f->syms[i].span.start <= offset && offset <= f->syms[i].span.end)
+		if (f->syms[i].span.start <= offset && offset <= f->syms[i].span.end) {
 			return &f->syms[i];
+		}
 	}
 	return NULL;
 }
@@ -288,8 +308,9 @@ const Symbol *index_declaration(const Index *idx, StrView name, const IndexFile 
 		const IndexFile *f = &idx->files[i];
 		for (usize k = 0; k < f->n_syms; k++) {
 			if (f->syms[k].role == SYM_DECLARATION && sv_eq(f->syms[k].name, name)) {
-				if (out_file)
+				if (out_file) {
 					*out_file = f;
+				}
 				return &f->syms[k];
 			}
 		}
@@ -315,8 +336,9 @@ static bool file_is(const IndexFile *f, const char *uri)
 static i64 find_file(const IndexFile *files, usize n, const char *uri)
 {
 	for (usize i = 0; i < n; i++) {
-		if (file_is(&files[i], uri))
+		if (file_is(&files[i], uri)) {
 			return (i64)i;
+		}
 	}
 	return -1;
 }
@@ -326,8 +348,9 @@ static i64 find_file(const IndexFile *files, usize n, const char *uri)
 static i64 add_file(FileList *l, const char *uri, const char *path)
 {
 	i64 found = find_file(l->items, l->len, uri);
-	if (found >= 0)
+	if (found >= 0) {
 		return found;
+	}
 
 	const LspDocument *d = path ? lsp_document_at(l->s, path) : lsp_document(l->s, uri);
 	StrView text;
@@ -335,8 +358,9 @@ static i64 add_file(FileList *l, const char *uri, const char *path)
 		uri = d->uri;
 		text = sv_new(d->text, d->text_len);
 	} else {
-		if (!path)
+		if (!path) {
 			return -1;
+		}
 		char *content;
 		Result r = fs_read_file(l->a, path, &content);
 		if (!r.ok) {
@@ -349,8 +373,9 @@ static i64 add_file(FileList *l, const char *uri, const char *path)
 	if (l->len == l->cap) {
 		usize cap = l->cap ? l->cap * 2 : 8;
 		IndexFile *grown = arena_alloc(l->a, cap * sizeof(*grown));
-		if (l->len)
+		if (l->len) {
 			memcpy(grown, l->items, l->len * sizeof(*grown));
+		}
 		l->items = grown;
 		l->cap = cap;
 	}
@@ -367,8 +392,9 @@ static void add_includes(FileList *l, usize first)
 	for (usize i = first; i < l->len; i++) {
 		const char *from = l->items[i].path;
 		for (usize k = 0; from && k < l->items[i].n_syms; k++) {
-			if (l->items[i].syms[k].role != SYM_INCLUDE)
+			if (l->items[i].syms[k].role != SYM_INCLUDE) {
 				continue;
+			}
 			// As the preprocessor resolves it: relative to the including file.
 			const char *rel_path = rnstr_sv_dup(l->a, l->items[i].syms[k].name);
 			const char *path = path_normalize(
@@ -412,8 +438,9 @@ Index index_build(Arena *a, const LspSession *s, const char *uri)
 	// A manifest its project does not include is indexed on its own.
 	if (find_file(l.items, l.len, uri) < 0) {
 		usize first = l.len;
-		if (add_file(&l, uri, path) >= 0)
+		if (add_file(&l, uri, path) >= 0) {
 			add_includes(&l, first);
+		}
 	}
 	idx.files = l.items;
 	idx.n_files = l.len;

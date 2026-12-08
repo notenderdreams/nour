@@ -50,8 +50,9 @@ static void doc_free(LspDocument *d)
 
 void lsp_session_free(LspSession *s)
 {
-	for (usize i = 0; i < s->n_docs; i++)
+	for (usize i = 0; i < s->n_docs; i++) {
 		doc_free(&s->docs[i]);
+	}
 	free(s->docs);
 	lsp_published_free(s);
 	memset(s, 0, sizeof(*s));
@@ -60,8 +61,9 @@ void lsp_session_free(LspSession *s)
 static LspDocument *doc_find(const LspSession *s, const char *uri)
 {
 	for (usize i = 0; i < s->n_docs; i++) {
-		if (strcmp(s->docs[i].uri, uri) == 0)
+		if (strcmp(s->docs[i].uri, uri) == 0) {
 			return &s->docs[i];
+		}
 	}
 	return NULL;
 }
@@ -84,8 +86,9 @@ const LspDocument *lsp_document_at(const LspSession *s, const char *path)
 static Result doc_set_text(LspDocument *d, StrView text, i64 version)
 {
 	char *copy = sv_dup(text);
-	if (!copy)
+	if (!copy) {
 		return Err(ERR_OUT_OF_MEMORY, (int)(text.len + 1));
+	}
 	free(d->text);
 	d->text = copy;
 	d->text_len = text.len;
@@ -101,15 +104,17 @@ static Result doc_open(LspSession *s, const char *uri, StrView text, i64 version
 		if (s->n_docs == s->cap_docs) {
 			usize cap = s->cap_docs ? s->cap_docs * 2 : 8;
 			LspDocument *grown = realloc(s->docs, cap * sizeof(*grown));
-			if (!grown)
+			if (!grown) {
 				return Err(ERR_OUT_OF_MEMORY, (int)(cap * sizeof(*grown)));
+			}
 			s->docs = grown;
 			s->cap_docs = cap;
 		}
 		d = &s->docs[s->n_docs];
 		*d = (LspDocument){.uri = sv_dup(sv_fromc(uri))};
-		if (!d->uri)
+		if (!d->uri) {
 			return Err(ERR_OUT_OF_MEMORY, (int)(strlen(uri) + 1));
+		}
 		s->n_docs++;
 	}
 	return doc_set_text(d, text, version);
@@ -118,8 +123,9 @@ static Result doc_open(LspSession *s, const char *uri, StrView text, i64 version
 static void doc_close(LspSession *s, const char *uri)
 {
 	LspDocument *d = doc_find(s, uri);
-	if (!d)
+	if (!d) {
 		return;
+	}
 	doc_free(d);
 	*d = s->docs[--s->n_docs];
 }
@@ -131,8 +137,9 @@ static void push_reply(Arena *a, LspReplies *out, const char *msg)
 	if (out->len == out->cap) {
 		usize cap = out->cap ? out->cap * 2 : 4;
 		const char **grown = arena_alloc(a, cap * sizeof(*grown));
-		if (out->len)
+		if (out->len) {
 			memcpy(grown, out->items, out->len * sizeof(*grown));
+		}
 		out->items = grown;
 		out->cap = cap;
 	}
@@ -202,16 +209,18 @@ static void log_message(Arena *a, LspReplies *out, i32 type, const char *message
 static Result param_str(const Call *c, const char *path, const char **out)
 {
 	*out = json_path_str(c->params, path);
-	if (!*out)
+	if (!*out) {
 		return Err("missing string '%s' in params", path);
+	}
 	return Ok(NULL);
 }
 
 static Result param_text(const JsonValue *v, const char *path, StrView *out)
 {
 	const JsonValue *t = json_path(v, path);
-	if (!json_is(t, JSON_STRING))
+	if (!json_is(t, JSON_STRING)) {
 		return Err("missing string '%s' in params", path);
+	}
 	*out = t->str;
 	return Ok(NULL);
 }
@@ -228,12 +237,14 @@ static i64 param_version(const Call *c, const char *path)
 static bool client_offers_utf8(const JsonValue *params)
 {
 	const JsonValue *encs = json_path(params, "capabilities.general.positionEncodings");
-	if (!json_is(encs, JSON_ARRAY))
+	if (!json_is(encs, JSON_ARRAY)) {
 		return false;
+	}
 	for (usize i = 0; i < encs->arr.len; i++) {
 		const JsonValue *e = encs->arr.items[i];
-		if (json_is(e, JSON_STRING) && sv_eq_cstr(e->str, "utf-8"))
+		if (json_is(e, JSON_STRING) && sv_eq_cstr(e->str, "utf-8")) {
 			return true;
+		}
 	}
 	return false;
 }
@@ -324,12 +335,14 @@ static Result on_did_change(Call *c)
 	const char *uri;
 	Try(param_str(c, "textDocument.uri", &uri));
 	LspDocument *d = doc_find(c->s, uri);
-	if (!d)
+	if (!d) {
 		return Err("didChange for a document that is not open: %s", uri);
+	}
 
 	const JsonValue *changes = json_get(c->params, "contentChanges");
-	if (!json_is(changes, JSON_ARRAY) || changes->arr.len == 0)
+	if (!json_is(changes, JSON_ARRAY) || changes->arr.len == 0) {
 		return Err("missing 'contentChanges' in params");
+	}
 	// Full sync: the last change holds the whole document.
 	StrView text;
 	Try(param_text(changes->arr.items[changes->arr.len - 1], "text", &text));
@@ -342,10 +355,12 @@ static Result on_did_save(Call *c)
 	Try(param_str(c, "textDocument.uri", &uri));
 	LspDocument *d = doc_find(c->s, uri);
 	const JsonValue *text = json_get(c->params, "text");
-	if (d && json_is(text, JSON_STRING))
+	if (d && json_is(text, JSON_STRING)) {
 		return doc_set_text(d, text->str, d->version);
-	if (d)
+	}
+	if (d) {
 		d->check_pending = true;
+	}
 	return Ok(NULL);
 }
 
@@ -423,8 +438,9 @@ static const Route notifications[] = {
 static Handler find_route(const Route *routes, usize n, StrView method)
 {
 	for (usize i = 0; i < n; i++) {
-		if (sv_eq_cstr(method, routes[i].method))
+		if (sv_eq_cstr(method, routes[i].method)) {
 			return routes[i].fn;
+		}
 	}
 	return NULL;
 }
@@ -461,15 +477,18 @@ static void handle_notification(Call *c, StrView method)
 	Handler fn =
 		find_route(notifications, sizeof(notifications) / sizeof(notifications[0]), method);
 	// Unknown notifications, `$/` ones included, are ignored as the protocol asks.
-	if (!fn)
+	if (!fn) {
 		return;
-	if (!c->s->initialized && fn != on_exit)
+	}
+	if (!c->s->initialized && fn != on_exit) {
 		return;
+	}
 
 	Result r = fn(c);
 	defer(result_free, &r);
-	if (!r.ok)
+	if (!r.ok) {
 		log_message(c->a, c->out, LOG_ERROR, r.error);
+	}
 }
 
 LspReplies lsp_handle(LspSession *s, Arena *a, StrView message)
@@ -493,13 +512,15 @@ LspReplies lsp_handle(LspSession *s, Arena *a, StrView message)
 		return out;
 	}
 	// A response to a request the server sent; the server sends none yet.
-	if (!method)
+	if (!method) {
 		return out;
+	}
 
 	Call c = {.s = s, .a = a, .params = json_get(msg, "params"), .out = &out};
-	if (id)
+	if (id) {
 		handle_request(&c, id, method->str);
-	else
+	} else {
 		handle_notification(&c, method->str);
+	}
 	return out;
 }

@@ -128,8 +128,9 @@ const SchemaKind *schema_kinds(usize *out_count)
 const SchemaKind *schema_kind(StrView name)
 {
 	for (usize i = 0; i < COUNT(kinds); i++) {
-		if (sv_eq_cstr(name, kinds[i].name))
+		if (sv_eq_cstr(name, kinds[i].name)) {
 			return &kinds[i];
+		}
 	}
 	return NULL;
 }
@@ -137,8 +138,9 @@ const SchemaKind *schema_kind(StrView name)
 const SchemaField *schema_field(const SchemaKind *kind, StrView name)
 {
 	for (usize i = 0; kind && i < kind->n_fields; i++) {
-		if (sv_eq_cstr(name, kind->fields[i].name))
+		if (sv_eq_cstr(name, kind->fields[i].name)) {
 			return &kind->fields[i];
+		}
 	}
 	return NULL;
 }

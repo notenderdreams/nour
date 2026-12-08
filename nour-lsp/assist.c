@@ -69,13 +69,15 @@ completion_item(JsonWriter *w, const char *label, i32 kind, const char *detail, 
 static void complete_include(JsonWriter *w, Arena *a, const char *doc_uri, StrView typed)
 {
 	const char *doc_path = lsp_uri_to_path(a, doc_uri);
-	if (!doc_path)
+	if (!doc_path) {
 		return;
+	}
 	const char *doc_dir = path_dirname(a, doc_path);
 
 	usize dir_len = typed.len;
-	while (dir_len > 0 && typed.data[dir_len - 1] != '/')
+	while (dir_len > 0 && typed.data[dir_len - 1] != '/') {
 		dir_len--;
+	}
 	const char *dir = dir_len ?
 						  rnstr_path(a, doc_dir, rnstr_sv_dup(a, sv_sub(typed, 0, dir_len)), NULL) :
 						  doc_dir;
@@ -88,13 +90,15 @@ static void complete_include(JsonWriter *w, Arena *a, const char *doc_uri, StrVi
 		return;
 	}
 	for (usize i = 0; i < count; i++) {
-		if (names[i][0] == '.')
+		if (names[i][0] == '.') {
 			continue;
+		}
 		const char *path = rnstr_path(a, dir, names[i], NULL);
-		if (fs_dir_exists(path))
+		if (fs_dir_exists(path)) {
 			completion_item(w, rnstr_sprintf(a, "%s/", names[i]), ITEM_FOLDER, NULL, NULL);
-		else if (sv_ends(sv_fromc(names[i]), SV(".nour")) && strcmp(path, doc_path) != 0)
+		} else if (sv_ends(sv_fromc(names[i]), SV(".nour")) && strcmp(path, doc_path) != 0) {
 			completion_item(w, names[i], ITEM_FILE, NULL, NULL);
+		}
 	}
 }
 
@@ -102,8 +106,9 @@ static void complete_kinds(JsonWriter *w)
 {
 	usize n;
 	const SchemaKind *kinds = schema_kinds(&n);
-	for (usize i = 0; i < n; i++)
+	for (usize i = 0; i < n; i++) {
 		completion_item(w, kinds[i].name, ITEM_CLASS, "kind", kinds[i].doc);
+	}
 }
 
 static void complete_fields(JsonWriter *w, const SchemaKind *kind)
@@ -122,10 +127,12 @@ static void complete_names(JsonWriter *w, Arena *a, const Cursor *c)
 		const IndexFile *f = &idx.files[i];
 		for (usize k = 0; k < f->n_syms; k++) {
 			const Symbol *sym = &f->syms[k];
-			if (sym->role != SYM_DECLARATION)
+			if (sym->role != SYM_DECLARATION) {
 				continue;
-			if (index_declaration(&idx, sym->name, NULL) != sym)
+			}
+			if (index_declaration(&idx, sym->name, NULL) != sym) {
 				continue;
+			}
 			completion_item(w, rnstr_sv_dup(a, sym->name), ITEM_REFERENCE, sym->kind->name, NULL);
 		}
 	}
@@ -135,11 +142,13 @@ static void complete_names(JsonWriter *w, Arena *a, const Cursor *c)
 static bool include_prefix(const Cursor *c, StrView *typed)
 {
 	StrView line = sv_trim(sv_sub(c->text, c->line_start, c->offset - c->line_start));
-	if (!sv_starts(line, SV("#include")))
+	if (!sv_starts(line, SV("#include"))) {
 		return false;
+	}
 	StrView before, after;
-	if (!sv_split(line, '"', &before, &after) || memchr(after.data, '"', after.len))
+	if (!sv_split(line, '"', &before, &after) || memchr(after.data, '"', after.len)) {
 		return false;
+	}
 	*typed = after;
 	return true;
 }
@@ -153,11 +162,13 @@ static void complete_at(JsonWriter *w, Arena *a, const Cursor *c)
 	}
 
 	IndexContext ctx = index_context_at(a, c->text, c->offset);
-	if (ctx.in_string || ctx.in_comment)
+	if (ctx.in_string || ctx.in_comment) {
 		return;
+	}
 	usize word = c->offset;
-	while (word > c->line_start && is_ident_char(c->text.data[word - 1]))
+	while (word > c->line_start && is_ident_char(c->text.data[word - 1])) {
 		word--;
+	}
 	char before = word > c->line_start ? c->text.data[word - 1] : '\0';
 
 	if (before == '&') {
@@ -168,15 +179,17 @@ static void complete_at(JsonWriter *w, Arena *a, const Cursor *c)
 		complete_fields(w, context_kind(&ctx));
 		return;
 	}
-	if (ctx.depth == 0 && sv_empty(sv_trim(sv_sub(c->text, c->line_start, word - c->line_start))))
+	if (ctx.depth == 0 && sv_empty(sv_trim(sv_sub(c->text, c->line_start, word - c->line_start)))) {
 		complete_kinds(w);
+	}
 }
 
 Result lsp_completion(const LspSession *s, Arena *a, const JsonValue *params)
 {
 	const char *uri = json_path_str(params, "textDocument.uri");
-	if (!uri)
+	if (!uri) {
 		return Err("missing string 'textDocument.uri' in params");
+	}
 
 	JsonWriter w = json_writer_open(a);
 	json_arr_begin(&w);
@@ -197,12 +210,14 @@ static const char *reference_text(Arena *a, const Cursor *c, StrView name)
 	Index idx = index_build(a, c->s, c->uri);
 	const IndexFile *f;
 	const Symbol	*decl = index_declaration(&idx, name, &f);
-	if (!decl)
+	if (!decl) {
 		return NULL;
+	}
 	const char *where = f->path ? f->path : f->uri;
 	usize root_len = idx.root_dir ? strlen(idx.root_dir) : 0;
-	if (root_len && strncmp(where, idx.root_dir, root_len) == 0 && where[root_len] == '/')
+	if (root_len && strncmp(where, idx.root_dir, root_len) == 0 && where[root_len] == '/') {
 		where += root_len + 1;
+	}
 	return rnstr_sprintf(
 		a, "**%s** `%.*s`\n\nDeclared in `%s`", decl->kind->name, (int)name.len, name.data, where
 	);
@@ -213,20 +228,24 @@ static const char *hover_text(Arena *a, const Cursor *c, usize start, usize end)
 {
 	StrView word = sv_sub(c->text, start, end - start);
 	IndexContext ctx = index_context_at(a, c->text, start);
-	if (ctx.in_string || ctx.in_comment)
+	if (ctx.in_string || ctx.in_comment) {
 		return NULL;
+	}
 
-	if (start > c->line_start && c->text.data[start - 1] == '&')
+	if (start > c->line_start && c->text.data[start - 1] == '&') {
 		return reference_text(a, c, word);
+	}
 
 	const SchemaKind *kind = schema_kind(word);
-	if (kind && ctx.depth == 0)
+	if (kind && ctx.depth == 0) {
 		return rnstr_sprintf(a, "**%s**\n\n%s", kind->name, kind->doc);
+	}
 
 	if (ctx.depth == 1 && start > c->line_start && c->text.data[start - 1] == '.') {
 		const SchemaField *f = schema_field(context_kind(&ctx), word);
-		if (f)
+		if (f) {
 			return rnstr_sprintf(a, "**.%s**: %s\n\n%s", f->name, f->type, f->doc);
+		}
 	}
 	return NULL;
 }
@@ -234,21 +253,26 @@ static const char *hover_text(Arena *a, const Cursor *c, usize start, usize end)
 Result lsp_hover(const LspSession *s, Arena *a, const JsonValue *params)
 {
 	const char *uri = json_path_str(params, "textDocument.uri");
-	if (!uri)
+	if (!uri) {
 		return Err("missing string 'textDocument.uri' in params");
+	}
 	const LspDocument *d = lsp_document(s, uri);
-	if (!d)
+	if (!d) {
 		return Ok((void *)"null");
+	}
 
 	Cursor c = cursor_at(s, d, uri, params);
 	usize start = c.offset, end = c.offset;
-	while (start > c.line_start && is_ident_char(c.text.data[start - 1]))
+	while (start > c.line_start && is_ident_char(c.text.data[start - 1])) {
 		start--;
-	while (end < c.text.len && is_ident_char(c.text.data[end]))
+	}
+	while (end < c.text.len && is_ident_char(c.text.data[end])) {
 		end++;
+	}
 	const char *text = start < end ? hover_text(a, &c, start, end) : NULL;
-	if (!text)
+	if (!text) {
 		return Ok((void *)"null");
+	}
 
 	JsonWriter w = json_writer_open(a);
 	json_obj_begin(&w);
