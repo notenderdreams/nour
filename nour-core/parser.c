@@ -18,15 +18,29 @@
 
 #define MAX_INCLUDE_DEPTH 16
 
+// A name in an `after:` list, checked once every Action is known.
 typedef struct {
-	Arena	   *a;
-	FILE	   *out;
-	const char *project_name; // the Project declaration's name, once seen
-	const char *profiles; // `&a, &b, ` for every Profile declared so far
-	const char *current_banner; // section banner last written
-	bool		in_array; // inside a `{` ... `}` that spans lines
-	bool		in_path_array; // ... whose items are paths
-	char		last_ch; // last non-space character of that array so far
+	const char *name;
+	const char *source_name;
+	i32			line;
+} ActionRef;
+
+typedef struct {
+	Arena		*a;
+	FILE		*out;
+	const char	*project_name; // the Project declaration's name, once seen
+	const char	*profiles; // `&a, &b, ` for every Profile declared so far
+	const char	*actions; // `&a, &b, ` for every Action declared so far
+	ActionRef	*after_refs;
+	usize		 after_ref_count;
+	usize		 after_ref_cap;
+	const char **scripts; // the C for each `script { }` block, by token number
+	usize		 script_count;
+	usize		 script_cap;
+	const char	*current_banner; // section banner last written
+	bool		 in_array; // inside a `{` ... `}` that spans lines
+	bool		 in_path_array; // ... whose items are paths
+	char		 last_ch; // last non-space character of that array so far
 } Preprocessor;
 
 typedef struct {
@@ -53,14 +67,27 @@ static void attach_header(FILE *out)
 
 // Profiles are found, not listed: one written but left out of a list would
 // otherwise be ignored without a word.
-static void attach_entrypoint(FILE *out, const char *project_name, const char *profiles)
+static void attach_entrypoint(FILE *out, const Preprocessor *pp)
 {
 	fputs(section_banner("Entrypoint"), out);
-	fprintf(out, "static Profile *nour_profiles[] = { %sNULL };\n", profiles);
+	fprintf(out, "static Profile *nour_profiles[] = { %sNULL };\n", pp->profiles);
+	fprintf(out, "static Action *nour_actions[] = { %sNULL };\n", pp->actions);
 	fprintf(
-		out, "Project *nour_get_project(void) { %s.profiles = nour_profiles; return &%s; }\n",
-		project_name, project_name
+		out,
+		"Project *nour_get_project(void) { %s.profiles = nour_profiles; "
+		"%s.actions = nour_actions; return &%s; }\n",
+		pp->project_name, pp->project_name, pp->project_name
 	);
+}
+
+// An Action may wait for one declared below it, or in a later included file.
+static void declare_actions(FILE *out, const Preprocessor *pp)
+{
+	for (const char *p = pp->actions; *p == '&';) {
+		const char *end = strchr(p, ',');
+		fprintf(out, "extern Action %.*s;\n", (int)(end - p - 1), p + 1);
+		p = end + 2;
+	}
 }
 
 static const char *display_name_of(const char *path)
@@ -85,7 +112,8 @@ static bool is_declaration_start(StrView sv)
 {
 	return sv_starts(sv, SV("Executable ")) || sv_starts(sv, SV("Library ")) ||
 		   sv_starts(sv, SV("Test ")) || sv_starts(sv, SV("Module ")) ||
-		   sv_starts(sv, SV("Project ")) || sv_starts(sv, SV("Profile "));
+		   sv_starts(sv, SV("Project ")) || sv_starts(sv, SV("Profile ")) ||
+		   sv_starts(sv, SV("Action "));
 }
 
 static void append_field(Arena *a, const char *start, usize len, bool terminated)
@@ -237,14 +265,643 @@ static bool in_subdirectory(const Source *src)
 	return src->rel_dir[0] != '\0';
 }
 
+/* ─── Script blocks ─── */
+
+/* `script(options) { body }` is not C. Before any other step reads a manifest,
+ * each block becomes C and its text is replaced by a token, so no later step
+ * mistakes the body's braces, quotes or commas for the manifest's own. The
+ * tokens are swapped for the C as the output is written. */
+
+#define SCRIPT_TOKEN '\x1d'
+
+typedef struct {
+	Preprocessor *pp;
+	const Source *src;
+	const char	 *text; // the whole manifest, for line numbers
+} ScriptScan;
+
+typedef enum {
+	OPT_PATHS,
+	OPT_PATH, // one path
+	OPT_STRINGS,
+	OPT_PROFILES,
+	OPT_ACTIONS,
+} OptionKind;
+
+// In the order of their fields in `Action`.
+static const struct {
+	const char *name;
+	OptionKind	kind;
+} script_options[] = {
+	{"needs", OPT_PATHS},	{"makes", OPT_PATHS}, {"only", OPT_PROFILES},
+	{"after", OPT_ACTIONS}, {"in", OPT_PATH},	  {"env", OPT_STRINGS},
+};
+
+#define SCRIPT_OPTION_COUNT (sizeof(script_options) / sizeof(script_options[0]))
+
+typedef struct {
+	const char *values[SCRIPT_OPTION_COUNT]; // `v1, v2, ` as C, NULL when not given
+	usize		counts[SCRIPT_OPTION_COUNT];
+} ScriptOptions;
+
+typedef struct {
+	const char *start; // the `s` of `script`
+	const char *end; // just past the body's closing `}`
+	const char *replacement;
+} ScriptSpan;
+
+static i32 line_of(const ScriptScan *s, const char *at)
+{
+	i32 line = 1;
+	for (const char *p = s->text; p < at; ++p) {
+		line += (*p == '\n');
+	}
+	return line;
+}
+
+PRINTF_FMT(3, 4)
+static Result script_error(const ScriptScan *s, const char *at, const char *fmt, ...)
+{
+	va_list ap;
+	va_start(ap, fmt);
+	const char *msg = rnstr_vsprintf(s->pp->a, fmt, ap);
+	va_end(ap);
+	return Err(ERR_PARSE_LINE, s->src->source_name, line_of(s, at), msg);
+}
+
+static bool is_ident_char(char c)
+{
+	return isalnum((unsigned char)c) || c == '_';
+}
+
+// The closing quote of the string that opens at `p`, or NULL.
+static const char *string_end(const char *p)
+{
+	for (++p; *p && *p != '\n'; ++p) {
+		if (*p == '\\' && p[1]) {
+			++p;
+		} else if (*p == '"') {
+			return p;
+		}
+	}
+	return NULL;
+}
+
+static const char *skip_blanks(const char *p)
+{
+	while (*p == ' ' || *p == '\t') {
+		++p;
+	}
+	return p;
+}
+
+static bool starts_script(const char *text, const char *p)
+{
+	if (strncmp(p, "script", 6) != 0 || (p > text && is_ident_char(p[-1]))) {
+		return false;
+	}
+	const char *after = skip_blanks(p + 6);
+	return *after == '(' || *after == '{';
+}
+
+static StrView leading_ident(StrView sv)
+{
+	usize n = 0;
+	while (n < sv.len && is_ident_char(sv.data[n])) {
+		++n;
+	}
+	return sv_new(sv.data, n);
+}
+
+static i32 find_option(StrView name)
+{
+	for (usize i = 0; i < SCRIPT_OPTION_COUNT; ++i) {
+		if (sv_eq_cstr(name, script_options[i].name)) {
+			return (i32)i;
+		}
+	}
+	return -1;
+}
+
+static bool is_string_literal(StrView sv)
+{
+	return sv.len >= 2 && sv.data[0] == '"' && string_end(sv.data) == sv.data + sv.len - 1;
+}
+
+static bool is_ident(StrView sv)
+{
+	return !sv_empty(sv) && !isdigit((unsigned char)sv.data[0]) && leading_ident(sv).len == sv.len;
+}
+
+static void add_action_ref(const ScriptScan *s, StrView name)
+{
+	Preprocessor *pp = s->pp;
+	if (pp->after_ref_count == pp->after_ref_cap) {
+		usize cap = pp->after_ref_cap ? pp->after_ref_cap * 2 : 8;
+		ActionRef *grown = arena_alloc(pp->a, cap * sizeof(*grown));
+		if (pp->after_ref_count) {
+			memcpy(grown, pp->after_refs, pp->after_ref_count * sizeof(*grown));
+		}
+		pp->after_refs = grown;
+		pp->after_ref_cap = cap;
+	}
+	pp->after_refs[pp->after_ref_count++] = (ActionRef){
+		.name		 = rnstr_sv_dup(pp->a, name),
+		.source_name = s->src->source_name,
+		.line		 = line_of(s, name.data),
+	};
+}
+
+// A name in `after:` that no Action has, named here rather than by the compiler.
+static Result check_action_refs(const Preprocessor *pp)
+{
+	for (usize i = 0; i < pp->after_ref_count; ++i) {
+		const ActionRef *ref = &pp->after_refs[i];
+		if (!strstr(pp->actions, rnstr_sprintf(pp->a, "&%s, ", ref->name))) {
+			return Err(ERR_ACTION_UNKNOWN, ref->source_name, ref->line, ref->name);
+		}
+	}
+	return Ok(NULL);
+}
+
+static Result add_option_value(const ScriptScan *s, ScriptOptions *opts, i32 opt, StrView value)
+{
+	Arena *a = s->pp->a;
+	const char *name = script_options[opt].name;
+	OptionKind	kind = script_options[opt].kind;
+
+	StrView word = leading_ident(value);
+	if (find_option(word) >= 0 && word.len < value.len && !is_ident(value)) {
+		return script_error(s, value.data, "missing ':' after '%.*s'", (int)word.len, word.data);
+	}
+
+	const char *c_value;
+	if (kind == OPT_PROFILES || kind == OPT_ACTIONS) {
+		if (!is_ident(value)) {
+			return script_error(
+				s, value.data, "option '%s' takes names, not '%.*s'", name, (int)value.len,
+				value.data
+			);
+		}
+		c_value = rnstr_sprintf(
+			a, kind == OPT_ACTIONS ? "&%.*s" : "\"%.*s\"", (int)value.len, value.data
+		);
+		if (kind == OPT_ACTIONS) {
+			add_action_ref(s, value);
+		}
+	} else {
+		if (!is_string_literal(value)) {
+			return script_error(
+				s, value.data, "option '%s' takes quoted strings, not '%.*s'", name, (int)value.len,
+				value.data
+			);
+		}
+		c_value = rnstr_sv_dup(a, value);
+		// Paths resolve from the manifest that names them, like `sources`.
+		if (kind != OPT_STRINGS && in_subdirectory(s->src)) {
+			StrView inner = sv_sub(value, 1, value.len - 2);
+			c_value = rnstr_sprintf(a, "\"%s\"", rewrite_path(a, inner, s->src->rel_dir));
+		}
+	}
+
+	if (kind == OPT_PATH && opts->counts[opt] > 0) {
+		return script_error(s, value.data, "option '%s' takes one folder", name);
+	}
+	opts->values[opt] = rnstr_sprintf(a, "%s%s, ", opts->values[opt], c_value);
+	opts->counts[opt]++;
+	return Ok(NULL);
+}
+
+/* `key: value, value, key: value`: a new key starts after a comma when it is
+ * followed by `identifier:`. */
+static Result parse_script_options(const ScriptScan *s, StrView header, ScriptOptions *opts)
+{
+	for (usize i = 0; i < SCRIPT_OPTION_COUNT; ++i) {
+		opts->values[i] = "";
+	}
+
+	i32 current = -1;
+	const char *item = header.data;
+	const char *end = header.data + header.len;
+	for (const char *p = header.data; p <= end; ++p) {
+		if (p < end && *p == '"') {
+			const char *close = string_end(p);
+			p = close ? close : p;
+			continue;
+		}
+		if (p < end && *p != ',') {
+			continue;
+		}
+
+		StrView it = sv_trim(sv_new(item, (usize)(p - item)));
+		item = p + 1;
+		if (sv_empty(it)) {
+			continue;
+		}
+
+		StrView key = leading_ident(it);
+		StrView after_key = sv_trim(sv_sub(it, key.len, it.len - key.len));
+		if (!sv_empty(key) && sv_starts(after_key, SV(":"))) {
+			current = find_option(key);
+			if (current < 0) {
+				return script_error(
+					s, it.data,
+					"unknown option '%.*s' (options are needs, makes, only, after, in and env)",
+					(int)key.len, key.data
+				);
+			}
+			if (opts->counts[current] > 0) {
+				return script_error(
+					s, it.data, "option '%s' given twice", script_options[current].name
+				);
+			}
+			it = sv_trim(sv_sub(after_key, 1, after_key.len - 1));
+			if (sv_empty(it)) {
+				return script_error(
+					s, after_key.data, "option '%s' has no value", script_options[current].name
+				);
+			}
+		} else if (current < 0) {
+			if (find_option(key) >= 0) {
+				return script_error(s, it.data, "missing ':' after '%.*s'", (int)key.len, key.data);
+			}
+			return script_error(
+				s, it.data, "expected an option such as 'needs:' before '%.*s'", (int)it.len,
+				it.data
+			);
+		}
+		Try(add_option_value(s, opts, current, it));
+	}
+	return Ok(NULL);
+}
+
+/* A line that ends a script body: `}`, then only the `}`, `,` and `;` that
+ * close what holds the block, as in `};`, `},`, `} },` or `}};`. */
+static bool is_closing_line(StrView trimmed)
+{
+	if (!sv_starts(trimmed, SV("}"))) {
+		return false;
+	}
+	for (usize i = 1; i < trimmed.len; ++i) {
+		if (!strchr("},; \t", trimmed.data[i])) {
+			return false;
+		}
+	}
+	return true;
+}
+
+// The width of the whitespace that starts `line`, a tab counting to the next multiple of 4.
+static usize indent_width(const char *line)
+{
+	usize width = 0;
+	for (; *line == ' ' || *line == '\t'; ++line) {
+		width = (*line == '\t') ? (width / 4 + 1) * 4 : width + 1;
+	}
+	return width;
+}
+
+/* The body runs from the line after `{` to a closing line (is_closing_line)
+ * indented no deeper than the line holding `script`, so a `}` of the body's own
+ * text stays in it. When text follows `{` on its line, it runs to the `}` that
+ * closes it there. Sets *end just past that `}`. */
+static Result read_script_body(
+	const ScriptScan *s, const char *script, const char *brace, StrView **lines, usize *count,
+	const char **end
+) {
+	Arena	   *a	= s->pp->a;
+	const char *eol = strchr(brace, '\n');
+	eol				= eol ? eol : brace + strlen(brace);
+
+	if (!sv_empty(sv_trim(sv_new(brace + 1, (usize)(eol - brace - 1))))) {
+		usize		depth = 1;
+		const char *p	  = brace + 1;
+		for (; p < eol; ++p) {
+			if (*p == '{') {
+				depth++;
+			} else if (*p == '}' && --depth == 0) {
+				break;
+			}
+		}
+		if (p == eol) {
+			return script_error(s, brace, "script body opened here is not closed on this line");
+		}
+		*lines		= arena_alloc(a, sizeof(**lines));
+		(*lines)[0] = sv_trim(sv_new(brace + 1, (usize)(p - brace - 1)));
+		*count		= 1;
+		*end		= p + 1;
+		return Ok(NULL);
+	}
+
+	const char *script_line = script;
+	while (script_line > s->text && script_line[-1] != '\n') {
+		--script_line;
+	}
+	usize max_indent = indent_width(script_line);
+
+	usize cap = 16;
+	*lines	  = arena_alloc(a, cap * sizeof(**lines));
+	*count	  = 0;
+	for (const char *line = *eol ? eol + 1 : eol; *line;) {
+		const char *nl		= strchr(line, '\n');
+		usize		len		= nl ? (usize)(nl - line) : strlen(line);
+		StrView		sv		= sv_new(line, len);
+		StrView		trimmed = sv_trim(sv);
+		if (is_closing_line(trimmed) && indent_width(line) <= max_indent) {
+			*end = trimmed.data + 1;
+			return Ok(NULL);
+		}
+		if (*count == cap) {
+			StrView *grown = arena_alloc(a, cap * 2 * sizeof(*grown));
+			memcpy(grown, *lines, cap * sizeof(*grown));
+			*lines = grown;
+			cap *= 2;
+		}
+		(*lines)[(*count)++] = sv;
+		line				 = nl ? nl + 1 : line + len;
+	}
+	return script_error(
+		s, script,
+		"script body has no closing line ('}', '};', '},' or '} },') indented no deeper than 'script'"
+	);
+}
+
+// The longest run of leading whitespace that every non-blank line shares.
+static usize common_indent(const StrView *lines, usize count)
+{
+	const StrView *first  = NULL;
+	usize		   indent = 0;
+	for (usize i = 0; i < count; ++i) {
+		if (sv_empty(sv_trim(lines[i]))) {
+			continue;
+		}
+		usize n = 0;
+		while (n < lines[i].len && (lines[i].data[n] == ' ' || lines[i].data[n] == '\t')) {
+			++n;
+		}
+		if (!first) {
+			first  = &lines[i];
+			indent = n;
+			continue;
+		}
+		usize same = 0;
+		while (same < indent && same < n && lines[i].data[same] == first->data[same]) {
+			++same;
+		}
+		indent = same;
+	}
+	return indent;
+}
+
+static void put_c_string_text(Arena *a, StrView s)
+{
+	for (usize i = 0; i < s.len; ++i) {
+		unsigned char c = (unsigned char)s.data[i];
+		if (c == '\\' || c == '"') {
+			strbuf_putc(a, '\\');
+			strbuf_putc(a, (char)c);
+		} else if (c == '\t') {
+			strbuf_append(a, "\\t");
+		} else if (c == '?' && i + 1 < s.len && s.data[i + 1] == '?') {
+			strbuf_append(a, "\\?"); // `??x` would be a trigraph under -std=c11
+		} else if (c < 0x20 || c == 0x7f) {
+			strbuf_printf(a, "\\%03o", c);
+		} else {
+			strbuf_putc(a, (char)c);
+		}
+	}
+}
+
+// The `///` lines directly above the one starting at `line_start`, joined.
+static const char *doc_above(const ScriptScan *s, const char *line_start)
+{
+	const char *first = line_start;
+	while (first > s->text) {
+		const char *start = first - 1;
+		while (start > s->text && start[-1] != '\n') {
+			--start;
+		}
+		if (!sv_starts(sv_trim(sv_new(start, (usize)(first - 1 - start))), SV("///"))) {
+			break;
+		}
+		first = start;
+	}
+	if (first == line_start) {
+		return NULL;
+	}
+
+	const char *doc = "";
+	for (const char *line = first; line < line_start;) {
+		const char *nl	 = strchr(line, '\n');
+		StrView		text = sv_trim(sv_new(line, (usize)(nl - line)));
+		text			 = sv_trim(sv_sub(text, 3, text.len - 3));
+		doc = rnstr_sprintf(s->pp->a, "%s%s%.*s", doc, doc[0] ? " " : "", (int)text.len, text.data);
+		line = nl + 1;
+	}
+	return doc;
+}
+
+/* The fields of an Action: one per line for a declaration, which the
+ * declaration's own `{` and `}` surround, or a compound literal on one line. */
+static const char *script_c(
+	Arena *a, bool declaration, const char *doc, const StrView *lines, usize count,
+	const ScriptOptions *opts
+) {
+	const char *field  = declaration ? "    " : "";
+	const char *next   = declaration ? ",\n" : ", ";
+	usize		indent = common_indent(lines, count);
+
+	strbuf_open(a);
+	if (!declaration) {
+		strbuf_append(a, "&(Action){ ");
+	}
+	if (doc) {
+		strbuf_printf(a, "%s.doc = \"", field);
+		put_c_string_text(a, sv_fromc(doc));
+		strbuf_printf(a, "\"%s", next);
+	}
+
+	strbuf_printf(a, "%s.run =", field);
+	for (usize i = 0; i < count; ++i) {
+		StrView line = lines[i];
+		line		 = sv_empty(sv_trim(line)) ? sv_new(line.data, 0) :
+												 sv_sub(line, indent, line.len - indent);
+		strbuf_append(a, declaration && count > 1 ? "\n        \"" : " \"");
+		put_c_string_text(a, line);
+		strbuf_append(a, "\\n\"");
+	}
+	if (count == 0) {
+		strbuf_append(a, " \"\"");
+	}
+
+	for (usize i = 0; i < SCRIPT_OPTION_COUNT; ++i) {
+		if (opts->counts[i] == 0) {
+			continue;
+		}
+		strbuf_printf(a, "%s%s.%s = ", next, field, script_options[i].name);
+		switch (script_options[i].kind) {
+		case OPT_PATH:
+			// A single value: `"dir", ` without its separator.
+			strbuf_printf(a, "%.*s", (int)(strlen(opts->values[i]) - 2), opts->values[i]);
+			break;
+		case OPT_ACTIONS:
+			strbuf_printf(a, "(Action*[]){ %sNULL }", opts->values[i]);
+			break;
+		default:
+			strbuf_printf(a, "(const char*[]){ %sNULL }", opts->values[i]);
+			break;
+		}
+	}
+	strbuf_append(a, declaration ? ",\n" : " }");
+	return strbuf_finish(a);
+}
+
+static const char *add_script(Preprocessor *pp, const char *c)
+{
+	if (pp->script_count == pp->script_cap) {
+		usize		 cap   = pp->script_cap ? pp->script_cap * 2 : 8;
+		const char **grown = arena_alloc(pp->a, cap * sizeof(*grown));
+		if (pp->script_count) {
+			memcpy(grown, pp->scripts, pp->script_count * sizeof(*grown));
+		}
+		pp->scripts	   = grown;
+		pp->script_cap = cap;
+	}
+	pp->scripts[pp->script_count] = c;
+	return rnstr_sprintf(pp->a, "%c%zu%c", SCRIPT_TOKEN, pp->script_count++, SCRIPT_TOKEN);
+}
+
+// The block whose `script` starts at `start`: its C stored, its replacement set.
+static Result parse_script(const ScriptScan *s, const char *start, ScriptSpan *span)
+{
+	Arena	   *a = s->pp->a;
+	const char *p = skip_blanks(start + 6);
+
+	ScriptOptions opts = {0};
+	if (*p == '(') {
+		const char *close = p + 1;
+		while (*close && *close != ')') {
+			const char *str_end = (*close == '"') ? string_end(close) : NULL;
+			close				= str_end ? str_end + 1 : close + 1;
+		}
+		if (!*close) {
+			return script_error(s, p, "script options opened here are not closed with ')'");
+		}
+		Try(parse_script_options(s, sv_new(p + 1, (usize)(close - p - 1)), &opts));
+		p = skip_blanks(close + 1);
+		if (*p != '{') {
+			return script_error(s, p, "expected '{' after the script options");
+		}
+	} else {
+		for (usize i = 0; i < SCRIPT_OPTION_COUNT; ++i) {
+			opts.values[i] = "";
+		}
+	}
+
+	StrView *lines = NULL;
+	usize	 count = 0;
+	Try(read_script_body(s, start, p, &lines, &count, &span->end));
+	// A `#!` line counts only as the body's first, wherever the body starts.
+	while (count && sv_empty(sv_trim(lines[0]))) {
+		lines++;
+		count--;
+	}
+
+	// `Action name = script ...` declares; anywhere else the block is a value.
+	const char *line_start = start;
+	while (line_start > s->text && line_start[-1] != '\n') {
+		--line_start;
+	}
+	StrView before		= sv_trim(sv_new(line_start, (usize)(start - line_start)));
+	bool	declaration = sv_starts(before, SV("Action ")) && sv_ends(before, SV("="));
+
+	const char *doc	  = declaration ? doc_above(s, line_start) : NULL;
+	const char *token = add_script(s->pp, script_c(a, declaration, doc, lines, count, &opts));
+	span->start		  = start;
+	span->replacement = declaration ? rnstr_sprintf(a, "{\n%s}", token) : token;
+	return Ok(NULL);
+}
+
+static Result expand_scripts(Preprocessor *pp, const Source *src, const char **text)
+{
+	ScriptScan s = {.pp = pp, .src = src, .text = *text};
+
+	// Blocks are made first: strbuf allows one open builder per arena.
+	usize		cap = 8, count = 0;
+	ScriptSpan *spans = arena_alloc(pp->a, cap * sizeof(*spans));
+	for (const char *p = s.text; *p; ++p) {
+		if (*p == '"') {
+			const char *close = string_end(p);
+			p				  = close ? close : p;
+		} else if (p[0] == '/' && p[1] == '/') {
+			const char *nl = strchr(p, '\n');
+			if (!nl) {
+				break;
+			}
+			p = nl;
+		} else if (p[0] == '/' && p[1] == '*') {
+			const char *close = strstr(p + 2, "*/");
+			if (!close) {
+				break;
+			}
+			p = close + 1;
+		} else if (starts_script(s.text, p)) {
+			if (count == cap) {
+				ScriptSpan *grown = arena_alloc(pp->a, cap * 2 * sizeof(*grown));
+				memcpy(grown, spans, count * sizeof(*spans));
+				spans = grown;
+				cap *= 2;
+			}
+			Try(parse_script(&s, p, &spans[count]));
+			p = spans[count++].end - 1;
+		}
+	}
+	if (count == 0) {
+		return Ok(NULL);
+	}
+
+	strbuf_open(pp->a);
+	const char *from = s.text;
+	for (usize i = 0; i < count; ++i) {
+		strbuf_appendsv(pp->a, sv_new(from, (usize)(spans[i].start - from)));
+		strbuf_append(pp->a, spans[i].replacement);
+		from = spans[i].end;
+	}
+	strbuf_append(pp->a, from);
+	*text = strbuf_finish(pp->a);
+	return Ok(NULL);
+}
+
+// Writes `text`, each script token replaced by the C it stands for.
+static void write_expanded(FILE *out, const Preprocessor *pp, const char *text, usize len)
+{
+	const char *end = text + len;
+	for (const char *p = text; p < end;) {
+		const char *token = memchr(p, SCRIPT_TOKEN, (usize)(end - p));
+		if (!token) {
+			fwrite(p, 1, (usize)(end - p), out);
+			return;
+		}
+		fwrite(p, 1, (usize)(token - p), out);
+		char *num_end = NULL;
+		usize i		  = (usize)strtoul(token + 1, &num_end, 10);
+		if (num_end < end && *num_end == SCRIPT_TOKEN && i < pp->script_count) {
+			fputs(pp->scripts[i], out);
+			p = num_end + 1;
+		} else {
+			fputc(*token, out);
+			p = token + 1;
+		}
+	}
+}
+
 /* ─── Line kinds ─── */
 
 /* A `Kind name = {` line: writes it with the generated fields. Returns false
  * when the line is not a declaration. */
 static bool handle_declaration(Preprocessor *pp, const char *line, Result *err)
 {
-	StrView sv = sv_trim(sv_fromc(line));
-	StrView type;
+	StrView		sv = sv_trim(sv_fromc(line));
+	StrView		type;
 	const char *kind = NULL;
 	if (sv_starts(sv, SV("Executable "))) {
 		type = SV("Executable");
@@ -259,6 +916,8 @@ static bool handle_declaration(Preprocessor *pp, const char *line, Result *err)
 		type = SV("Module");
 	} else if (sv_starts(sv, SV("Profile "))) {
 		type = SV("Profile");
+	} else if (sv_starts(sv, SV("Action "))) {
+		type = SV("Action");
 	} else if (sv_starts(sv, SV("Project "))) {
 		type = SV("Project");
 	} else {
@@ -292,24 +951,36 @@ static bool handle_declaration(Preprocessor *pp, const char *line, Result *err)
 		pp->project_name = name;
 	} else if (sv_eq(type, SV("Profile"))) {
 		pp->profiles = rnstr_sprintf(pp->a, "%s&%s, ", pp->profiles, name);
+	} else if (sv_eq(type, SV("Action"))) {
+		pp->actions = rnstr_sprintf(pp->a, "%s&%s, ", pp->actions, name);
 	}
 	return true;
 }
 
+// Whether the trimmed `line` starts with the field `name`, such as `.deps`, and not a longer one.
+static bool is_field(StrView line, StrView name)
+{
+	StrView trimmed = sv_trim(line);
+	return sv_starts(trimmed, name) &&
+		   (trimmed.len == name.len || !is_ident_char(trimmed.data[name.len]));
+}
+
 static const char *get_array_cast(StrView line)
 {
-	if (sv_contains(line, SV(".targets")) || sv_contains(line, SV(".tests")) ||
-		sv_contains(line, SV(".deps")))
+	if (is_field(line, SV(".targets")) || is_field(line, SV(".tests")) ||
+		is_field(line, SV(".deps")))
 		return "(void*[])";
-	if (sv_contains(line, SV(".mods")))
+	if (is_field(line, SV(".before")) || is_field(line, SV(".after")))
+		return "(Action*[])";
+	if (is_field(line, SV(".mods")))
 		return "(Module*[])";
 	return "(const char*[])";
 }
 
 static bool is_path_field(StrView line)
 {
-	return sv_contains(line, SV(".sources")) || sv_contains(line, SV(".includes")) ||
-		   sv_contains(line, SV(".public_includes"));
+	return is_field(line, SV(".sources")) || is_field(line, SV(".includes")) ||
+		   is_field(line, SV(".public_includes"));
 }
 
 /* The first `}` outside a string and before a `//` comment. With `last_ch`,
@@ -350,7 +1021,7 @@ static void continue_array(Preprocessor *pp, const Source *src, char *line)
 	*close_brace	= '\0';
 	bool need_comma = pp->last_ch && pp->last_ch != ',';
 	fprintf(pp->out, "%s%s    NULL\n\t}%s", line, need_comma ? "," : "", close_brace + 1);
-	pp->in_array = false;
+	pp->in_array	  = false;
 	pp->in_path_array = false;
 }
 
@@ -359,33 +1030,33 @@ static void continue_array(Preprocessor *pp, const Source *src, char *line)
 static bool open_array(Preprocessor *pp, const Source *src, char *line)
 {
 	char *open_brace = strchr(line, '{');
-	char *equal = strchr(line, '=');
+	char *equal		 = strchr(line, '=');
 	if (!open_brace || !equal || open_brace < equal) {
 		return false;
 	}
 
 	bool is_path_array = is_path_field(sv_fromc(line));
 	if (is_path_array && in_subdirectory(src)) {
-		line = rewrite_paths(pp->a, line, src->rel_dir);
+		line	   = rewrite_paths(pp->a, line, src->rel_dir);
 		open_brace = strchr(line, '{');
 	}
 
-	const char *cast = get_array_cast(sv_fromc(line));
-	char *after = open_brace + 1;
-	char *close_brace = find_closing_brace(after, NULL);
+	const char *cast		= get_array_cast(sv_fromc(line));
+	char	   *after		= open_brace + 1;
+	char	   *close_brace = find_closing_brace(after, NULL);
 	*open_brace				= '\0';
 
 	if (close_brace) {
 		*close_brace	 = '\0';
-		StrView body = sv_trim(sv_fromc(after));
-		const char *sep = (sv_empty(body) || sv_ends(body, SV(","))) ? " " : ", ";
+		StrView		body = sv_trim(sv_fromc(after));
+		const char *sep	 = (sv_empty(body) || sv_ends(body, SV(","))) ? " " : ", ";
 		fprintf(pp->out, "%s%s{%s%sNULL }%s", line, cast, after, sep, close_brace + 1);
 		return true;
 	}
 
-	pp->in_array = true;
+	pp->in_array	  = true;
 	pp->in_path_array = is_path_array;
-	pp->last_ch = 0;
+	pp->last_ch		  = 0;
 	find_closing_brace(after, &pp->last_ch);
 	fprintf(pp->out, "%s%s{%s%s", line, cast, after, strchr(after, '\n') ? "" : "\n");
 	return true;
@@ -414,18 +1085,18 @@ static bool include_manifest(Preprocessor *pp, const Source *src, StrView direct
 	}
 
 	// Relative to the including file; text from memory has no directory.
-	Arena *a = pp->a;
-	const char *file = rnstr_sv_dup(a, path);
+	Arena	   *a	  = pp->a;
+	const char *file  = rnstr_sv_dup(a, path);
 	const char *slash = strrchr(src->source_name, '/');
 	if (path.data[0] != '/' && slash && src->source_name[0] != '<') {
 		file = rnstr_sprintf(a, "%.*s/%s", (int)(slash - src->source_name), src->source_name, file);
 	}
 
-	const char *display = in_subdirectory(src) ?
+	const char *display		  = in_subdirectory(src) ?
 									rnstr_sprintf(a, "%s/%.*s", src->rel_dir, (int)path.len, path.data) :
 									rnstr_sv_dup(a, path);
 	const char *display_slash = strrchr(display, '/');
-	Source included = {
+	Source		included	  = {
 				  .source_name	= file,
 				  .display_name = display,
 				  .rel_dir =
@@ -433,8 +1104,8 @@ static bool include_manifest(Preprocessor *pp, const Source *src, StrView direct
 				  .depth = src->depth + 1,
 	  };
 
-	char *text = NULL;
-	Result r = fs_read_file(a, file, &text);
+	char  *text = NULL;
+	Result r	= fs_read_file(a, file, &text);
 	if (r.ok) {
 		r = preprocess_text(pp, &included, text);
 	}
@@ -488,6 +1159,7 @@ static Result preprocess_text(Preprocessor *pp, const Source *src, const char *t
 		return Err(ERR_DEPTH_LIMIT, MAX_INCLUDE_DEPTH, src->source_name);
 	}
 
+	Try(expand_scripts(pp, src, &text));
 	const char *cursor = normalize(pp->a, text);
 	for (const char *line; (line = next_line(pp->a, &cursor));) {
 		Try(preprocess_line(pp, src, (char *)line));
@@ -504,20 +1176,35 @@ static Result preprocess_text(Preprocessor *pp, const Source *src, const char *t
 static Result preprocess_into(FILE *out, const char *source_name, const char *text)
 {
 	arena_scratch(a, 64 * 1024);
-	Preprocessor pp = {.a = &a, .out = out, .profiles = ""};
-	Source top = {
+	// The manifest's C goes to `body` first: script tokens in it are swapped
+	// for their C only once every block in every included file is known.
+	char *body	   = NULL;
+	usize size	   = 0;
+	FILE *body_out = open_memstream(&body, &size);
+	if (!body_out) {
+		return Err(ERR_MEMORY_STREAM, strerror(errno));
+	}
+	Preprocessor pp	 = {.a = &a, .out = body_out, .profiles = "", .actions = ""};
+	Source		 top = {
 			  .source_name	= source_name,
 			  .display_name = display_name_of(source_name),
 			  .rel_dir		= "",
 			  .depth		= 0,
 	  };
 
-	attach_header(out);
-	Try(preprocess_text(&pp, &top, text));
+	Result r = preprocess_text(&pp, &top, text);
+	fclose(body_out); // finalizes body
+	defer(free, body);
+	Try(r);
 	if (!pp.project_name) {
 		return Err(ERR_NO_PROJECT, source_name);
 	}
-	attach_entrypoint(out, pp.project_name, pp.profiles);
+	Try(check_action_refs(&pp));
+
+	attach_header(out);
+	declare_actions(out, &pp);
+	write_expanded(out, &pp, body, size);
+	attach_entrypoint(out, &pp);
 	return Ok(NULL);
 }
 
@@ -525,7 +1212,7 @@ static Result preprocess_into(FILE *out, const char *source_name, const char *te
 static Result preprocess_to_string(const char *source_name, const char *text, char **out_text)
 {
 	usize size = 0;
-	FILE *out = open_memstream(out_text, &size);
+	FILE *out  = open_memstream(out_text, &size);
 	if (!out) {
 		return Err(ERR_MEMORY_STREAM, strerror(errno));
 	}
@@ -562,8 +1249,8 @@ Result preprocess_file(const char *input_path, char **out_text)
 Result preprocess(const char *input_path, const char *output_path)
 {
 	arena_scratch(a, 4096);
-	char *output = NULL;
-	Result r = preprocess_file(input_path, &output);
+	char  *output = NULL;
+	Result r	  = preprocess_file(input_path, &output);
 	if (!r.ok) {
 		// No stale output from an earlier run should outlive a failed one.
 		Result removed = fs_remove_file(output_path);

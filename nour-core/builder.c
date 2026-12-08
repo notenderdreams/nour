@@ -1,6 +1,7 @@
 #define _DEFAULT_SOURCE 1 // realpath on glibc, hidden by _POSIX_C_SOURCE
 #include "proc.h"
 #include "builder.h"
+#include "actions.h"
 #include "arena.h"
 #include "cache.h"
 #include "deps.h"
@@ -223,6 +224,7 @@ static void target_end(const char *target, const CachedObjects *objects, const c
 }
 
 typedef struct {
+	const Project *proj;
 	const char	  *cc;
 	const char	  *compiler_id;
 	const char	  *project_dir; // absolute
@@ -236,6 +238,7 @@ static void build_env_init(
 	BuildEnv *env, const Project *proj, const char *project_dir, const char *profile,
 	const char *compiler_id
 ) {
+	env->proj = proj;
 	env->cc = (proj->cc && proj->cc[0]) ? proj->cc : "cc";
 	env->compiler_id = compiler_id;
 	env->project_dir = project_dir;
@@ -777,13 +780,15 @@ static Result link_target(
 	return cache_link(a, scope, &job, out_path, out);
 }
 
+// `*out_linked` is false when the stored artifact was kept.
 static Result link_and_commit(
 	Arena *a, const BuildEnv *env, const CacheScope *scope, const LinkRequest *req,
-	const CachedObjects *objects, const DepTransitive *trans
+	const CachedObjects *objects, const DepTransitive *trans, bool *out_linked
 ) {
 	CachedArtifact artifact;
 	Try(link_target(a, env, scope, req, objects, trans, &artifact));
 	Try(cache_commit(a, scope, objects, &artifact, 1));
+	*out_linked = !artifact.reused;
 	target_end(scope->target, objects, artifact.reused ? NULL : "linked");
 	return Ok(NULL);
 }
@@ -857,7 +862,7 @@ static Result plan_library(
 	return cache_find_objects(a, &pt->scope, pt->flags, srcs.items, srcs.count, pool, &pt->objects);
 }
 
-static Result finish_library(Arena *a, const BuildEnv *env, PlannedTarget *pt)
+static Result finish_library(Arena *a, const BuildEnv *env, PlannedTarget *pt, bool *out_built)
 {
 	const Library *lib = (const Library *)pt->target;
 	const char *out_name = lib_file_name(a, lib);
@@ -878,7 +883,7 @@ static Result finish_library(Arena *a, const BuildEnv *env, PlannedTarget *pt)
 			.ldflags	 = lib->ldflags,
 			.system_libs = pt->sys.libs,
 		};
-		return link_and_commit(a, env, &pt->scope, &req, &pt->objects, &pt->trans);
+		return link_and_commit(a, env, &pt->scope, &req, &pt->objects, &pt->trans, out_built);
 	}
 
 	// Static archives defer their own deps to the final executable link.
@@ -886,6 +891,7 @@ static Result finish_library(Arena *a, const BuildEnv *env, PlannedTarget *pt)
 	CachedArtifact artifact;
 	Try(cache_archive(a, &pt->scope, out_name, &pt->objects, out_path, &artifact));
 	Try(cache_commit(a, &pt->scope, &pt->objects, &artifact, 1));
+	*out_built = !artifact.reused;
 	target_end(lib->name, &pt->objects, artifact.reused ? NULL : "archived");
 	return Ok(NULL);
 }
@@ -940,7 +946,7 @@ static Result plan_executable(
 	return cache_find_objects(a, &pt->scope, pt->flags, srcs.items, srcs.count, pool, &pt->objects);
 }
 
-static Result finish_executable(Arena *a, const BuildEnv *env, PlannedTarget *pt)
+static Result finish_executable(Arena *a, const BuildEnv *env, PlannedTarget *pt, bool *out_built)
 {
 	const Executable *exe = (const Executable *)pt->target;
 	LinkRequest req = {
@@ -951,7 +957,94 @@ static Result finish_executable(Arena *a, const BuildEnv *env, PlannedTarget *pt
 			  .ldflags	   = exe->ldflags,
 			  .system_libs = pt->sys.libs,
 	  };
-	return link_and_commit(a, env, &pt->scope, &req, &pt->objects, &pt->trans);
+	return link_and_commit(a, env, &pt->scope, &req, &pt->objects, &pt->trans, out_built);
+}
+
+/* ─── Actions ─── */
+
+static void target_hooks(const Target *t, Action ***before, Action ***after)
+{
+	*before = *after = NULL;
+	if (t->kind == T_EXECUTABLE) {
+		*before = ((const Executable *)t)->before;
+		*after	= ((const Executable *)t)->after;
+	} else if (t->kind == T_LIBRARY) {
+		*before = ((const Library *)t)->before;
+		*after	= ((const Library *)t)->after;
+	}
+}
+
+// The file a target builds, or NULL when Nour builds none for it.
+static const char *target_artifact(Arena *a, const BuildEnv *env, const Target *t)
+{
+	if (t->kind == T_EXECUTABLE) {
+		return rnstr_path(a, env->project_dir, env->out_dir, t->name, NULL);
+	}
+	const Library *lib = (const Library *)t;
+	if (t->kind != T_LIBRARY || lib->path || deps_header_only(lib)) {
+		return NULL;
+	}
+	return lib_out_path(a, env, lib);
+}
+
+static ActionScope action_scope(Arena *a, const BuildEnv *env, const Target *t, bool after)
+{
+	return (ActionScope){
+		.proj		 = env->proj,
+		.project_dir = env->project_dir,
+		.profile	 = env->profile,
+		.out_dir	 = rnstr_path(a, env->project_dir, env->out_dir, NULL),
+		.target		 = t->name,
+		.out		 = target_artifact(a, env, t),
+		.after		 = after,
+	};
+}
+
+static ActionOptions action_options(void)
+{
+	return (ActionOptions){.events = build_events};
+}
+
+/* Runs the before actions of every target in `targets`, in plan order, before
+ * anything is planned: sources they generate exist when sources are looked up.
+ * `queue` remembers them, so each action runs once in the build. */
+static Result run_before_actions(
+	Arena *a, const BuildEnv *env, Target *const *targets, usize count, ActionQueue *queue
+) {
+	for (usize i = 0; i < count; ++i) {
+		Action **before, **after;
+		target_hooks(targets[i], &before, &after);
+		ActionScope scope = action_scope(a, env, targets[i], false);
+		for (; before && *before; ++before) {
+			Try(action_queue_push(a, queue, *before, &scope));
+		}
+	}
+	ActionOptions opts = action_options();
+	return action_queue_run(queue, &opts);
+}
+
+/* A target's after actions. When its artifact was kept rather than `built`, only
+ * those with `needs:` or `makes:`, which skip themselves while up to date. */
+static Result
+run_after_actions(Arena *a, const BuildEnv *env, const Target *t, bool built, ActionQueue *queue)
+{
+	Action **before, **after;
+	target_hooks(t, &before, &after);
+	ActionScope scope = action_scope(a, env, t, true);
+	for (; after && *after; ++after) {
+		if (built || action_is_tracked(*after)) {
+			Try(action_queue_push(a, queue, *after, &scope));
+		}
+	}
+	ActionOptions opts = action_options();
+	Result r = action_queue_run(queue, &opts);
+	if (!r.ok && scope.out) {
+		/* Without its output link the next build relinks the target, which counts
+		 * as built, so the hooks that did not finish run again. */
+		Result removed = fs_remove_file(scope.out);
+		result_free(&removed); // the hook's error is the one to report
+	}
+	return r;
 }
 
 /* ─── Tests ─── */
@@ -1231,18 +1324,24 @@ static Result plan_targets(
 	return Ok(NULL);
 }
 
-// Archives and links planned executables and libraries, in order.
-static Result finish_targets(Arena *a, const BuildEnv *env, PlannedTarget *planned, usize count)
-{
+/* Archives and links planned executables and libraries, in order, each
+ * followed by its after actions when `actions` is given. */
+static Result finish_targets(
+	Arena *a, const BuildEnv *env, PlannedTarget *planned, usize count, ActionQueue *actions
+) {
 	for (usize i = 0; i < count; ++i) {
 		PlannedTarget *pt = &planned[i];
 		if (pt->skipped) {
 			continue;
 		}
+		bool built = false;
 		if (pt->target->kind == T_EXECUTABLE) {
-			Try(finish_executable(a, env, pt));
+			Try(finish_executable(a, env, pt, &built));
 		} else {
-			Try(finish_library(a, env, pt));
+			Try(finish_library(a, env, pt, &built));
+		}
+		if (actions) {
+			Try(run_after_actions(a, env, pt->target, built, actions));
 		}
 	}
 	return Ok(NULL);
@@ -1278,6 +1377,8 @@ Result build_target(
 
 	DepPlan plan = {0};
 	Try(deps_resolve(proj, target_name, &a, &plan));
+	ActionQueue actions = {0};
+	Try(run_before_actions(&a, &env, plan.targets, plan.count, &actions));
 	Try(check_prebuilt(&env, plan.targets, plan.count));
 	Try(resolve_system(&env, plan.targets, plan.count));
 
@@ -1287,7 +1388,7 @@ Result build_target(
 	CompilePool pool = compile_pool();
 	Try(plan_targets(&a, proj, &env, &pool, plan.targets, plan.count, planned));
 	Try(cache_compile(&a, &pool));
-	return finish_targets(&a, &env, planned, plan.count);
+	return finish_targets(&a, &env, planned, plan.count, &actions);
 }
 
 Result build_tests(
@@ -1348,12 +1449,14 @@ Result build_tests(
 	}
 	memcpy(order + num_libs, tests, num_selected * sizeof(*order));
 	usize count = num_libs + num_selected;
+	ActionQueue actions = {0};
+	Try(run_before_actions(&a, &env, order, num_libs, &actions));
 
 	PlannedTarget *planned = arena_alloc(&a, count * sizeof(*planned));
 	CompilePool pool = compile_pool();
 	Try(plan_targets(&a, proj, &env, &pool, order, count, planned));
 	Try(cache_compile(&a, &pool));
-	Try(finish_targets(&a, &env, planned, num_libs));
+	Try(finish_targets(&a, &env, planned, num_libs, NULL));
 	for (usize i = num_libs; i < count; ++i) {
 		Try(finish_test(&a, &env, &planned[i], out_arena, out));
 	}

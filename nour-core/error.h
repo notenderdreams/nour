@@ -83,6 +83,16 @@ typedef enum {
 	ERR_PREBUILT_WITH_SOURCES,
 	ERR_PREBUILT_TYPE,
 	ERR_OUTPUT_NAME_CLASH,
+	ERR_ACTION_FAILED,
+	ERR_ACTION_NO_OUTPUT,
+	ERR_ACTION_NAME_TAKEN,
+	ERR_PLACEHOLDER_UNAVAILABLE,
+	ERR_ACTION_CYCLE,
+	ERR_ACTION_UNKNOWN,
+	ERR_INTERPRETER_NOT_FOUND,
+	ERR_EXE_UNKNOWN,
+	ERR_EXE_CYCLE,
+	ERR_AFTER_NOTHING_BUILT,
 	ERR_MAX,
 } ErrorCode;
 
@@ -94,6 +104,7 @@ __attribute__((unused)) static const char *const messages[] = {
 	[ERR_TARGET_EXIT] = "target '%s' exited with code %d",
 	[ERR_PROC_EXIT] = "process '%s' exited with code %d",
 	[ERR_CMD_STATUS] = "command failed with exit status %d",
+	[ERR_ACTION_NO_OUTPUT] = "action '%s' ran but did not make '%s', which its makes: lists",
 	[ERR_OUT_OF_MEMORY] = "out of memory: failed to allocate %d bytes",
 	[ERR_INDEX_BOUNDS] = "index %d out of bounds (max %d)",
 	[ERR_TIMEOUT] = "operation timed out after %d ms",
@@ -170,6 +181,17 @@ __attribute__((unused)) static const char *const messages[] = {
 		"Library '%s' has .path and .sources or .mods; a prebuilt library is not compiled",
 	[ERR_PREBUILT_TYPE] = "Library '%s' has .type = SHARED but '%s' is a static archive",
 	[ERR_OUTPUT_NAME_CLASH] = "Library '%s' and Library '%s' both put '%s' in the output directory",
+	[ERR_ACTION_FAILED] = "action '%s' failed in '%s' with exit status %d",
+	[ERR_ACTION_NAME_TAKEN] = "action '%s' has the name of a nour command; rename it",
+	[ERR_PLACEHOLDER_UNAVAILABLE] =
+		"action '%s': {%s} is only available in a target's before and after hooks",
+	[ERR_ACTION_CYCLE] = "actions wait for each other in a cycle: %s",
+	[ERR_ACTION_UNKNOWN] = "in '%s' at line %d: 'after: %s' names no action",
+	[ERR_INTERPRETER_NOT_FOUND] = "action '%s': interpreter '%s' from its '#!' line is not on PATH",
+	[ERR_EXE_UNKNOWN] = "action '%s': {exe:%s} names no Executable",
+	[ERR_EXE_CYCLE] = "{exe:} builds go round in a cycle: %s",
+	[ERR_AFTER_NOTHING_BUILT] =
+		"Library '%s' has .after, but Nour builds nothing for it (header-only or prebuilt)",
 };
 
 #define error_messages messages

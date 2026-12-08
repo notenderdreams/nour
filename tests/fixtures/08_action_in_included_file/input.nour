@@ -1,0 +1,13 @@
+#include "tools/actions.nour"
+
+/// Publish the docs
+Action publish = script(after: docs, needs: "site.toml") { rsync -a tools/out/ host:/srv };
+
+Executable app = {
+	.root   = "main.c",
+	.before = { &docs },
+};
+
+Project Included = {
+	.targets = { &app },
+};

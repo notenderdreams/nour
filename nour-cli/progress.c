@@ -134,6 +134,56 @@ static void target_end(const char *target, usize compiled, usize reused, const c
 	fflush(stdout); // keep order with compiler and linker output
 }
 
+// After actions sit under their target's status line.
+static const char *action_indent(bool after)
+{
+	return after ? "      " : "  ";
+}
+
+// Only a terminal shows the action that is running; a log gets its line when it ends.
+static void action_begin(const char *name, bool after)
+{
+	clear_live();
+	printf("%s%s▸ %-18s running%s\n", action_indent(after), th.dim, name, th.reset);
+	drawn++;
+	fflush(stdout);
+}
+
+static void action_end(const ActionEnd *end)
+{
+	clear_live();
+	const char *indent = action_indent(end->after);
+	switch (end->outcome) {
+	case ACTION_RAN:
+		printf(
+			"%s%s▸%s %-18s %s%.1fs%s\n", indent, th.emerald, th.reset, end->name, th.dim,
+			end->ms / 1000.0, th.reset
+		);
+		break;
+	case ACTION_SKIPPED:
+		printf(
+			"%s%s▸ %-18s skipped (%s)%s\n", indent, th.dim, end->name,
+			end->reason ? end->reason : "up to date", th.reset
+		);
+		break;
+	case ACTION_FAILED:
+		printf(
+			"%s%s✗%s %-18s %sfailed (%.1fs)%s\n", indent, th.red, th.reset, end->name, th.red,
+			end->ms / 1000.0, th.reset
+		);
+		break;
+	}
+	fflush(stdout);
+	if (end->output && end->output[0]) {
+		fputs(end->output, stderr);
+		fflush(stderr);
+	}
+	// An after action's time is not the next target's.
+	if (timing) {
+		since = time_ms();
+	}
+}
+
 const BuildEvents *progress_start(void)
 {
 	static BuildEvents events;
@@ -144,6 +194,8 @@ const BuildEvents *progress_start(void)
 		.compiler_output = compiler_output,
 		.compiles_end	 = clear_live,
 		.target_end		 = target_end,
+		.action_begin	 = theme_has_color() ? action_begin : NULL,
+		.action_end		 = action_end,
 	};
 	totals = (ProgressTotals){0};
 	timing = false;
