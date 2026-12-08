@@ -120,9 +120,11 @@ struct Project {
 };
 
 // ─────────────────── input.nour ───────────────────
+#line 1 "01_simple_executable/input.nour"
 Executable app = {
     .kind = T_EXECUTABLE,
     .name = "app",
+#line 2 "01_simple_executable/input.nour"
 	.sources  = (const char*[]){ "src/*.c" , NULL },
 	.includes = (const char*[]){ "include" , NULL },
 	.defines  = (const char*[]){ "DEBUG" , NULL },
@@ -132,6 +134,7 @@ Executable app = {
 
 Project AppProject = {
     .name = "AppProject",
+#line 10 "01_simple_executable/input.nour"
 	.version   = "0.1.0",
 	.build_dir = "build",
 	.targets   = (void*[]){ &app , NULL },

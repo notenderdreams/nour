@@ -120,27 +120,35 @@ struct Project {
 };
 
 // ─────────────────── input.nour ───────────────────
+#line 1 "06_inline_scripts/input.nour"
 Library util = {
     .kind = T_LIBRARY,
     .name = "util",
+#line 2 "06_inline_scripts/input.nour"
 	.sources = (const char*[]){ "util/*.c" , NULL },
 	.before  = (Action*[]){ &(Action){ .run = "mkdir -p util/gen\n" } , NULL },
+#line 4 "06_inline_scripts/input.nour"
 };
 
 Executable app = {
     .kind = T_EXECUTABLE,
     .name = "app",
+#line 7 "06_inline_scripts/input.nour"
 	.root  = "main.c",
 	.deps  = (void*[]){ &util , NULL },
 	.after = (Action*[]){
 		&(Action){ .run = "strip {out}\n" "codesign -s - {out}\n", .only = (const char*[]){ "release", NULL } },
+#line 14 "06_inline_scripts/input.nour"
 		&(Action){ .run = "echo built {target}\n" },
+#line 15 "06_inline_scripts/input.nour"
 	    NULL
 	},
+#line 16 "06_inline_scripts/input.nour"
 };
 
 Project Hooks = {
     .name = "Hooks",
+#line 19 "06_inline_scripts/input.nour"
 	.targets = (void*[]){ &util, &app , NULL },
 };
 

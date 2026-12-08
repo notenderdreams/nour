@@ -3,6 +3,7 @@
 -I.nour
 -Iinclude
 -Inour-core
+-Inour-lsp
 -Inour-cli
 -Ithird_party/blake3
 -Itests

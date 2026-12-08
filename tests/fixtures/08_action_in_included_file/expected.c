@@ -122,36 +122,44 @@ extern Action docs;
 extern Action publish;
 
 // ─────────────────── tools/actions.nour ───────────────────
+#line 1 "08_action_in_included_file/tools/actions.nour"
 /// Build the docs
 Action docs = {
     .name = "docs",
+#line 3 "08_action_in_included_file/tools/actions.nour"
     .doc = "Build the docs",
     .run = "pandoc docs/*.md -o out/index.html\n",
     .needs = (const char*[]){ "tools/docs/*.md", NULL },
     .makes = (const char*[]){ "tools/out/", NULL },
     .in = "tools",
 };
+#line 2 "08_action_in_included_file/input.nour"
 
 
 // ─────────────────── input.nour ───────────────────
+#line 3 "08_action_in_included_file/input.nour"
 /// Publish the docs
 Action publish = {
     .name = "publish",
+#line 5 "08_action_in_included_file/input.nour"
     .doc = "Publish the docs",
     .run = "rsync -a tools/out/ host:/srv\n",
     .needs = (const char*[]){ "site.toml", NULL },
     .after = (Action*[]){ &docs, NULL },
 };
+#line 5 "08_action_in_included_file/input.nour"
 
 Executable app = {
     .kind = T_EXECUTABLE,
     .name = "app",
+#line 7 "08_action_in_included_file/input.nour"
 	.root   = "main.c",
 	.before = (Action*[]){ &docs , NULL },
 };
 
 Project Included = {
     .name = "Included",
+#line 12 "08_action_in_included_file/input.nour"
 	.targets = (void*[]){ &app , NULL },
 };
 

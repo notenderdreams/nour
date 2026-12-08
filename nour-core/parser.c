@@ -7,6 +7,7 @@
 
 #include <ctype.h>
 #include <errno.h>
+#include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -14,9 +15,14 @@
 /* Turns a project.nour manifest into C: declarations gain their generated
  * `.kind` and `.name` fields, `{ ... }` arrays gain a cast and a NULL
  * terminator, `#include "x.nour"` is inlined, and paths in included manifests
- * are rewritten to stay relative to the top-level project. */
+ * are rewritten to stay relative to the top-level project. `#line` markers map
+ * the output back to the manifest lines it came from, so compiler errors name
+ * the `.nour` file and line the user wrote. */
 
 #define MAX_INCLUDE_DEPTH 16
+
+// Wraps the number of a script block in the text, until its C is written.
+#define SCRIPT_TOKEN '\x1d'
 
 // A name in an `after:` list, checked once every Action is known.
 typedef struct {
@@ -26,21 +32,30 @@ typedef struct {
 } ActionRef;
 
 typedef struct {
-	Arena		*a;
-	FILE		*out;
-	const char	*project_name; // the Project declaration's name, once seen
-	const char	*profiles; // `&a, &b, ` for every Profile declared so far
-	const char	*actions; // `&a, &b, ` for every Action declared so far
-	ActionRef	*after_refs;
-	usize		 after_ref_count;
-	usize		 after_ref_cap;
-	const char **scripts; // the C for each `script { }` block, by token number
-	usize		 script_count;
-	usize		 script_cap;
-	const char	*current_banner; // section banner last written
-	bool		 in_array; // inside a `{` ... `}` that spans lines
-	bool		 in_path_array; // ... whose items are paths
-	char		 last_ch; // last non-space character of that array so far
+	Arena					*a;
+	FILE					*out;
+	const char				*project_name; // the Project declaration's name, once seen
+	const char				*profiles; // `&a, &b, ` for every Profile declared so far
+	const char				*actions; // `&a, &b, ` for every Action declared so far
+	ActionRef				*after_refs;
+	usize					 after_ref_count;
+	usize					 after_ref_cap;
+	const char			   **scripts; // the C for each `script { }` block, by token number
+	usize					 script_count;
+	usize					 script_cap;
+	const char				*current_banner; // section banner last written
+	bool					 in_array; // inside a `{` ... `}` that spans lines
+	bool					 in_path_array; // ... whose items are paths
+	char					 last_ch; // last non-space character of that array so far
+	i32						*script_shift; // lines each block took out of its file, by token number
+	i32						 script_error_line; // where the last script block error was
+	bool					 abandoned; // checking: a file was left out after a script block error
+	u32						 array_line; // line the open array starts on, in the current file
+	u32						 invalid_names; // names replaced after an inline error
+	const char				*mapped_file; // file the compiler assigns the next output line to
+	u32						 mapped_line; // ... and its line number there
+	bool					 at_line_start; // the output so far ends with a newline
+	const PreprocessOptions *opt;
 } Preprocessor;
 
 typedef struct {
@@ -90,6 +105,58 @@ static void declare_actions(FILE *out, const Preprocessor *pp)
 	}
 }
 
+/* Every write to the body goes through here, so the line the compiler assigns
+ * to the next output line stays known. */
+static void emit(Preprocessor *pp, const char *s)
+{
+	fputs(s, pp->out);
+	for (const char *p = s; *p; ++p) {
+		pp->mapped_line += (*p == '\n');
+	}
+	// A script block's C replaces its token later and adds lines nobody counted
+	// here, so the next line needs a marker.
+	if (strchr(s, SCRIPT_TOKEN)) {
+		pp->mapped_file = NULL;
+	}
+	if (*s) {
+		pp->at_line_start = s[strlen(s) - 1] == '\n';
+	}
+}
+
+PRINTF_FMT(2, 3) static void emitf(Preprocessor *pp, const char *fmt, ...)
+{
+	va_list ap;
+	va_start(ap, fmt);
+	const char *s = rnstr_vsprintf(pp->a, fmt, ap);
+	va_end(ap);
+	emit(pp, s);
+}
+
+/* Points the next output line at `line` of `src` with a `#line` marker, unless
+ * the compiler already counts it there. Lines the preprocessor adds (generated
+ * fields, terminators, banners) are what push the two apart. */
+static void map_line(Preprocessor *pp, const Source *src, u32 line)
+{
+	if (pp->mapped_file && strcmp(pp->mapped_file, src->source_name) == 0 &&
+		pp->mapped_line == line) {
+		return;
+	}
+	if (!pp->at_line_start) {
+		emit(pp, "\n"); // a directive must start its own line
+	}
+	fprintf(pp->out, "#line %u \"", line);
+	for (const char *p = src->source_name; *p; ++p) {
+		if (*p == '"' || *p == '\\') {
+			fputc('\\', pp->out);
+		}
+		fputc(*p, pp->out);
+	}
+	fputs("\"\n", pp->out);
+	pp->mapped_file = src->source_name;
+	pp->mapped_line = line;
+	pp->at_line_start = true;
+}
+
 static const char *display_name_of(const char *path)
 {
 	return (path[0] == '<') ? path : path_basename(path);
@@ -101,7 +168,7 @@ static void emit_banner(Preprocessor *pp, const Source *src)
 		return;
 	}
 	if (!pp->current_banner || strcmp(pp->current_banner, src->display_name) != 0) {
-		fputs(section_banner(src->display_name), pp->out);
+		emit(pp, section_banner(src->display_name));
 		pp->current_banner = src->display_name;
 	}
 }
@@ -190,28 +257,6 @@ static const char *next_line(Arena *a, const char **cursor)
 	return rnstr_sprintf(a, "%.*s", (int)len, line);
 }
 
-static const char *normalize(Arena *a, const char *text)
-{
-	// Lines are copied out first: strbuf allows one open builder per arena.
-	usize cap = 16, count = 0;
-	const char **lines = arena_alloc(a, cap * sizeof(*lines));
-	for (const char *cursor = text, *line; (line = next_line(a, &cursor));) {
-		if (count == cap) {
-			const char **grown = arena_alloc(a, cap * 2 * sizeof(*grown));
-			memcpy(grown, lines, count * sizeof(*lines));
-			lines = grown;
-			cap *= 2;
-		}
-		lines[count++] = line;
-	}
-
-	strbuf_open(a);
-	for (usize i = 0; i < count; ++i) {
-		append_normalized_line(a, lines[i]);
-	}
-	return strbuf_finish(a);
-}
-
 /* ─── Paths in included manifests ─── */
 
 static const char *rewrite_path(Arena *a, StrView item, const char *dir)
@@ -272,8 +317,6 @@ static bool in_subdirectory(const Source *src)
  * mistakes the body's braces, quotes or commas for the manifest's own. The
  * tokens are swapped for the C as the output is written. */
 
-#define SCRIPT_TOKEN '\x1d'
-
 typedef struct {
 	Preprocessor *pp;
 	const Source *src;
@@ -326,12 +369,8 @@ static Result script_error(const ScriptScan *s, const char *at, const char *fmt,
 	va_start(ap, fmt);
 	const char *msg = rnstr_vsprintf(s->pp->a, fmt, ap);
 	va_end(ap);
-	return Err(ERR_PARSE_LINE, s->src->source_name, line_of(s, at), msg);
-}
-
-static bool is_ident_char(char c)
-{
-	return isalnum((unsigned char)c) || c == '_';
+	s->pp->script_error_line = line_of(s, at);
+	return Err(ERR_PARSE_LINE, s->src->source_name, s->pp->script_error_line, msg);
 }
 
 // The closing quote of the string that opens at `p`, or NULL.
@@ -537,7 +576,7 @@ static Result parse_script_options(const ScriptScan *s, StrView header, ScriptOp
 
 /* A line that ends a script body: `}`, then only the `}`, `,` and `;` that
  * close what holds the block, as in `};`, `},`, `} },` or `}};`. */
-static bool is_closing_line(StrView trimmed)
+bool script_closing_line(StrView trimmed)
 {
 	if (!sv_starts(trimmed, SV("}"))) {
 		return false;
@@ -551,7 +590,7 @@ static bool is_closing_line(StrView trimmed)
 }
 
 // The width of the whitespace that starts `line`, a tab counting to the next multiple of 4.
-static usize indent_width(const char *line)
+usize script_indent(const char *line)
 {
 	usize width = 0;
 	for (; *line == ' ' || *line == '\t'; ++line) {
@@ -560,7 +599,7 @@ static usize indent_width(const char *line)
 	return width;
 }
 
-/* The body runs from the line after `{` to a closing line (is_closing_line)
+/* The body runs from the line after `{` to a closing line (script_closing_line)
  * indented no deeper than the line holding `script`, so a `}` of the body's own
  * text stays in it. When text follows `{` on its line, it runs to the `}` that
  * closes it there. Sets *end just past that `}`. */
@@ -596,7 +635,7 @@ static Result read_script_body(
 	while (script_line > s->text && script_line[-1] != '\n') {
 		--script_line;
 	}
-	usize max_indent = indent_width(script_line);
+	usize max_indent = script_indent(script_line);
 
 	usize cap = 16;
 	*lines	  = arena_alloc(a, cap * sizeof(**lines));
@@ -606,7 +645,7 @@ static Result read_script_body(
 		usize		len		= nl ? (usize)(nl - line) : strlen(line);
 		StrView		sv		= sv_new(line, len);
 		StrView		trimmed = sv_trim(sv);
-		if (is_closing_line(trimmed) && indent_width(line) <= max_indent) {
+		if (script_closing_line(trimmed) && script_indent(line) <= max_indent) {
 			*end = trimmed.data + 1;
 			return Ok(NULL);
 		}
@@ -763,8 +802,13 @@ static const char *add_script(Preprocessor *pp, const char *c)
 		if (pp->script_count) {
 			memcpy(grown, pp->scripts, pp->script_count * sizeof(*grown));
 		}
-		pp->scripts	   = grown;
-		pp->script_cap = cap;
+		i32 *shifts = arena_alloc(pp->a, cap * sizeof(*shifts));
+		if (pp->script_count) {
+			memcpy(shifts, pp->script_shift, pp->script_count * sizeof(*shifts));
+		}
+		pp->script_shift = shifts;
+		pp->scripts		 = grown;
+		pp->script_cap	 = cap;
 	}
 	pp->scripts[pp->script_count] = c;
 	return rnstr_sprintf(pp->a, "%c%zu%c", SCRIPT_TOKEN, pp->script_count++, SCRIPT_TOKEN);
@@ -818,6 +862,11 @@ static Result parse_script(const ScriptScan *s, const char *start, ScriptSpan *s
 	const char *token = add_script(s->pp, script_c(a, declaration, doc, lines, count, &opts));
 	span->start		  = start;
 	span->replacement = declaration ? rnstr_sprintf(a, "{\n%s}", token) : token;
+	i32 shift		  = declaration ? -1 : 0; // a declaration's replacement has a line of its own
+	for (const char *c = start; c < span->end; ++c) {
+		shift += (*c == '\n');
+	}
+	s->pp->script_shift[s->pp->script_count - 1] = shift;
 	return Ok(NULL);
 }
 
@@ -894,11 +943,41 @@ static void write_expanded(FILE *out, const Preprocessor *pp, const char *text, 
 	}
 }
 
+// An `#error` on `line_no` of `src`, so the compiler reports `message` there.
+static void emit_error_directive(Preprocessor *pp, const Source *src, u32 line_no, StrView message)
+{
+	map_line(pp, src, line_no);
+	strbuf_open(pp->a);
+	strbuf_append(pp->a, "#error \"");
+	for (usize i = 0; i < message.len; ++i) {
+		char c = message.data[i];
+		if (c == '"' || c == '\\') {
+			strbuf_putc(pp->a, '\\');
+		}
+		strbuf_putc(pp->a, c);
+	}
+	strbuf_append(pp->a, "\"\n");
+	emit(pp, strbuf_finish(pp->a));
+}
+
+/* When checking, `r`'s error becomes an `#error` on `line_no` of `src`, so it
+ * is reported at the file and line it is about, and preprocessing goes on. */
+static Result report_at(Preprocessor *pp, const Source *src, u32 line_no, Result r)
+{
+	if (r.ok || !pp->opt->include_errors_inline) {
+		return r;
+	}
+	emit_error_directive(pp, src, line_no, sv_fromc(r.error));
+	result_free(&r);
+	return Ok(NULL);
+}
+
 /* ─── Line kinds ─── */
 
 /* A `Kind name = {` line: writes it with the generated fields. Returns false
  * when the line is not a declaration. */
-static bool handle_declaration(Preprocessor *pp, const char *line, Result *err)
+static bool
+handle_declaration(Preprocessor *pp, const Source *src, const char *line, u32 line_no, Result *err)
 {
 	StrView		sv = sv_trim(sv_fromc(line));
 	StrView		type;
@@ -938,15 +1017,22 @@ static bool handle_declaration(Preprocessor *pp, const char *line, Result *err)
 	// instead of letting the compiler fail opaquely later.
 	const char *name = rnstr_sv_dup(pp->a, name_sv);
 	if (!is_valid_name(name)) {
-		*err = Err(ERR_INVALID_DECL, name);
-		return true;
+		*err = report_at(pp, src, line_no, Err(ERR_INVALID_DECL, name));
+		if (!err->ok) {
+			return true;
+		}
+		// The rest of the declaration still compiles, under a stand-in name.
+		usize at = (usize)(name_sv.data - line);
+		name	 = rnstr_sprintf(pp->a, "nour_invalid_name_%u", ++pp->invalid_names);
+		line = rnstr_sprintf(pp->a, "%.*s%s%s", (int)at, line, name, name_sv.data + name_sv.len);
+		map_line(pp, src, line_no);
 	}
 
-	fputs(line, pp->out);
+	emit(pp, line);
 	if (kind) {
-		fprintf(pp->out, "    .kind = %s,\n", kind);
+		emitf(pp, "    .kind = %s,\n", kind);
 	}
-	fprintf(pp->out, "    .name = \"%s\",\n", name);
+	emitf(pp, "    .name = \"%s\",\n", name);
 	if (sv_eq(type, SV("Project"))) {
 		pp->project_name = name;
 	} else if (sv_eq(type, SV("Profile"))) {
@@ -1014,13 +1100,13 @@ static void continue_array(Preprocessor *pp, const Source *src, char *line)
 
 	char *close_brace = find_closing_brace(line, &pp->last_ch);
 	if (!close_brace) {
-		fputs(line, pp->out);
+		emit(pp, line);
 		return;
 	}
 
 	*close_brace	= '\0';
 	bool need_comma = pp->last_ch && pp->last_ch != ',';
-	fprintf(pp->out, "%s%s    NULL\n\t}%s", line, need_comma ? "," : "", close_brace + 1);
+	emitf(pp, "%s%s    NULL\n\t}%s", line, need_comma ? "," : "", close_brace + 1);
 	pp->in_array	  = false;
 	pp->in_path_array = false;
 }
@@ -1050,23 +1136,36 @@ static bool open_array(Preprocessor *pp, const Source *src, char *line)
 		*close_brace	 = '\0';
 		StrView		body = sv_trim(sv_fromc(after));
 		const char *sep	 = (sv_empty(body) || sv_ends(body, SV(","))) ? " " : ", ";
-		fprintf(pp->out, "%s%s{%s%sNULL }%s", line, cast, after, sep, close_brace + 1);
+		emitf(pp, "%s%s{%s%sNULL }%s", line, cast, after, sep, close_brace + 1);
 		return true;
 	}
 
 	pp->in_array	  = true;
+	pp->array_line	  = pp->mapped_line;
 	pp->in_path_array = is_path_array;
 	pp->last_ch		  = 0;
 	find_closing_brace(after, &pp->last_ch);
-	fprintf(pp->out, "%s%s{%s%s", line, cast, after, strchr(after, '\n') ? "" : "\n");
+	emitf(pp, "%s%s{%s%s", line, cast, after, strchr(after, '\n') ? "" : "\n");
 	return true;
 }
 
 static Result preprocess_text(Preprocessor *pp, const Source *src, const char *text);
 
+static Result read_included(Preprocessor *pp, const char *file, const char **out)
+{
+	if (pp->opt->read) {
+		return pp->opt->read(pp->opt->ctx, file, out);
+	}
+	char *text = NULL;
+	Try(fs_read_file(pp->a, file, &text));
+	*out = text;
+	return Ok(NULL);
+}
+
 /* `#include "path.nour"`: inlines that manifest. Returns false for any other
- * include, which is copied as C. */
-static bool include_manifest(Preprocessor *pp, const Source *src, StrView directive, Result *err)
+ * include, which is copied as C. `line_no` is the directive's line in `src`. */
+static bool
+include_manifest(Preprocessor *pp, const Source *src, StrView directive, u32 line_no, Result *err)
 {
 	StrView rest = sv_trim(sv_sub(directive, 8, directive.len - 8));
 	if (!sv_starts(rest, SV("\""))) {
@@ -1104,39 +1203,53 @@ static bool include_manifest(Preprocessor *pp, const Source *src, StrView direct
 				  .depth = src->depth + 1,
 	  };
 
-	char  *text = NULL;
-	Result r	= fs_read_file(a, file, &text);
+	if (included.depth > MAX_INCLUDE_DEPTH && pp->opt->include_errors_inline) {
+		*err = report_at(pp, src, line_no, Err(ERR_DEPTH_LIMIT, MAX_INCLUDE_DEPTH, file));
+		return true;
+	}
+
+	const char *text = NULL;
+	Result		r	 = read_included(pp, file, &text);
 	if (r.ok) {
 		r = preprocess_text(pp, &included, text);
+	} else if (pp->opt->include_errors_inline) {
+		result_free(&r);
+		r = Ok(NULL);
+		const char *msg =
+			rnstr_sprintf(a, "cannot read included manifest '%.*s'", (int)path.len, path.data);
+		emit_error_directive(pp, src, line_no, sv_fromc(msg));
 	}
 	*err = r;
 	return true;
 }
 
-static Result preprocess_line(Preprocessor *pp, const Source *src, char *line)
+// `line_no` is the line of `src` this line came from; the banner goes before its marker.
+static Result preprocess_line(Preprocessor *pp, const Source *src, char *line, u32 line_no)
 {
 	StrView trimmed = sv_trim(sv_fromc(line));
 	if (sv_starts(trimmed, SV("//"))) {
 		emit_banner(pp, src);
-		fputs(line, pp->out);
+		map_line(pp, src, line_no);
+		emit(pp, line);
 		return Ok(NULL);
 	}
 
 	Result err = Ok(NULL);
 	if (!pp->in_array && sv_starts(trimmed, SV("#include")) &&
-		include_manifest(pp, src, trimmed, &err)) {
+		include_manifest(pp, src, trimmed, line_no, &err)) {
 		return err;
 	}
 
 	if (trimmed.len > 0) {
 		emit_banner(pp, src);
 	}
+	map_line(pp, src, line_no);
 
 	if (pp->in_array) {
 		continue_array(pp, src, line);
 		return Ok(NULL);
 	}
-	if (handle_declaration(pp, line, &err)) {
+	if (handle_declaration(pp, src, line, line_no, &err)) {
 		return err;
 	}
 	if (open_array(pp, src, line)) {
@@ -1149,8 +1262,23 @@ static Result preprocess_line(Preprocessor *pp, const Source *src, char *line)
 	if (in_subdirectory(src) && scalar_path && strchr(line, '"')) {
 		line = rewrite_paths(pp->a, line, src->rel_dir);
 	}
-	fputs(line, pp->out);
+	emit(pp, line);
 	return Ok(NULL);
+}
+
+// How many manifest lines the script blocks on `line` stand for, beyond its own.
+static i32 lines_shifted(const Preprocessor *pp, const char *line)
+{
+	i32 shift = 0;
+	for (const char *p = line; (p = strchr(p, SCRIPT_TOKEN)); ++p) {
+		char *end = NULL;
+		usize i	  = (usize)strtoul(p + 1, &end, 10);
+		if (*end == SCRIPT_TOKEN && i < pp->script_count) {
+			shift += pp->script_shift[i];
+			p = end;
+		}
+	}
+	return shift;
 }
 
 static Result preprocess_text(Preprocessor *pp, const Source *src, const char *text)
@@ -1159,21 +1287,58 @@ static Result preprocess_text(Preprocessor *pp, const Source *src, const char *t
 		return Err(ERR_DEPTH_LIMIT, MAX_INCLUDE_DEPTH, src->source_name);
 	}
 
-	Try(expand_scripts(pp, src, &text));
-	const char *cursor = normalize(pp->a, text);
-	for (const char *line; (line = next_line(pp->a, &cursor));) {
-		Try(preprocess_line(pp, src, (char *)line));
+	Result expanded = expand_scripts(pp, src, &text);
+	if (!expanded.ok) {
+		// Checking: say where, and leave the file out; its blocks are not C.
+		pp->abandoned = pp->opt->include_errors_inline;
+		return report_at(pp, src, (u32)pp->script_error_line, expanded);
+	}
+
+	u32 line_no = 0;
+	for (const char *cursor = text, *raw; (raw = next_line(pp->a, &cursor));) {
+		++line_no;
+		// A one-line declaration becomes several lines, all mapped to this one.
+		strbuf_open(pp->a);
+		append_normalized_line(pp->a, raw);
+		const char *normalized = strbuf_finish(pp->a);
+		for (const char *rest = normalized, *line; (line = next_line(pp->a, &rest));) {
+			Try(preprocess_line(pp, src, (char *)line, line_no));
+		}
+		line_no = (u32)((i32)line_no + lines_shifted(pp, raw));
 	}
 
 	if (pp->in_array) {
-		return Err(ERR_UNCLOSED_ARRAY, src->source_name);
+		// Its `}` never came, so neither did the declaration's.
+		pp->in_array = false;
+		emit(pp, pp->at_line_start ? "NULL }\n};\n" : "\nNULL }\n};\n");
+		return report_at(pp, src, pp->array_line, Err(ERR_UNCLOSED_ARRAY, src->source_name));
 	}
 	return Ok(NULL);
 }
 
 /* ─── Entry points ─── */
 
-static Result preprocess_into(FILE *out, const char *source_name, const char *text)
+// An unknown name in `after:`, reported on its own line when checking.
+static Result report_action_refs(Preprocessor *pp)
+{
+	if (!pp->opt->include_errors_inline) {
+		return check_action_refs(pp);
+	}
+	for (usize i = 0; i < pp->after_ref_count; ++i) {
+		const ActionRef *ref = &pp->after_refs[i];
+		if (!strstr(pp->actions, rnstr_sprintf(pp->a, "&%s, ", ref->name))) {
+			Source src = {.source_name = ref->source_name};
+			Try(report_at(
+				pp, &src, (u32)ref->line,
+				Err(ERR_ACTION_UNKNOWN, ref->source_name, ref->line, ref->name)
+			));
+		}
+	}
+	return Ok(NULL);
+}
+
+static Result
+preprocess_into(FILE *out, const char *source_name, const char *text, const PreprocessOptions *opt)
 {
 	arena_scratch(a, 64 * 1024);
 	// The manifest's C goes to `body` first: script tokens in it are swapped
@@ -1184,39 +1349,51 @@ static Result preprocess_into(FILE *out, const char *source_name, const char *te
 	if (!body_out) {
 		return Err(ERR_MEMORY_STREAM, strerror(errno));
 	}
-	Preprocessor pp	 = {.a = &a, .out = body_out, .profiles = "", .actions = ""};
-	Source		 top = {
-			  .source_name	= source_name,
-			  .display_name = display_name_of(source_name),
-			  .rel_dir		= "",
-			  .depth		= 0,
-	  };
+	Preprocessor pp = {
+		.a = &a, .out = body_out, .profiles = "", .actions = "", .at_line_start = true, .opt = opt
+	};
+	Source top = {
+		.source_name  = source_name,
+		.display_name = display_name_of(source_name),
+		.rel_dir	  = "",
+		.depth		  = 0,
+	};
 
 	Result r = preprocess_text(&pp, &top, text);
+	// A lone manifest may wait for actions declared in the project around it.
+	bool whole = !pp.abandoned && (pp.project_name || !opt->project_optional);
+	if (r.ok && whole) {
+		r = report_action_refs(&pp);
+	}
 	fclose(body_out); // finalizes body
 	defer(free, body);
 	Try(r);
-	if (!pp.project_name) {
+	if (!pp.project_name && !opt->project_optional && !pp.abandoned) {
 		return Err(ERR_NO_PROJECT, source_name);
 	}
-	Try(check_action_refs(&pp));
 
 	attach_header(out);
 	declare_actions(out, &pp);
+	// Checking: a stand-in keeps the compiler from naming an unknown action again.
+	for (usize i = 0; opt->include_errors_inline && i < pp.after_ref_count; ++i) {
+		fprintf(out, "extern Action %s;\n", pp.after_refs[i].name);
+	}
 	write_expanded(out, &pp, body, size);
-	attach_entrypoint(out, &pp);
+	if (pp.project_name) {
+		attach_entrypoint(out, &pp);
+	}
 	return Ok(NULL);
 }
 
-// Runs the preprocessor into a malloc'd string the caller frees.
-static Result preprocess_to_string(const char *source_name, const char *text, char **out_text)
-{
+Result preprocess_manifest(
+	const char *source_name, const char *text, const PreprocessOptions *opt, char **out_text
+) {
 	usize size = 0;
 	FILE *out  = open_memstream(out_text, &size);
 	if (!out) {
 		return Err(ERR_MEMORY_STREAM, strerror(errno));
 	}
-	Result r = preprocess_into(out, source_name, text);
+	Result r = preprocess_into(out, source_name, text, opt);
 	fclose(out); // finalizes *out_text
 	if (!r.ok) {
 		free(*out_text);
@@ -1234,7 +1411,7 @@ Result preprocess_str(const char *input_str, char **output_str)
 	if (!input_str[0]) {
 		return Err(ERR_NO_PROJECT, "<memory>");
 	}
-	Try(preprocess_to_string("<memory>", input_str, output_str));
+	Try(preprocess_manifest("<memory>", input_str, &(PreprocessOptions){0}, output_str));
 	return Ok(*output_str);
 }
 
@@ -1243,7 +1420,7 @@ Result preprocess_file(const char *input_path, char **out_text)
 	arena_scratch(a, 4096);
 	char *input = NULL;
 	Try(fs_read_file(&a, input_path, &input));
-	return preprocess_to_string(input_path, input, out_text);
+	return preprocess_manifest(input_path, input, &(PreprocessOptions){0}, out_text);
 }
 
 Result preprocess(const char *input_path, const char *output_path)

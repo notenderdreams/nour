@@ -4,6 +4,7 @@
 #include "nour.h"
 #include "types.h"
 
+#include <ctype.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -28,11 +29,34 @@ static inline const char *profile_name(const char *profile)
 	return (profile && profile[0]) ? profile : "debug";
 }
 
+// A letter, digit or `_`: a byte of a C identifier.
+static inline bool is_ident_char(char ch)
+{
+	return isalnum((unsigned char)ch) || ch == '_';
+}
+
+// The value of hex digit `ch`, or -1.
+static inline i32 hex_value(char ch)
+{
+	if (ch >= '0' && ch <= '9') {
+		return ch - '0';
+	}
+	ch = (char)tolower((unsigned char)ch);
+	return (ch >= 'a' && ch <= 'f') ? ch - 'a' + 10 : -1;
+}
+
 static inline const char *path_basename(const char *path)
 {
 	const char *slash = strrchr(path, '/');
 	return slash ? slash + 1 : path;
 }
+
+// The directory part of `path`: "." with no slash, "/" for a file at the root.
+const char *path_dirname(Arena *a, const char *path);
+
+/* `path` with its `.` and `..` segments and repeated slashes resolved
+ * lexically, so one file reached by two spellings has one name. */
+const char *path_normalize(Arena *a, const char *path);
 
 // Monotonic milliseconds.
 f64 time_ms(void);

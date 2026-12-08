@@ -1090,6 +1090,34 @@ TEST(Builder, build_executable_with_modules)
 	ASSERT_EQ(system(run_cmd), 0);
 }
 
+// `nour` itself: cli and lsp both use core, and core must link once.
+TEST(Builder, module_reached_twice_is_compiled_once)
+{
+	TMPDIR_AUTO(td);
+	LoggingCc w = logging_cc(td.path);
+
+	write_test_file(td.path, "core/core.c", "int core(void) { return 1; }\n");
+	write_test_file(td.path, "lsp/lsp.c", "int core(void);\nint lsp(void) { return core(); }\n");
+	write_test_file(td.path, "main.c", "int lsp(void);\nint main(void) { return lsp() - 1; }\n");
+
+	Module core_mod = {.name = "core", .sources = (const char *[]){"core/*.c", NULL}};
+	Module lsp_mod = {
+		 .name	  = "lsp",
+		 .sources = (const char *[]){"lsp/*.c", NULL},
+		 .mods	  = (Module *[]){&core_mod, NULL},
+	 };
+	Executable exe = {
+		.kind = T_EXECUTABLE,
+		.name = "app",
+		.root = "main.c",
+		.mods = (Module *[]){&core_mod, &lsp_mod, NULL},
+	};
+	Project proj = {.name = "P", .build_dir = "bin", .cc = w.cc, .targets = (void *[]){&exe, NULL}};
+
+	BUILD_EXPECT_CALLS(3, 1);
+	ASSERT_EQ(run_built(td.path, "bin/debug/app"), 0);
+}
+
 TEST(Builder, archive_drops_members_of_removed_sources)
 {
 	TMPDIR_AUTO(td);

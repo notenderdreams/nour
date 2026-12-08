@@ -5,14 +5,14 @@ BLAKE3_SRC   := $(wildcard third_party/blake3/*.c)
 BLAKE3_FLAGS := -Ithird_party/blake3 -DBLAKE3_NO_SSE2 -DBLAKE3_NO_SSE41 -DBLAKE3_NO_AVX2 \
                 -DBLAKE3_NO_AVX512 -DBLAKE3_USE_NEON=0
 
-CFLAGS  := -O2 -Wall -Wextra -std=c11 -I. -I.nour -Iinclude -Inour-core -Inour-cli \
+CFLAGS  := -O2 -Wall -Wextra -std=c11 -I. -I.nour -Iinclude -Inour-core -Inour-lsp -Inour-cli \
            -D_POSIX_C_SOURCE=200809L
 LDFLAGS := -ldl
 # CI sets EXTRA_CFLAGS=-Werror.
 CFLAGS  += $(EXTRA_CFLAGS)
 
-SRC := $(wildcard nour-core/*.c nour-cli/*.c) $(BLAKE3_SRC)
-HDR := $(wildcard nour-core/*.h nour-cli/*.h third_party/blake3/*.h)
+SRC := $(wildcard nour-core/*.c nour-lsp/*.c nour-cli/*.c) $(BLAKE3_SRC)
+HDR := $(wildcard nour-core/*.h nour-lsp/*.h nour-cli/*.h third_party/blake3/*.h)
 GEN := nour-core/nour_header.h .nour/nour/config.h
 
 .PHONY: build gen run self test test-bless clean fmt

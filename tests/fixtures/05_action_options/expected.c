@@ -122,17 +122,21 @@ extern Action fetch_schema;
 extern Action gen_bindings;
 
 // ─────────────────── input.nour ───────────────────
+#line 1 "05_action_options/input.nour"
 /// Download the latest API schema
 Action fetch_schema = {
     .name = "fetch_schema",
+#line 3 "05_action_options/input.nour"
     .doc = "Download the latest API schema",
     .run = "curl -sL https://example.com/schema.tar.gz | tar -xz -C schema/\n",
     .makes = (const char*[]){ "schema/", NULL },
 };
+#line 5 "05_action_options/input.nour"
 
 /// Generate C bindings from the API schema
 Action gen_bindings = {
     .name = "gen_bindings",
+#line 8 "05_action_options/input.nour"
     .doc = "Generate C bindings from the API schema",
     .run =
         "#!python3\n"
@@ -145,16 +149,19 @@ Action gen_bindings = {
     .in = "tools/",
     .env = (const char*[]){ "PYTHONHASHSEED=0", "GEN_MODE={profile}", NULL },
 };
+#line 19 "05_action_options/input.nour"
 
 Executable app = {
     .kind = T_EXECUTABLE,
     .name = "app",
+#line 21 "05_action_options/input.nour"
 	.sources = (const char*[]){ "src/*.c", "src/gen/*.c" , NULL },
 	.before  = (Action*[]){ &gen_bindings , NULL },
 };
 
 Project Api = {
     .name = "Api",
+#line 26 "05_action_options/input.nour"
 	.targets = (void*[]){ &app , NULL },
 };
 

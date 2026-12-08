@@ -7,6 +7,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <unistd.h>
 
 #ifndef FIXTURES_DIR
 #define FIXTURES_DIR "tests/fixtures"
@@ -97,8 +98,7 @@ TEST(Snapshots, fixtures)
 
 	for (i32 i = 0; i < name_count; ++i) {
 		const char *fixture_name = names[i];
-		char input_path[512], expected_path[512], actual_path[512];
-		snprintf(input_path, sizeof(input_path), "%s/%s/input.nour", fixtures_dir, fixture_name);
+		char expected_path[512], actual_path[512];
 		snprintf(
 			expected_path, sizeof(expected_path), "%s/%s/expected.c", fixtures_dir, fixture_name
 		);
@@ -108,7 +108,14 @@ TEST(Snapshots, fixtures)
 		);
 
 		char err_buf[256] = {0};
-		Result res = preprocess(input_path, actual_path);
+		// Relative to the fixtures dir: `#line` markers in expected.c then hold
+		// the same path on every machine.
+		char rel_input[512], cwd[1024];
+		snprintf(rel_input, sizeof(rel_input), "%s/input.nour", fixture_name);
+		ASSERT_TRUE(getcwd(cwd, sizeof(cwd)) != NULL);
+		ASSERT_EQ(chdir(fixtures_dir), 0);
+		Result res = preprocess(rel_input, actual_path);
+		ASSERT_EQ(chdir(cwd), 0);
 		if (!res.ok) {
 			snprintf(
 				err_buf, sizeof(err_buf), "preprocess failed: %s",

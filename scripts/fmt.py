@@ -127,6 +127,7 @@ def format_file(filepath):
 def find_c_files():
     patterns = [
         'nour-core/**/*.[ch]',
+        'nour-lsp/**/*.[ch]',
         'nour-cli/**/*.[ch]',
         'include/**/*.[ch]',
         'tests/**/*.[ch]',

@@ -121,8 +121,10 @@ struct Project {
 extern Action report;
 
 // ─────────────────── input.nour ───────────────────
+#line 1 "07_script_body/input.nour"
 Action report = {
     .name = "report",
+#line 2 "07_script_body/input.nour"
     .run =
         "stamp=\"$(date -u +%Y-%m-%d)\"\n"
         "echo \"built on ${stamp} for '${USER:-nobody}'\" | tee build.log\n"
@@ -138,9 +140,11 @@ Action report = {
         "\n"
         "EOF\n",
 };
+#line 16 "07_script_body/input.nour"
 
 Project Body = {
     .name = "Body",
+#line 18 "07_script_body/input.nour"
 	.targets = (void*[]){  NULL },
 };
 

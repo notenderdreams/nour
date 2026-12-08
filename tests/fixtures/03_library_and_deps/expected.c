@@ -120,9 +120,11 @@ struct Project {
 };
 
 // ─────────────────── input.nour ───────────────────
+#line 1 "03_library_and_deps/input.nour"
 Library core = {
     .kind = T_LIBRARY,
     .name = "core",
+#line 2 "03_library_and_deps/input.nour"
 	.type    = STATIC,
 	.sources = (const char*[]){ "core/*.c" , NULL },
 };
@@ -130,12 +132,14 @@ Library core = {
 Executable client = {
     .kind = T_EXECUTABLE,
     .name = "client",
+#line 7 "03_library_and_deps/input.nour"
 	.sources = (const char*[]){ "client/*.c" , NULL },
 	.deps    = (void*[]){ &core , NULL },
 };
 
 Project FullProject = {
     .name = "FullProject",
+#line 12 "03_library_and_deps/input.nour"
 	.targets = (void*[]){ &core, &client , NULL },
 };
 

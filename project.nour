@@ -1,4 +1,5 @@
 #include "nour-core/mod.nour"
+#include "nour-lsp/mod.nour"
 #include "nour-cli/mod.nour"
 
 /// Embed the public headers into nour, so `nour new` and builds can write them out
@@ -14,7 +15,7 @@ Action embed_headers = script(
 Executable nour = {
 	.root     = "nour-cli/main.c",
 	.before   = { &embed_headers },
-	.mods     = { &core, &cli },
+	.mods     = { &core, &lsp, &cli },
 	.sources  = { "third_party/blake3/*.c" },
 	.includes = { "include", "third_party/blake3" },
 	.defines  = {

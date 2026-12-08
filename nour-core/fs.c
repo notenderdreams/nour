@@ -101,6 +101,25 @@ Result fs_remove_dir(const char *path)
 	return Ok(NULL);
 }
 
+Result fs_make_temp_dir(Arena *a, const char *prefix, const char **out)
+{
+	const char *tmp = getenv("TMPDIR");
+	if (!tmp || !*tmp) {
+		tmp = "/tmp";
+	}
+	// macOS's TMPDIR ends in a slash; a path with `//` would not match a normalized one.
+	usize len = strlen(tmp);
+	while (len > 1 && tmp[len - 1] == '/') {
+		len--;
+	}
+	char *path = rnstr_sprintf(a, "%.*s/%sXXXXXX", (int)len, tmp, prefix);
+	if (!mkdtemp(path)) {
+		return Err(ERR_TEMP_DIR_CREATE, path, strerror(errno));
+	}
+	*out = path;
+	return Ok(NULL);
+}
+
 static int by_name(const void *x, const void *y)
 {
 	return strcmp(*(const char *const *)x, *(const char *const *)y);

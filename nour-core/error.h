@@ -83,6 +83,7 @@ typedef enum {
 	ERR_PREBUILT_WITH_SOURCES,
 	ERR_PREBUILT_TYPE,
 	ERR_OUTPUT_NAME_CLASH,
+	ERR_TEMP_DIR_CREATE,
 	ERR_ACTION_FAILED,
 	ERR_ACTION_NO_OUTPUT,
 	ERR_ACTION_NAME_TAKEN,
@@ -181,6 +182,7 @@ __attribute__((unused)) static const char *const messages[] = {
 		"Library '%s' has .path and .sources or .mods; a prebuilt library is not compiled",
 	[ERR_PREBUILT_TYPE] = "Library '%s' has .type = SHARED but '%s' is a static archive",
 	[ERR_OUTPUT_NAME_CLASH] = "Library '%s' and Library '%s' both put '%s' in the output directory",
+	[ERR_TEMP_DIR_CREATE] = "failed to create temporary directory '%s': %s",
 	[ERR_ACTION_FAILED] = "action '%s' failed in '%s' with exit status %d",
 	[ERR_ACTION_NAME_TAKEN] = "action '%s' has the name of a nour command; rename it",
 	[ERR_PLACEHOLDER_UNAVAILABLE] =
