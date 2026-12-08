@@ -25,11 +25,11 @@ file. A file with no `project.nour` above it stands alone.
 Each editor needs two things: map `*.nour` to a language, and run `nour lsp`
 for it. `nour` must be on `PATH`, or give its absolute path.
 
-None of the snippets below has been tried in its editor yet. They follow
-each editor's documentation as of December 2026. Mark one tested once it
-works.
+The Neovim snippet is tested (0.12). In Zed the server was seen to start.
+Helix and VS Code are untested; they follow each editor's documentation as of
+December 2026.
 
-### Neovim 0.11+ (untested)
+### Neovim 0.11+
 
 In `init.lua`:
 
@@ -69,7 +69,7 @@ args = ["lsp"]
 Without a `[[grammar]]` entry there is no highlighting; the server still
 runs.
 
-### Zed (untested)
+### Zed
 
 Zed's settings can only adjust language servers it already knows, so a new
 one needs a small dev extension (see Zed's "Developing Extensions" docs):
@@ -101,10 +101,20 @@ one needs a small dev extension (see Zed's "Developing Extensions" docs):
   line_comments = ["// "]
   ```
 
+- `Cargo.toml` sets `crate-type = ["cdylib"]` and depends on
+  `zed_extension_api` (0.7.0 works).
+
 - `src/lib.rs` implements `language_server_command` to return `nour` (found
   with `worktree.which("nour")`) and the argument `lsp`.
 
 Install it with `zed: install dev extension`.
+
+To run a `nour` that is not on `PATH`, set it in Zed's settings. Zed then
+skips the extension's command, so `arguments` is required:
+
+```json
+{ "lsp": { "nour": { "binary": { "path": "/path/to/nour", "arguments": ["lsp"] } } } }
+```
 
 ### VS Code (untested)
 
