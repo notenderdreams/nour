@@ -702,6 +702,47 @@ TEST(LspDiagnostics, missing_include_is_an_error_on_the_include_line)
 	ASSERT_STR_CONTAINS(json_path_str(d->arr.items[0], "message"), "gone/mod.nour");
 }
 
+/* `mod` is included by the project; the preprocessor rejects it at `line`,
+ * which the error published for mod.nour must point at. */
+static void expect_preprocessor_error(const char *mod, i32 line, const char *says)
+{
+	TMPDIR_AUTO(td);
+	arena_scratch(a);
+	LspSession s __attribute__((cleanup(lsp_session_free)));
+	lsp_session_init(&s);
+	session_up(&s, &a);
+
+	write_test_file(td.path, "lib/mod.nour", mod);
+	const char *root = file_uri(&a, td.path, "project.nour");
+	const char *mod_uri = file_uri(&a, td.path, "lib/mod.nour");
+	open_doc(&s, &a, root, 1, "// top\n#include \"lib/mod.nour\"\nProject P = {};\n");
+	Published p = idle(&s, &a);
+	const JsonValue *d = diagnostics_for(&p, mod_uri);
+	ASSERT_NOT_NULL(d);
+	ASSERT_EQ(d->arr.len, 1);
+	EXPECT_EQ(diag_num(d, 0, "range.start.line"), line);
+	EXPECT_STR_CONTAINS(json_path_str(d->arr.items[0], "message"), says);
+	const JsonValue *rd = diagnostics_for(&p, root);
+	EXPECT_TRUE(!rd || rd->arr.len == 0);
+}
+
+TEST(LspDiagnostics, an_invalid_name_is_an_error_at_its_file_and_line)
+{
+	expect_preprocessor_error("// lib\nModule 9lives = {\n};\n", 1, "invalid declaration name");
+}
+
+TEST(LspDiagnostics, an_unclosed_array_is_an_error_where_it_opens)
+{
+	expect_preprocessor_error(
+		"// lib\nModule m = {\n\t.sources = { \"a.c\",\n", 2, "Unclosed array"
+	);
+}
+
+TEST(LspDiagnostics, an_include_cycle_is_an_error_at_the_include)
+{
+	expect_preprocessor_error("// lib\n#include \"mod.nour\"\n", 1, "Include depth limit");
+}
+
 TEST(LspDiagnostics, warning_stays_a_warning)
 {
 	TMPDIR_AUTO(td);

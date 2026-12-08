@@ -28,6 +28,8 @@ typedef struct {
 	const char				*profiles; // `&a, &b, ` for every Profile declared so far
 	const char				*current_banner; // section banner last written
 	bool					 in_array; // inside a `{` ... `}` that spans lines
+	u32						 array_line; // ... opened on this line of the current file
+	u32						 invalid_names; // names replaced after an inline error
 	bool					 in_path_array; // ... whose items are paths
 	char					 last_ch; // last non-space character of that array so far
 	const char				*mapped_file; // file the compiler assigns the next output line to
@@ -269,11 +271,41 @@ static bool in_subdirectory(const Source *src)
 	return src->rel_dir[0] != '\0';
 }
 
+// An `#error` on `line_no` of `src`, so the compiler reports `message` there.
+static void emit_error_directive(Preprocessor *pp, const Source *src, u32 line_no, StrView message)
+{
+	map_line(pp, src, line_no);
+	strbuf_open(pp->a);
+	strbuf_append(pp->a, "#error \"");
+	for (usize i = 0; i < message.len; ++i) {
+		char c = message.data[i];
+		if (c == '"' || c == '\\') {
+			strbuf_putc(pp->a, '\\');
+		}
+		strbuf_putc(pp->a, c);
+	}
+	strbuf_append(pp->a, "\"\n");
+	emit(pp, strbuf_finish(pp->a));
+}
+
+/* When checking, `r`'s error becomes an `#error` on `line_no` of `src`, so it
+ * is reported at the file and line it is about, and preprocessing goes on. */
+static Result report_at(Preprocessor *pp, const Source *src, u32 line_no, Result r)
+{
+	if (r.ok || !pp->opt->include_errors_inline) {
+		return r;
+	}
+	emit_error_directive(pp, src, line_no, sv_fromc(r.error));
+	result_free(&r);
+	return Ok(NULL);
+}
+
 /* ─── Line kinds ─── */
 
 /* A `Kind name = {` line: writes it with the generated fields. Returns false
  * when the line is not a declaration. */
-static bool handle_declaration(Preprocessor *pp, const char *line, Result *err)
+static bool
+handle_declaration(Preprocessor *pp, const Source *src, const char *line, u32 line_no, Result *err)
 {
 	StrView sv = sv_trim(sv_fromc(line));
 	StrView type;
@@ -311,8 +343,15 @@ static bool handle_declaration(Preprocessor *pp, const char *line, Result *err)
 	// instead of letting the compiler fail opaquely later.
 	const char *name = rnstr_sv_dup(pp->a, name_sv);
 	if (!is_valid_name(name)) {
-		*err = Err(ERR_INVALID_DECL, name);
-		return true;
+		*err = report_at(pp, src, line_no, Err(ERR_INVALID_DECL, name));
+		if (!err->ok) {
+			return true;
+		}
+		// The rest of the declaration still compiles, under a stand-in name.
+		usize at = (usize)(name_sv.data - line);
+		name = rnstr_sprintf(pp->a, "nour_invalid_name_%u", ++pp->invalid_names);
+		line = rnstr_sprintf(pp->a, "%.*s%s%s", (int)at, line, name, name_sv.data + name_sv.len);
+		map_line(pp, src, line_no);
 	}
 
 	emit(pp, line);
@@ -416,6 +455,7 @@ static bool open_array(Preprocessor *pp, const Source *src, char *line)
 	}
 
 	pp->in_array = true;
+	pp->array_line = pp->mapped_line; // map_line just pointed it at this line
 	pp->in_path_array = is_path_array;
 	pp->last_ch = 0;
 	find_closing_brace(after, &pp->last_ch);
@@ -434,23 +474,6 @@ static Result read_included(Preprocessor *pp, const char *file, const char **out
 	Try(fs_read_file(pp->a, file, &text));
 	*out = text;
 	return Ok(NULL);
-}
-
-// An `#error` on `line_no` of `src`, so the compiler reports `message` there.
-static void emit_error_directive(Preprocessor *pp, const Source *src, u32 line_no, StrView message)
-{
-	map_line(pp, src, line_no);
-	strbuf_open(pp->a);
-	strbuf_append(pp->a, "#error \"");
-	for (usize i = 0; i < message.len; ++i) {
-		char c = message.data[i];
-		if (c == '"' || c == '\\') {
-			strbuf_putc(pp->a, '\\');
-		}
-		strbuf_putc(pp->a, c);
-	}
-	strbuf_append(pp->a, "\"\n");
-	emit(pp, strbuf_finish(pp->a));
 }
 
 /* `#include "path.nour"`: inlines that manifest. Returns false for any other
@@ -494,6 +517,11 @@ include_manifest(Preprocessor *pp, const Source *src, StrView directive, u32 lin
 				  .depth = src->depth + 1,
 	  };
 
+	if (included.depth > MAX_INCLUDE_DEPTH && pp->opt->include_errors_inline) {
+		*err = report_at(pp, src, line_no, Err(ERR_DEPTH_LIMIT, MAX_INCLUDE_DEPTH, file));
+		return true;
+	}
+
 	const char *text = NULL;
 	Result r = read_included(pp, file, &text);
 	if (r.ok) {
@@ -535,7 +563,7 @@ static Result preprocess_line(Preprocessor *pp, const Source *src, char *line, u
 		continue_array(pp, src, line);
 		return Ok(NULL);
 	}
-	if (handle_declaration(pp, line, &err)) {
+	if (handle_declaration(pp, src, line, line_no, &err)) {
 		return err;
 	}
 	if (open_array(pp, src, line)) {
@@ -571,7 +599,10 @@ static Result preprocess_text(Preprocessor *pp, const Source *src, const char *t
 	}
 
 	if (pp->in_array) {
-		return Err(ERR_UNCLOSED_ARRAY, src->source_name);
+		// Its `}` never came, so neither did the declaration's.
+		pp->in_array = false;
+		emit(pp, pp->at_line_start ? "NULL }\n};\n" : "\nNULL }\n};\n");
+		return report_at(pp, src, pp->array_line, Err(ERR_UNCLOSED_ARRAY, src->source_name));
 	}
 	return Ok(NULL);
 }
