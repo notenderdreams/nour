@@ -40,6 +40,9 @@ bool action_is_tracked(const Action *action);
 /* Every `makes:` path of the declared actions and the targets' hooks, once
  * each, relative to the project; NULL-terminated. */
 Result actions_outputs(Arena *a, const Project *proj, const char ***out_paths);
+/* Fails for hooks that could never run: `.after` on a Library Nour builds
+ * nothing for, header-only or prebuilt. */
+Result actions_check(const Project *proj);
 // The declared action named `name`, or NULL.
 const Action *actions_find(const Project *proj, const char *name);
 

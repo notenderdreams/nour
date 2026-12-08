@@ -92,6 +92,7 @@ typedef enum {
 	ERR_INTERPRETER_NOT_FOUND,
 	ERR_EXE_UNKNOWN,
 	ERR_EXE_CYCLE,
+	ERR_AFTER_NOTHING_BUILT,
 	ERR_MAX,
 } ErrorCode;
 
@@ -189,6 +190,8 @@ __attribute__((unused)) static const char *const messages[] = {
 	[ERR_INTERPRETER_NOT_FOUND] = "action '%s': interpreter '%s' from its '#!' line is not on PATH",
 	[ERR_EXE_UNKNOWN] = "action '%s': {exe:%s} names no Executable",
 	[ERR_EXE_CYCLE] = "{exe:} builds go round in a cycle: %s",
+	[ERR_AFTER_NOTHING_BUILT] =
+		"Library '%s' has .after, but Nour builds nothing for it (header-only or prebuilt)",
 };
 
 #define error_messages messages

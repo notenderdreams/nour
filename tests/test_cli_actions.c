@@ -363,6 +363,38 @@ TEST(Actions, action_named_like_a_command_fails_at_load)
 	ASSERT_STR_EQ(marker(&a, td.path), "");
 }
 
+TEST(Actions, after_on_a_library_nour_builds_nothing_for_fails_at_load)
+{
+	TMPDIR_AUTO(td);
+	write_test_file(
+		td.path, "project.nour",
+		"Library headers = {\n\t.public_includes = { \"include\" },\n"
+		"\t.after = { script { echo after >> marker } },\n};\n"
+		"Executable app = {\n\t.root = \"main.c\",\n\t.deps = { &headers },\n};\n"
+		"Project P = {\n\t.targets = { &headers, &app },\n};\n"
+	);
+	write_test_file(td.path, "include/h.h", "#pragma once\n");
+	write_test_file(td.path, "main.c", "int main(void) { return 0; }\n");
+
+	CliOutput out;
+	ASSERT_TRUE(run_cli(td.path, "build", &out));
+	ASSERT_NE(out.exit_code, 0);
+	ASSERT_STR_CONTAINS(
+		out.stderr_str, "Library 'headers' has .after, but Nour builds nothing for it"
+	);
+
+	write_test_file(
+		td.path, "project.nour",
+		"Library pre = {\n\t.path = \"libpre.a\",\n"
+		"\t.after = { script { echo after >> marker } },\n};\n"
+		"Executable app = {\n\t.root = \"main.c\",\n\t.deps = { &pre },\n};\n"
+		"Project P = {\n\t.targets = { &pre, &app },\n};\n"
+	);
+	ASSERT_TRUE(run_cli(td.path, "build", &out));
+	ASSERT_NE(out.exit_code, 0);
+	ASSERT_STR_CONTAINS(out.stderr_str, "Library 'pre' has .after, but Nour builds nothing for it");
+}
+
 TEST(Actions, build_shows_before_actions_then_the_target_then_its_after_actions)
 {
 	TMPDIR_AUTO(td);

@@ -1,6 +1,7 @@
 #define _DEFAULT_SOURCE 1 // realpath on glibc, hidden by _POSIX_C_SOURCE
 #include "actions.h"
 #include "builder.h"
+#include "deps.h"
 #include "fs.h"
 #include "hash.h"
 #include "proc.h"
@@ -24,6 +25,20 @@ const Action *actions_find(const Project *proj, const char *name)
 		}
 	}
 	return NULL;
+}
+
+Result actions_check(const Project *proj)
+{
+	for (void **it = proj->targets; it && *it; ++it) {
+		const Library *lib = *it;
+		if (lib->kind != T_LIBRARY || !lib->after || !lib->after[0]) {
+			continue;
+		}
+		if (lib->path || deps_header_only(lib)) {
+			return Err(ERR_AFTER_NOTHING_BUILT, lib->name);
+		}
+	}
+	return Ok(NULL);
 }
 
 static bool runs_in_profile(const Action *action, const char *profile)

@@ -269,8 +269,9 @@ prepare_manifest(Arena *a, const char *project_dir, ManifestTiming *timing, cons
 	return Ok(NULL);
 }
 
-// `nour <name>` must always mean the command, so no action may take its name.
-static Result check_action_names(const CLI *cli, const Project *proj)
+/* `nour <name>` must always mean the command, so no action may take its name;
+ * and every hook must be one that can run. */
+static Result check_actions(const CLI *cli, const Project *proj)
 {
 	for (Action **it = proj->actions; it && *it; ++it) {
 		const char *name = (*it)->name;
@@ -281,7 +282,7 @@ static Result check_action_names(const CLI *cli, const Project *proj)
 			}
 		}
 	}
-	return Ok(NULL);
+	return actions_check(proj);
 }
 
 // The target named `name`; `*out` stays NULL when no name is given.
@@ -385,7 +386,7 @@ static Result execute_project_build(
 
 	Project *proj = Unwrap(load_manifest(so_path));
 	defer(unload_manifest);
-	Try(check_action_names(cli, proj));
+	Try(check_actions(cli, proj));
 
 	Target *named = NULL;
 	Try(find_target(proj, target_name, &named));
@@ -662,7 +663,7 @@ Result cmd_test(Context *ctx)
 	Try(prepare_manifest(&a, project_dir, &timing, &so_path));
 	Project *proj = Unwrap(load_manifest(so_path));
 	defer(unload_manifest);
-	Try(check_action_names(ctx->cli, proj));
+	Try(check_actions(ctx->cli, proj));
 
 	printf(
 		"\n  %s%sTesting%s %s%s%s v%s [%s]\n", th.bold, th.teal, th.reset, th.white, proj->name,
@@ -707,7 +708,7 @@ Result cmd_actions(Context *ctx)
 	Try(prepare_manifest(&a, project_dir, &timing, &so_path));
 	Project *proj = Unwrap(load_manifest(so_path));
 	defer(unload_manifest);
-	Try(check_action_names(ctx->cli, proj));
+	Try(check_actions(ctx->cli, proj));
 
 	if (!proj->actions || !proj->actions[0]) {
 		ui_info("No actions declared");
@@ -752,7 +753,7 @@ Result cmd_action(Context *ctx)
 	Try(prepare_manifest(&a, project_dir, &timing, &so_path));
 	Project *proj = Unwrap(load_manifest(so_path));
 	defer(unload_manifest);
-	Try(check_action_names(ctx->cli, proj));
+	Try(check_actions(ctx->cli, proj));
 
 	const Action *action = actions_find(proj, name);
 	if (!action) {
