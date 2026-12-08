@@ -78,7 +78,11 @@ static inline bool test_tmpdir_make(char *buf, usize cap)
 	const char *tmp = getenv("TMPDIR");
 	if (!tmp || !*tmp)
 		tmp = "/tmp";
-	snprintf(buf, cap, "%s/nour_test_XXXXXX", tmp);
+	// macOS's TMPDIR ends in a slash; a path with `//` would not match one the LSP index normalized.
+	usize len = strlen(tmp);
+	while (len > 1 && tmp[len - 1] == '/')
+		len--;
+	snprintf(buf, cap, "%.*s/nour_test_XXXXXX", (int)len, tmp);
 	if (!mkdtemp(buf)) {
 		buf[0] = '\0';
 		return false;

@@ -358,6 +358,45 @@ static const char *dir_of(Arena *a, const char *path)
 	return rnstr_sv_dup(a, sv_new(path, (usize)(slash - path)));
 }
 
+/* `path` with its `.` and `..` segments and repeated slashes resolved
+ * lexically, so that one file reached by two spellings is indexed once. */
+static const char *normalize_path(Arena *a, const char *path)
+{
+	usize len = strlen(path);
+	StrView *segs = arena_alloc(a, (len / 2 + 1) * sizeof(*segs));
+	usize n = 0;
+	bool absolute = path[0] == '/';
+	for (const char *p = path; *p;) {
+		const char *slash = strchr(p, '/');
+		usize seg_len = slash ? (usize)(slash - p) : strlen(p);
+		StrView seg = sv_new(p, seg_len);
+		if (sv_eq_cstr(seg, "..")) {
+			if (n > 0 && !sv_eq_cstr(segs[n - 1], ".."))
+				n--;
+			else if (!absolute) // above the root, `..` stays at the root
+				segs[n++] = seg;
+		} else if (seg_len > 0 && !sv_eq_cstr(seg, ".")) {
+			segs[n++] = seg;
+		}
+		p += seg_len + (slash ? 1 : 0);
+	}
+
+	char *out = arena_alloc(a, len + 2);
+	usize o = 0;
+	if (absolute)
+		out[o++] = '/';
+	for (usize i = 0; i < n; i++) {
+		if (i > 0)
+			out[o++] = '/';
+		memcpy(out + o, segs[i].data, segs[i].len);
+		o += segs[i].len;
+	}
+	if (o == 0)
+		out[o++] = '.';
+	out[o] = '\0';
+	return out;
+}
+
 /* ─── The include graph ─── */
 
 typedef struct {
@@ -441,13 +480,11 @@ static void add_includes(FileList *l, usize first)
 			if (l->items[i].syms[k].role != SYM_INCLUDE)
 				continue;
 			// As the preprocessor resolves it: relative to the including file.
-			StrView rel = l->items[i].syms[k].name;
-			if (sv_starts(rel, SV("./")))
-				rel = sv_sub(rel, 2, rel.len - 2);
-			const char *rel_path = rnstr_sv_dup(l->a, rel);
-			const char *path = rel_path[0] == '/' ?
-									   rel_path :
-									   rnstr_path(l->a, dir_of(l->a, from), rel_path, NULL);
+			const char *rel_path = rnstr_sv_dup(l->a, l->items[i].syms[k].name);
+			const char *path = normalize_path(
+				l->a,
+				rel_path[0] == '/' ? rel_path : rnstr_path(l->a, dir_of(l->a, from), rel_path, NULL)
+			);
 			i64 to = add_file(l, lsp_path_to_uri(l->a, path), path);
 			// Index again: add_file may have moved the array.
 			l->items[i].syms[k].file = (i32)to;

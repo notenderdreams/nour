@@ -1290,3 +1290,32 @@ TEST(Lsp, prepare_rename_allows_names_and_refuses_kinds_fields_strings_and_comme
 		EXPECT_TRUE(json_is(r, JSON_NULL));
 	}
 }
+
+TEST(Lsp, a_file_included_by_two_spellings_is_counted_once)
+{
+	arena_scratch(a);
+	TMPDIR_AUTO(td);
+	write_test_file(td.path, "core/mod.nour", CORE_MOD);
+	write_test_file(td.path, "util/mod.nour", "#include \"./../core/mod.nour\"\n");
+	LspSession s __attribute__((cleanup(lsp_session_free)));
+	lsp_session_init(&s);
+	session_up(&s, &a);
+
+	const char *uri = rnstr_sprintf(&a, "file://%s/project.nour", td.path);
+	const char *text =
+		"#include \"util/mod.nour\"\n#include \"core/mod.nour\"\n"
+		"Executable app = {\n\t.mods = { &co|re },\n};\n";
+	const JsonValue *r = references(&s, &a, uri, text, true);
+	ASSERT_TRUE(json_is(r, JSON_ARRAY));
+	EXPECT_EQ(r->arr.len, 3);
+	for (usize i = 0; i < r->arr.len; i++)
+		EXPECT_NULL(strstr(json_path_str(r->arr.items[i], "uri"), ".."));
+
+	const JsonValue *edit = json_get(rename_to(&s, &a, uri, text, "base"), "result");
+	const JsonValue *changes = json_get(edit, "changes");
+	ASSERT_TRUE(json_is(changes, JSON_OBJECT));
+	EXPECT_EQ(changes->obj.len, 2);
+	const JsonValue *there = edits_for(edit, rnstr_sprintf(&a, "file://%s/core/mod.nour", td.path));
+	ASSERT_TRUE(json_is(there, JSON_ARRAY));
+	EXPECT_EQ(there->arr.len, 2);
+}
