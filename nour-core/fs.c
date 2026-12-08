@@ -27,6 +27,29 @@ bool fs_is_executable(const char *path)
 	return fs_file_exists(path) && access(path, X_OK) == 0;
 }
 
+// execv does not search PATH, so a bare name is looked up here. NULL when it is
+// not found: execv would otherwise run a file of that name in the current directory.
+const char *fs_find_program(Arena *a, const char *name)
+{
+	if (strchr(name, '/')) {
+		return name;
+	}
+	const char *path = getenv("PATH");
+	if (!path) {
+		return NULL;
+	}
+	StrView rest = sv_fromc(path);
+	for (bool more = true; more;) {
+		StrView dir;
+		more = sv_split(rest, ':', &dir, &rest);
+		const char *candidate = rnstr_path(a, dir.len ? rnstr_sv_dup(a, dir) : ".", name, NULL);
+		if (fs_is_executable(candidate)) {
+			return candidate;
+		}
+	}
+	return NULL;
+}
+
 bool fs_dir_exists(const char *path)
 {
 	struct stat st;

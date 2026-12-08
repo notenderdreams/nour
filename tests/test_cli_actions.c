@@ -2,6 +2,7 @@
 #include "arena.h"
 #include "fs.h"
 #include "support.h"
+#include "utils.h"
 
 #include <limits.h>
 #include <stdio.h>
@@ -394,4 +395,191 @@ TEST(Actions, project_without_actions_shows_no_action_lines)
 	ASSERT_TRUE(strstr(out.stdout_str, "▸") == NULL);
 	arena_scratch(a);
 	ASSERT_FALSE(fs_dir_exists(rnstr_path(&a, td.path, ".nour", "actions", NULL)));
+}
+
+/* ─── after:, in:, env:, #! and {exe:} ─── */
+
+TEST(Actions, after_chain_runs_first_and_a_shared_action_runs_once)
+{
+	TMPDIR_AUTO(td);
+	write_test_file(
+		td.path, "project.nour",
+		"Action fetch = script {\n\techo fetch >> marker\n};\n"
+		"Action gen = script(after: fetch) {\n\techo gen >> marker\n};\n"
+		"Action docs = script(after: fetch, gen) {\n\techo docs >> marker\n};\n"
+		"Library lib = {\n\t.sources = { \"lib.c\" },\n\t.before = { &gen },\n};\n"
+		"Executable app = {\n\t.root = \"main.c\",\n\t.deps = { &lib },\n"
+		"\t.before = { &docs, &gen },\n};\n"
+		"Project P = {\n\t.targets = { &lib, &app },\n};\n"
+	);
+	write_test_file(td.path, "lib.c", "int lib(void) { return 0; }\n");
+	write_test_file(td.path, "main.c", "int main(void) { return 0; }\n");
+
+	CliOutput out;
+	ASSERT_TRUE(run_cli(td.path, "build", &out));
+	ASSERT_EQ(out.exit_code, 0);
+	arena_scratch(a);
+	ASSERT_STR_EQ(marker(&a, td.path), "fetch\ngen\ndocs\n");
+
+	// By name, the chain runs too.
+	ASSERT_TRUE(run_cli(td.path, "docs", &out));
+	ASSERT_EQ(out.exit_code, 0);
+	ASSERT_STR_EQ(marker(&a, td.path), "fetch\ngen\ndocs\nfetch\ngen\ndocs\n");
+}
+
+TEST(Actions, cycle_in_after_fails_naming_its_actions)
+{
+	TMPDIR_AUTO(td);
+	write_test_file(
+		td.path, "project.nour",
+		"Action fetch = script(after: gen) {\n\techo fetch >> marker\n};\n"
+		"Action gen = script(after: fetch) {\n\techo gen >> marker\n};\n"
+		"Executable app = {\n\t.root = \"main.c\",\n\t.before = { &gen },\n};\n"
+		"Project P = {\n\t.targets = { &app },\n};\n"
+	);
+	write_test_file(td.path, "main.c", "int main(void) { return 0; }\n");
+
+	CliOutput out;
+	ASSERT_TRUE(run_cli(td.path, "build", &out));
+	ASSERT_NE(out.exit_code, 0);
+	ASSERT_STR_CONTAINS(out.stderr_str, "cycle: gen -> fetch -> gen");
+	arena_scratch(a);
+	ASSERT_STR_EQ(marker(&a, td.path), "");
+}
+
+TEST(Actions, unknown_action_in_after_fails_naming_it)
+{
+	TMPDIR_AUTO(td);
+	write_test_file(
+		td.path, "project.nour",
+		"Action gen = script(after: fecth) {\n\techo gen >> marker\n};\n"
+		"Executable app = {\n\t.root = \"main.c\",\n\t.before = { &gen },\n};\n"
+		"Project P = {\n\t.targets = { &app },\n};\n"
+	);
+	write_test_file(td.path, "main.c", "int main(void) { return 0; }\n");
+
+	CliOutput out;
+	ASSERT_TRUE(run_cli(td.path, "build", &out));
+	ASSERT_NE(out.exit_code, 0);
+	ASSERT_STR_CONTAINS(out.stderr_str, "line 1: 'after: fecth' names no action");
+}
+
+TEST(Actions, in_and_env_apply_to_their_action_alone)
+{
+	TMPDIR_AUTO(td);
+	write_test_file(
+		td.path, "project.nour",
+		"Action gen = script(in: \"tools\", env: \"GREETING=hi {profile}\", \"EMPTY=\") {\n"
+		"\techo \"$(basename \"$PWD\") $GREETING [$EMPTY]\" >> ../marker\n"
+		"};\n"
+		"Action next = script(after: gen) {\n"
+		"\techo \"$(basename \"$PWD\") ${GREETING:-unset}\" >> marker\n"
+		"};\n"
+		"Executable app = {\n\t.root = \"main.c\",\n\t.before = { &next },\n};\n"
+		"Project P = {\n\t.targets = { &app },\n};\n"
+	);
+	write_test_file(td.path, "main.c", "int main(void) { return 0; }\n");
+	write_test_file(td.path, "tools/README", "tools\n");
+
+	CliOutput out;
+	ASSERT_TRUE(run_cli(td.path, "build", &out));
+	ASSERT_EQ(out.exit_code, 0);
+	arena_scratch(a);
+	const char *project = path_basename(real_dir(&a, td.path));
+	ASSERT_STR_EQ(marker(&a, td.path), rnstr_sprintf(&a, "tools hi debug []\n%s unset\n", project));
+}
+
+TEST(Actions, shebang_line_runs_the_body_with_that_interpreter)
+{
+	TMPDIR_AUTO(td);
+	write_test_file(
+		td.path, "project.nour",
+		"Action gen = script {\n"
+		"\t#!perl\n"
+		"\tmy $profile = \"{profile}\";\n"
+		"\topen(my $f, '>>', 'marker') or die;\n"
+		"\tprint $f \"perl $profile\\n\";\n"
+		"};\n"
+		"Executable app = {\n\t.root = \"main.c\",\n\t.before = { &gen },\n"
+		"\t.after = {\n"
+		"\t\tscript {\n"
+		"\t\t\t#!/usr/bin/env python3\n"
+		"\t\t\twith open('marker', 'a') as f: f.write('python {target}\\n')\n"
+		"\t\t},\n"
+		"\t},\n};\n"
+		"Project P = {\n\t.targets = { &app },\n};\n"
+	);
+	write_test_file(td.path, "main.c", "int main(void) { return 0; }\n");
+
+	CliOutput out;
+	ASSERT_TRUE(run_cli(td.path, "build", &out));
+	ASSERT_EQ(out.exit_code, 0);
+	arena_scratch(a);
+	ASSERT_STR_EQ(marker(&a, td.path), "perl debug\npython app\n");
+}
+
+TEST(Actions, missing_interpreter_fails_naming_it)
+{
+	TMPDIR_AUTO(td);
+	write_test_file(
+		td.path, "project.nour",
+		"Action gen = script {\n\t#!no-such-interpreter-for-nour -x\n\tprint 1\n};\n"
+		"Executable app = {\n\t.root = \"main.c\",\n\t.before = { &gen },\n};\n"
+		"Project P = {\n\t.targets = { &app },\n};\n"
+	);
+	write_test_file(td.path, "main.c", "int main(void) { return 0; }\n");
+
+	CliOutput out;
+	ASSERT_TRUE(run_cli(td.path, "build", &out));
+	ASSERT_NE(out.exit_code, 0);
+	ASSERT_STR_CONTAINS(
+		out.stderr_str,
+		"action 'gen': interpreter 'no-such-interpreter-for-nour' from its '#!' line is not on PATH"
+	);
+}
+
+TEST(Actions, exe_placeholder_builds_the_tool_first_and_runs_it)
+{
+	TMPDIR_AUTO(td);
+	write_test_file(
+		td.path, "project.nour",
+		"Action gen = script {\n\t{exe:tool} made >> marker\n};\n"
+		"Executable tool = {\n\t.root = \"tool.c\",\n};\n"
+		"Executable app = {\n\t.root = \"main.c\",\n\t.before = { &gen },\n};\n"
+		"Project P = {\n\t.build_dir = \"my build\",\n\t.targets = { &app, &tool },\n};\n"
+	);
+	write_test_file(
+		td.path, "tool.c",
+		"#include <stdio.h>\nint main(int argc, char **argv) { puts(argc > 1 ? argv[1] : \"\"); "
+		"return 0; }\n"
+	);
+	write_test_file(td.path, "main.c", "int main(void) { return 0; }\n");
+
+	CliOutput out;
+	ASSERT_TRUE(run_cli(td.path, "build -t app", &out));
+	ASSERT_EQ(out.exit_code, 0);
+	arena_scratch(a);
+	ASSERT_STR_EQ(marker(&a, td.path), "made\n");
+
+	// By name, too, and the tool is reused rather than rebuilt.
+	ASSERT_TRUE(run_cli(td.path, "gen", &out));
+	ASSERT_EQ(out.exit_code, 0);
+	ASSERT_STR_EQ(marker(&a, td.path), "made\nmade\n");
+}
+
+TEST(Actions, exe_placeholder_naming_no_executable_fails)
+{
+	TMPDIR_AUTO(td);
+	write_test_file(
+		td.path, "project.nour",
+		"Action gen = script {\n\t{exe:tol} made >> marker\n};\n"
+		"Executable app = {\n\t.root = \"main.c\",\n\t.before = { &gen },\n};\n"
+		"Project P = {\n\t.targets = { &app },\n};\n"
+	);
+	write_test_file(td.path, "main.c", "int main(void) { return 0; }\n");
+
+	CliOutput out;
+	ASSERT_TRUE(run_cli(td.path, "build", &out));
+	ASSERT_NE(out.exit_code, 0);
+	ASSERT_STR_CONTAINS(out.stderr_str, "action 'gen': {exe:tol} names no Executable");
 }

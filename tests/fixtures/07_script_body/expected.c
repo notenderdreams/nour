@@ -118,6 +118,7 @@ struct Project {
 	Profile	  **profiles; // set by Nour to every Profile declared
 	Action	  **actions; // set by Nour to every Action declared
 };
+extern Action report;
 
 // ─────────────────── input.nour ───────────────────
 Action report = {

@@ -18,12 +18,22 @@
 
 #define MAX_INCLUDE_DEPTH 16
 
+// A name in an `after:` list, checked once every Action is known.
+typedef struct {
+	const char *name;
+	const char *source_name;
+	i32			line;
+} ActionRef;
+
 typedef struct {
 	Arena		*a;
 	FILE		*out;
 	const char	*project_name; // the Project declaration's name, once seen
 	const char	*profiles; // `&a, &b, ` for every Profile declared so far
 	const char	*actions; // `&a, &b, ` for every Action declared so far
+	ActionRef	*after_refs;
+	usize		 after_ref_count;
+	usize		 after_ref_cap;
 	const char **scripts; // the C for each `script { }` block, by token number
 	usize		 script_count;
 	usize		 script_cap;
@@ -68,6 +78,16 @@ static void attach_entrypoint(FILE *out, const Preprocessor *pp)
 		"%s.actions = nour_actions; return &%s; }\n",
 		pp->project_name, pp->project_name, pp->project_name
 	);
+}
+
+// An Action may wait for one declared below it, or in a later included file.
+static void declare_actions(FILE *out, const Preprocessor *pp)
+{
+	for (const char *p = pp->actions; *p == '&';) {
+		const char *end = strchr(p, ',');
+		fprintf(out, "extern Action %.*s;\n", (int)(end - p - 1), p + 1);
+		p = end + 2;
+	}
 }
 
 static const char *display_name_of(const char *path)
@@ -373,6 +393,37 @@ static bool is_ident(StrView sv)
 	return !sv_empty(sv) && !isdigit((unsigned char)sv.data[0]) && leading_ident(sv).len == sv.len;
 }
 
+static void add_action_ref(const ScriptScan *s, StrView name)
+{
+	Preprocessor *pp = s->pp;
+	if (pp->after_ref_count == pp->after_ref_cap) {
+		usize cap = pp->after_ref_cap ? pp->after_ref_cap * 2 : 8;
+		ActionRef *grown = arena_alloc(pp->a, cap * sizeof(*grown));
+		if (pp->after_ref_count) {
+			memcpy(grown, pp->after_refs, pp->after_ref_count * sizeof(*grown));
+		}
+		pp->after_refs = grown;
+		pp->after_ref_cap = cap;
+	}
+	pp->after_refs[pp->after_ref_count++] = (ActionRef){
+		.name		 = rnstr_sv_dup(pp->a, name),
+		.source_name = s->src->source_name,
+		.line		 = line_of(s, name.data),
+	};
+}
+
+// A name in `after:` that no Action has, named here rather than by the compiler.
+static Result check_action_refs(const Preprocessor *pp)
+{
+	for (usize i = 0; i < pp->after_ref_count; ++i) {
+		const ActionRef *ref = &pp->after_refs[i];
+		if (!strstr(pp->actions, rnstr_sprintf(pp->a, "&%s, ", ref->name))) {
+			return Err(ERR_ACTION_UNKNOWN, ref->source_name, ref->line, ref->name);
+		}
+	}
+	return Ok(NULL);
+}
+
 static Result add_option_value(const ScriptScan *s, ScriptOptions *opts, i32 opt, StrView value)
 {
 	Arena *a = s->pp->a;
@@ -395,6 +446,9 @@ static Result add_option_value(const ScriptScan *s, ScriptOptions *opts, i32 opt
 		c_value = rnstr_sprintf(
 			a, kind == OPT_ACTIONS ? "&%.*s" : "\"%.*s\"", (int)value.len, value.data
 		);
+		if (kind == OPT_ACTIONS) {
+			add_action_ref(s, value);
+		}
 	} else {
 		if (!is_string_literal(value)) {
 			return script_error(
@@ -481,9 +535,24 @@ static Result parse_script_options(const ScriptScan *s, StrView header, ScriptOp
 	return Ok(NULL);
 }
 
-/* The body runs from the line after `{` to a line that holds only `}`, `};` or
- * `},`, or, when text follows `{` on its line, to the `}` that closes it there.
- * Sets *end just past that `}`. */
+/* A line that ends a script body: `}`, then only the `}`, `,` and `;` that
+ * close what holds the block, as in `};`, `},`, `} },` or `}};`. */
+static bool is_closing_line(StrView trimmed)
+{
+	if (!sv_starts(trimmed, SV("}"))) {
+		return false;
+	}
+	for (usize i = 1; i < trimmed.len; ++i) {
+		if (!strchr("},; \t", trimmed.data[i])) {
+			return false;
+		}
+	}
+	return true;
+}
+
+/* The body runs from the line after `{` to a closing line (is_closing_line), or,
+ * when text follows `{` on its line, to the `}` that closes it there. Sets *end
+ * just past that `}`. */
 static Result read_script_body(
 	const ScriptScan *s, const char *script, const char *brace, StrView **lines, usize *count,
 	const char **end
@@ -520,7 +589,7 @@ static Result read_script_body(
 		usize		len		= nl ? (usize)(nl - line) : strlen(line);
 		StrView		sv		= sv_new(line, len);
 		StrView		trimmed = sv_trim(sv);
-		if (sv_eq(trimmed, SV("}")) || sv_eq(trimmed, SV("};")) || sv_eq(trimmed, SV("},"))) {
+		if (is_closing_line(trimmed)) {
 			*end = trimmed.data + 1;
 			return Ok(NULL);
 		}
@@ -533,7 +602,7 @@ static Result read_script_body(
 		(*lines)[(*count)++] = sv;
 		line				 = nl ? nl + 1 : line + len;
 	}
-	return script_error(s, script, "script body has no closing line ('}', '};' or '},')");
+	return script_error(s, script, "script body has no closing line ('}', '};', '},' or '} },')");
 }
 
 // The longest run of leading whitespace that every non-blank line shares.
@@ -1097,8 +1166,10 @@ static Result preprocess_into(FILE *out, const char *source_name, const char *te
 	if (!pp.project_name) {
 		return Err(ERR_NO_PROJECT, source_name);
 	}
+	Try(check_action_refs(&pp));
 
 	attach_header(out);
+	declare_actions(out, &pp);
 	write_expanded(out, &pp, body, size);
 	attach_entrypoint(out, &pp);
 	return Ok(NULL);

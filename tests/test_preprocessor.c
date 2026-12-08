@@ -626,7 +626,10 @@ TEST(Preprocessor, action_options_and_doc)
 		") {\n"
 		"\tpython3 gen.py\n"
 		"};\n"
+		"Action fetch = script { true };\n"
 		"Project P = { };\n",
+		// Declared first, so `after:` may name one declared below.
+		"extern Action gen;\nextern Action fetch;\n",
 		"    .name = \"gen\",\n"
 		"    .doc = \"Generate C bindings from the schema\",\n"
 		"    .run = \"python3 gen.py\\n\",\n"
@@ -659,6 +662,27 @@ TEST(Preprocessor, inline_scripts_in_hooks)
 		"\t    NULL\n"
 		"\t},",
 		"static Action *nour_actions[] = { NULL };"
+	);
+}
+
+TEST(Preprocessor, script_body_closes_on_a_line_that_also_closes_its_list)
+{
+	ASSERT_PREPROCESS(
+		"Executable app = {\n"
+		"\t.root = \"main.c\",\n"
+		"\t.after = { script {\n"
+		"\t\tstrip {out}\n"
+		"\t} },\n"
+		"};\n"
+		"Project P = { .targets = { &app } };\n",
+		".after = (Action*[]){ &(Action){ .run = \"strip {out}\\n\" } , NULL },\n};"
+	);
+	ASSERT_PREPROCESS(
+		"Executable app = { .root = \"main.c\", .before = { script {\n"
+		"\techo hi\n"
+		"}}};\n"
+		"Project P = { .targets = { &app } };\n",
+		".before = (Action*[]){ &(Action){ .run = \"echo hi\\n\" }, NULL },\n};"
 	);
 }
 
@@ -701,6 +725,10 @@ TEST(Preprocessor, malformed_script_headers_name_their_line)
 	expect_manifest_error(
 		"Project P = { };\nAction a = script(in: \"a\", \"b\") { true };\n",
 		"at line 2: option 'in' takes one folder"
+	);
+	expect_manifest_error(
+		"Project P = { };\nAction a = script(after: b) { true };\n",
+		"at line 2: 'after: b' names no action"
 	);
 	expect_manifest_error(
 		"Project P = { };\nAction a = script {\n\ttrue\n",

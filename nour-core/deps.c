@@ -494,29 +494,6 @@ Result deps_collect_transitive(
 
 /* ─── System libraries ─── */
 
-// execv does not search PATH, so a bare name is looked up here. NULL when it is
-// not found: execv would otherwise run a file of that name in the current directory.
-static const char *find_program(Arena *a, const char *name)
-{
-	if (strchr(name, '/')) {
-		return name;
-	}
-	const char *path = getenv("PATH");
-	if (!path) {
-		return NULL;
-	}
-	StrView rest = sv_fromc(path);
-	for (bool more = true; more;) {
-		StrView dir;
-		more = sv_split(rest, ':', &dir, &rest);
-		const char *candidate = rnstr_path(a, dir.len ? rnstr_sv_dup(a, dir) : ".", name, NULL);
-		if (fs_is_executable(candidate)) {
-			return candidate;
-		}
-	}
-	return NULL;
-}
-
 // pkg-config escapes its output for a shell (`-I/My\ Libs`, `-DNAME=\"x\"`), so
 // it is split as a shell would: backslash escapes, single and double quotes.
 static const char **split_words(Arena *a, const char *text)
@@ -577,7 +554,7 @@ static Result pkg_config(
 	const char *name = (env_program && env_program[0]) ? env_program : "pkg-config";
 	// Cross setups put arguments in PKG_CONFIG, such as "pkgconf --define-prefix".
 	const char **command = split_words(a, name);
-	const char	*program = command[0] ? find_program(a, command[0]) : NULL;
+	const char	*program = command[0] ? fs_find_program(a, command[0]) : NULL;
 	if (!program) {
 		return Err(ERR_PKG_CONFIG_START, name, module, target);
 	}

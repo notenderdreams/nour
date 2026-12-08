@@ -224,6 +224,7 @@ static void target_end(const char *target, const CachedObjects *objects, const c
 }
 
 typedef struct {
+	const Project *proj;
 	const char	  *cc;
 	const char	  *compiler_id;
 	const char	  *project_dir; // absolute
@@ -237,6 +238,7 @@ static void build_env_init(
 	BuildEnv *env, const Project *proj, const char *project_dir, const char *profile,
 	const char *compiler_id
 ) {
+	env->proj = proj;
 	env->cc = (proj->cc && proj->cc[0]) ? proj->cc : "cc";
 	env->compiler_id = compiler_id;
 	env->project_dir = project_dir;
@@ -988,6 +990,7 @@ static const char *target_artifact(Arena *a, const BuildEnv *env, const Target *
 static ActionScope action_scope(Arena *a, const BuildEnv *env, const Target *t, bool after)
 {
 	return (ActionScope){
+		.proj		 = env->proj,
 		.project_dir = env->project_dir,
 		.profile	 = env->profile,
 		.out_dir	 = rnstr_path(a, env->project_dir, env->out_dir, NULL),
@@ -1002,31 +1005,35 @@ static ActionOptions action_options(void)
 	return (ActionOptions){.events = build_events};
 }
 
-/* The before actions of every target in `targets`, in plan order, run before
- * anything is planned: sources they generate exist when sources are looked up. */
-static Result run_before_actions(Arena *a, const BuildEnv *env, Target *const *targets, usize count)
-{
-	ActionQueue queue = {0};
+/* Runs the before actions of every target in `targets`, in plan order, before
+ * anything is planned: sources they generate exist when sources are looked up.
+ * `queue` remembers them, so each action runs once in the build. */
+static Result run_before_actions(
+	Arena *a, const BuildEnv *env, Target *const *targets, usize count, ActionQueue *queue
+) {
 	for (usize i = 0; i < count; ++i) {
 		Action **before, **after;
 		target_hooks(targets[i], &before, &after);
 		ActionScope scope = action_scope(a, env, targets[i], false);
 		for (; before && *before; ++before) {
-			Try(action_queue_push(a, &queue, *before, &scope));
+			Try(action_queue_push(a, queue, *before, &scope));
 		}
 	}
 	ActionOptions opts = action_options();
-	return action_queue_run(&queue, &opts);
+	return action_queue_run(queue, &opts);
 }
 
 // A target's after actions, once its artifact was built rather than kept.
-static Result run_after_actions(Arena *a, const BuildEnv *env, const Target *t)
+static Result run_after_actions(Arena *a, const BuildEnv *env, const Target *t, ActionQueue *queue)
 {
 	Action **before, **after;
 	target_hooks(t, &before, &after);
 	ActionScope scope = action_scope(a, env, t, true);
+	for (; after && *after; ++after) {
+		Try(action_queue_push(a, queue, *after, &scope));
+	}
 	ActionOptions opts = action_options();
-	return actions_run_hook(after, &scope, &opts);
+	return action_queue_run(queue, &opts);
 }
 
 /* ─── Tests ─── */
@@ -1307,10 +1314,10 @@ static Result plan_targets(
 }
 
 /* Archives and links planned executables and libraries, in order, each
- * followed by its after actions when `with_after` and it was built. */
-static Result
-finish_targets(Arena *a, const BuildEnv *env, PlannedTarget *planned, usize count, bool with_after)
-{
+ * followed by its after actions when `actions` is given and it was built. */
+static Result finish_targets(
+	Arena *a, const BuildEnv *env, PlannedTarget *planned, usize count, ActionQueue *actions
+) {
 	for (usize i = 0; i < count; ++i) {
 		PlannedTarget *pt = &planned[i];
 		if (pt->skipped) {
@@ -1322,8 +1329,8 @@ finish_targets(Arena *a, const BuildEnv *env, PlannedTarget *planned, usize coun
 		} else {
 			Try(finish_library(a, env, pt, &built));
 		}
-		if (built && with_after) {
-			Try(run_after_actions(a, env, pt->target));
+		if (built && actions) {
+			Try(run_after_actions(a, env, pt->target, actions));
 		}
 	}
 	return Ok(NULL);
@@ -1359,7 +1366,8 @@ Result build_target(
 
 	DepPlan plan = {0};
 	Try(deps_resolve(proj, target_name, &a, &plan));
-	Try(run_before_actions(&a, &env, plan.targets, plan.count));
+	ActionQueue actions = {0};
+	Try(run_before_actions(&a, &env, plan.targets, plan.count, &actions));
 	Try(check_prebuilt(&env, plan.targets, plan.count));
 	Try(resolve_system(&env, plan.targets, plan.count));
 
@@ -1369,7 +1377,7 @@ Result build_target(
 	CompilePool pool = compile_pool();
 	Try(plan_targets(&a, proj, &env, &pool, plan.targets, plan.count, planned));
 	Try(cache_compile(&a, &pool));
-	return finish_targets(&a, &env, planned, plan.count, true);
+	return finish_targets(&a, &env, planned, plan.count, &actions);
 }
 
 Result build_tests(
@@ -1430,13 +1438,14 @@ Result build_tests(
 	}
 	memcpy(order + num_libs, tests, num_selected * sizeof(*order));
 	usize count = num_libs + num_selected;
-	Try(run_before_actions(&a, &env, order, num_libs));
+	ActionQueue actions = {0};
+	Try(run_before_actions(&a, &env, order, num_libs, &actions));
 
 	PlannedTarget *planned = arena_alloc(&a, count * sizeof(*planned));
 	CompilePool pool = compile_pool();
 	Try(plan_targets(&a, proj, &env, &pool, order, count, planned));
 	Try(cache_compile(&a, &pool));
-	Try(finish_targets(&a, &env, planned, num_libs, false));
+	Try(finish_targets(&a, &env, planned, num_libs, NULL));
 	for (usize i = num_libs; i < count; ++i) {
 		Try(finish_test(&a, &env, &planned[i], out_arena, out));
 	}

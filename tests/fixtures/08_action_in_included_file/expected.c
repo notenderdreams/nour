@@ -118,6 +118,8 @@ struct Project {
 	Profile	  **profiles; // set by Nour to every Profile declared
 	Action	  **actions; // set by Nour to every Action declared
 };
+extern Action docs;
+extern Action publish;
 
 // ─────────────────── tools/actions.nour ───────────────────
 /// Build the docs

@@ -86,6 +86,10 @@ typedef enum {
 	ERR_ACTION_FAILED,
 	ERR_ACTION_NAME_TAKEN,
 	ERR_PLACEHOLDER_UNAVAILABLE,
+	ERR_ACTION_CYCLE,
+	ERR_ACTION_UNKNOWN,
+	ERR_INTERPRETER_NOT_FOUND,
+	ERR_EXE_UNKNOWN,
 	ERR_MAX,
 } ErrorCode;
 
@@ -177,6 +181,10 @@ __attribute__((unused)) static const char *const messages[] = {
 	[ERR_ACTION_NAME_TAKEN] = "action '%s' has the name of a nour command; rename it",
 	[ERR_PLACEHOLDER_UNAVAILABLE] =
 		"action '%s': {%s} is only available in a target's before and after hooks",
+	[ERR_ACTION_CYCLE] = "actions wait for each other in a cycle: %s",
+	[ERR_ACTION_UNKNOWN] = "in '%s' at line %d: 'after: %s' names no action",
+	[ERR_INTERPRETER_NOT_FOUND] = "action '%s': interpreter '%s' from its '#!' line is not on PATH",
+	[ERR_EXE_UNKNOWN] = "action '%s': {exe:%s} names no Executable",
 };
 
 #define error_messages messages
