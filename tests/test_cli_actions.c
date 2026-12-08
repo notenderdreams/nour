@@ -878,7 +878,28 @@ TEST(Actions, shebang_line_runs_the_body_with_that_interpreter)
 		"\topen(my $f, '>>', 'marker') or die;\n"
 		"\tprint $f \"perl $profile\\n\";\n"
 		"};\n"
-		"Executable app = {\n\t.root = \"main.c\",\n\t.before = { &gen },\n"
+		"Executable app = {\n\t.root = \"main.c\",\n\t.before = { &gen },\n};\n"
+		"Project P = {\n\t.targets = { &app },\n};\n"
+	);
+	write_test_file(td.path, "main.c", "int main(void) { return 0; }\n");
+
+	CliOutput out;
+	ASSERT_TRUE(run_cli(td.path, "build", &out));
+	ASSERT_EQ(out.exit_code, 0);
+	arena_scratch(a);
+	ASSERT_STR_EQ(marker(&a, td.path), "perl debug\n");
+}
+
+TEST(Actions, shebang_line_through_env_runs_an_after_action)
+{
+	arena_scratch(a);
+	if (!fs_find_program(&a, "python3")) {
+		return; // not every machine has it, and perl covers the `#!` path above
+	}
+	TMPDIR_AUTO(td);
+	write_test_file(
+		td.path, "project.nour",
+		"Executable app = {\n\t.root = \"main.c\",\n"
 		"\t.after = {\n"
 		"\t\tscript {\n"
 		"\t\t\t#!/usr/bin/env python3\n"
@@ -892,8 +913,7 @@ TEST(Actions, shebang_line_runs_the_body_with_that_interpreter)
 	CliOutput out;
 	ASSERT_TRUE(run_cli(td.path, "build", &out));
 	ASSERT_EQ(out.exit_code, 0);
-	arena_scratch(a);
-	ASSERT_STR_EQ(marker(&a, td.path), "perl debug\npython app\n");
+	ASSERT_STR_EQ(marker(&a, td.path), "python app\n");
 }
 
 TEST(Actions, missing_interpreter_fails_naming_it)
