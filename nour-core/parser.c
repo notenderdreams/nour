@@ -800,6 +800,11 @@ static Result parse_script(const ScriptScan *s, const char *start, ScriptSpan *s
 	StrView *lines = NULL;
 	usize	 count = 0;
 	Try(read_script_body(s, start, p, &lines, &count, &span->end));
+	// A `#!` line counts only as the body's first, wherever the body starts.
+	while (count && sv_empty(sv_trim(lines[0]))) {
+		lines++;
+		count--;
+	}
 
 	// `Action name = script ...` declares; anywhere else the block is a value.
 	const char *line_start = start;

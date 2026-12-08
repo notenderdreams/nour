@@ -722,6 +722,23 @@ TEST(Preprocessor, brace_lines_indented_deeper_than_script_are_body_text)
 	);
 }
 
+TEST(Preprocessor, leading_blank_lines_of_a_body_are_dropped)
+{
+	ASSERT_PREPROCESS(
+		"Action gen = script {\n"
+		"\n"
+		"\t\n"
+		"\t#!/usr/bin/env python3\n"
+		"\tprint(1)\n"
+		"};\n"
+		"Project P = { };\n",
+		"    .run =\n"
+		"        \"#!/usr/bin/env python3\\n\"\n"
+		"        \"print(1)\\n\",\n"
+		"};\n"
+	);
+}
+
 TEST(Preprocessor, one_line_target_with_an_inline_script)
 {
 	ASSERT_PREPROCESS(
