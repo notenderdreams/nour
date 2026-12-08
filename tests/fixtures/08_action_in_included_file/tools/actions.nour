@@ -1,0 +1,4 @@
+/// Build the docs
+Action docs = script(needs: "docs/*.md", makes: "out/", in: ".") {
+	pandoc docs/*.md -o out/index.html
+};

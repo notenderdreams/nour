@@ -792,6 +792,70 @@ TEST(CLI, profile_in_an_included_file_is_found)
 	ASSERT_STR_CONTAINS(out.stdout_str, "LEVEL=3");
 }
 
+TEST(CLI, project_with_actions_builds_without_running_them)
+{
+	TMPDIR_AUTO(td);
+	write_test_file(
+		td.path, "tools/actions.nour",
+		"/// Fetch the data\n"
+		"Action fetch = script(makes: \"data/\") {\n"
+		"\techo ran >> ../marker\n"
+		"};\n"
+	);
+	write_test_file(
+		td.path, "project.nour",
+		"#include \"tools/actions.nour\"\n"
+		"/// Generate code\n"
+		"Action gen = script(\n"
+		"\tneeds: \"schema/*.json\",\n"
+		"\tmakes: \"src/gen.c\",\n"
+		"\tonly:  debug, release,\n"
+		"\tafter: fetch,\n"
+		"\tin:    \"tools/\",\n"
+		"\tenv:   \"MODE={profile}\"\n"
+		") {\n"
+		"\techo \"$(pwd) ${MODE}\" >> marker\n"
+		"};\n"
+		"Executable app = {\n"
+		"\t.root = \"main.c\",\n"
+		"\t.before = { &gen, script { echo ran >> marker } },\n"
+		"\t.after = {\n"
+		"\t\tscript(only: release) {\n"
+		"\t\t\techo ran >> marker\n"
+		"\t\t},\n"
+		"\t},\n"
+		"};\n"
+		"Project P = {\n    .targets = { &app },\n};\n"
+	);
+	write_test_file(td.path, "main.c", "int main(void) { return 0; }\n");
+
+	CliOutput out;
+	ASSERT_TRUE(run_cli(td.path, "build", &out));
+	ASSERT_EQ(out.exit_code, 0);
+
+	arena_scratch(a);
+	ASSERT_FALSE(fs_file_exists(rnstr_path(&a, td.path, "marker", NULL)));
+}
+
+TEST(CLI, malformed_script_header_fails_naming_its_line)
+{
+	TMPDIR_AUTO(td);
+	write_test_file(
+		td.path, "project.nour",
+		"Executable app = { .root = \"main.c\" };\n"
+		"Action gen = script(neds: \"a.json\") {\n"
+		"\ttrue\n"
+		"};\n"
+		"Project P = { .targets = { &app } };\n"
+	);
+	write_test_file(td.path, "main.c", "int main(void) { return 0; }\n");
+
+	CliOutput out;
+	ASSERT_TRUE(run_cli(td.path, "build", &out));
+	ASSERT_TRUE(out.exit_code != 0);
+	ASSERT_STR_CONTAINS(out.stderr_str, "project.nour' at line 2: unknown option 'neds'");
+}
+
 TEST(CLI, system_library_flags_reach_every_compile_and_the_link)
 {
 	TMPDIR_AUTO(td);

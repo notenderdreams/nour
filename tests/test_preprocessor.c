@@ -143,7 +143,7 @@ TEST(Preprocessor, simple_executable)
 		"};\n",
 		".kind = T_EXECUTABLE,", ".name = \"app\",", "(const char*[]){ \"src/main.c\" , NULL }",
 		".name = \"SimpleProj\",", "(void*[]){ &app , NULL }",
-		"Project *nour_get_project(void) { SimpleProj.profiles = nour_profiles; return &SimpleProj; }"
+		"Project *nour_get_project(void) { SimpleProj.profiles = nour_profiles; SimpleProj.actions = nour_actions; return &SimpleProj; }"
 	);
 }
 
@@ -467,7 +467,7 @@ TEST(Preprocessor, include_nested_modules)
 	ASSERT_TRUE(
 		strstr(
 			buf,
-			"Project *nour_get_project(void) { NestedProj.profiles = nour_profiles; return &NestedProj; }"
+			"Project *nour_get_project(void) { NestedProj.profiles = nour_profiles; NestedProj.actions = nour_actions; return &NestedProj; }"
 		) != NULL
 	);
 }
@@ -578,4 +578,132 @@ TEST(Preprocessor, every_path_on_a_long_line_in_an_included_manifest_is_rewritte
 	ASSERT_STR_CONTAINS(content, "\"sub/f0.c\"");
 	ASSERT_STR_CONTAINS(content, "\"sub/f99.c\"");
 	ASSERT_TRUE(strstr(content, "\"f99.c\"") == NULL);
+}
+
+TEST(Preprocessor, action_is_named_and_found)
+{
+	ASSERT_PREPROCESS(
+		"Action hello = script { echo hi };\n"
+		"Project P = { };\n",
+		"Action hello = {\n    .name = \"hello\",\n    .run = \"echo hi\\n\",\n};\n",
+		"static Action *nour_actions[] = { &hello, NULL };", "P.actions = nour_actions;"
+	);
+}
+
+TEST(Preprocessor, script_body_keeps_shell_text_and_drops_common_indent)
+{
+	ASSERT_PREPROCESS(
+		"Action gen = script {\n"
+		"\tout=$(date +%s) && echo \"${HOME}\" | tr 'a' 'b'\n"
+		"\tcat <<EOF > notes\n"
+		"\t  path\\with\\backslash ?\?=\n"
+		"\n"
+		"\tEOF\n"
+		"};\n"
+		"Project P = { };\n",
+		"    .run =\n"
+		"        \"out=$(date +%s) && echo \\\"${HOME}\\\" | tr 'a' 'b'\\n\"\n"
+		"        \"cat <<EOF > notes\\n\"\n"
+		"        \"  path\\\\with\\\\backslash \\?\?=\\n\"\n"
+		"        \"\\n\"\n"
+		"        \"EOF\\n\",\n"
+		"};\n"
+	);
+}
+
+TEST(Preprocessor, action_options_and_doc)
+{
+	ASSERT_PREPROCESS(
+		"/// Generate C bindings\n"
+		"/// from the schema\n"
+		"Action gen = script(\n"
+		"\tneeds: \"schema/*.json\", \"tools/gen.py\",\n"
+		"\tmakes: \"src/gen.c\",\n"
+		"\tonly:  debug, release,\n"
+		"\tafter: fetch,\n"
+		"\tin:    \"tools/\",\n"
+		"\tenv:   \"A=1\", \"B={profile}\"\n"
+		") {\n"
+		"\tpython3 gen.py\n"
+		"};\n"
+		"Project P = { };\n",
+		"    .name = \"gen\",\n"
+		"    .doc = \"Generate C bindings from the schema\",\n"
+		"    .run = \"python3 gen.py\\n\",\n"
+		"    .needs = (const char*[]){ \"schema/*.json\", \"tools/gen.py\", NULL },\n"
+		"    .makes = (const char*[]){ \"src/gen.c\", NULL },\n"
+		"    .only = (const char*[]){ \"debug\", \"release\", NULL },\n"
+		"    .after = (Action*[]){ &fetch, NULL },\n"
+		"    .in = \"tools/\",\n"
+		"    .env = (const char*[]){ \"A=1\", \"B={profile}\", NULL },\n"
+		"};\n"
+	);
+}
+
+TEST(Preprocessor, inline_scripts_in_hooks)
+{
+	ASSERT_PREPROCESS(
+		"Executable app = {\n"
+		"\t.root = \"main.c\",\n"
+		"\t.before = { &gen, script { echo {a,b} } },\n"
+		"\t.after = {\n"
+		"\t\tscript(only: release) {\n"
+		"\t\t\tstrip {out}\n"
+		"\t\t},\n"
+		"\t},\n"
+		"};\n"
+		"Project P = { .targets = { &app } };\n",
+		".before = (Action*[]){ &gen, &(Action){ .run = \"echo {a,b}\\n\" } , NULL },",
+		".after = (Action*[]){\n"
+		"\t\t&(Action){ .run = \"strip {out}\\n\", .only = (const char*[]){ \"release\", NULL } },\n"
+		"\t    NULL\n"
+		"\t},",
+		"static Action *nour_actions[] = { NULL };"
+	);
+}
+
+TEST(Preprocessor, one_line_target_with_an_inline_script)
+{
+	ASSERT_PREPROCESS(
+		"Executable app = { .root = \"main.c\", .after = { script { echo a, b } } };\n"
+		"Project P = { .targets = { &app } };\n",
+		".after = (Action*[]){ &(Action){ .run = \"echo a, b\\n\" } , NULL }"
+	);
+}
+
+static void expect_manifest_error(const char *manifest, const char *message)
+{
+	char *out __attribute__((cleanup(tf_free_str))) = NULL;
+	Result res = preprocess_str(manifest, &out);
+	ASSERT_FALSE(res.ok);
+	ASSERT_STR_CONTAINS(res.error, message);
+	result_free(&res);
+}
+
+TEST(Preprocessor, malformed_script_headers_name_their_line)
+{
+	expect_manifest_error(
+		"Project P = { };\n\nAction a = script(needs: \"x\", nedes: \"y\") {\n\ttrue\n};\n",
+		"syntax error in '<memory>' at line 3: unknown option 'nedes'"
+	);
+	expect_manifest_error(
+		"Project P = { };\nAction a = script(\n\tneeds \"x\"\n) {\n\ttrue\n};\n",
+		"at line 3: missing ':' after 'needs'"
+	);
+	expect_manifest_error(
+		"Project P = { };\nAction a = script(needs: \"x\", makes \"y\") { true };\n",
+		"at line 2: missing ':' after 'makes'"
+	);
+	expect_manifest_error(
+		"Project P = { };\nAction a = script(after: \"b\") { true };\n",
+		"at line 2: option 'after' takes names, not '\"b\"'"
+	);
+	expect_manifest_error(
+		"Project P = { };\nAction a = script(in: \"a\", \"b\") { true };\n",
+		"at line 2: option 'in' takes one folder"
+	);
+	expect_manifest_error(
+		"Project P = { };\nAction a = script {\n\ttrue\n",
+		"at line 2: script body has no closing line"
+	);
 }
