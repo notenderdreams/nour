@@ -1,0 +1,20 @@
+Library util = {
+	.sources = { "util/*.c" },
+	.before  = { script { mkdir -p util/gen } },
+};
+
+Executable app = {
+	.root  = "main.c",
+	.deps  = { &util },
+	.after = {
+		script(only: release) {
+			strip {out}
+			codesign -s - {out}
+		},
+		script { echo built {target} },
+	},
+};
+
+Project Hooks = {
+	.targets = { &util, &app },
+};

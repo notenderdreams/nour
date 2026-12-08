@@ -1,3 +1,4 @@
+#include "parser.h"
 #include "index.h"
 #include "fs.h"
 #include "uri.h"
@@ -136,7 +137,9 @@ static bool scan_declaration(StrView text, usize start, usize end, Symbol *out)
 		return false;
 	}
 	usize brace = skip_spaces(text, eq + 1, end);
-	if (brace == end || text.data[brace] != '{') {
+	bool script = sv_eq_cstr(sv_fromc(kind->name), "Action") &&
+				  sv_starts(sv_sub(text, brace, end - brace), SV("script"));
+	if (brace == end || (text.data[brace] != '{' && !script)) {
 		return false;
 	}
 	*out = (Symbol){
@@ -183,6 +186,12 @@ typedef struct {
 	i64 open; // the declaration whose block is open, or -1
 	i32 depth;
 	bool in_comment;
+	// A `script(options) { body }` block, which is not manifest text.
+	bool in_options; // between its `(` and `)`
+	bool in_after; // ... in the names of `after:`
+	bool want_body; // its `{` is still to come
+	bool in_body; // a body of whole lines, until its closing line
+	usize indent; // of the line holding `script`
 } Scan;
 
 static void capture(Scan *sc, usize at, bool in_string, bool line_comment)
@@ -207,21 +216,128 @@ static void close_block(Scan *sc, usize end)
 	sc->open = -1;
 }
 
+static void push_reference(Scan *sc, StrView text, usize start, usize end)
+{
+	push_symbol(
+		&sc->syms, (Symbol){.role = SYM_REFERENCE,
+							.name = sv_sub(text, start, end - start),
+							.span = {start, end},
+							.file = -1}
+	);
+}
+
+// The one thing in a body that names a declaration is `{exe:name}`.
+static void scan_body(Scan *sc, StrView text, usize start, usize end)
+{
+	for (usize i = start; i + 5 < end; i++) {
+		if (sv_starts(sv_sub(text, i, end - i), SV("{exe:"))) {
+			usize name_end = skip_ident(text, i + 5, end);
+			if (name_end > i + 5 && name_end < end && text.data[name_end] == '}') {
+				push_reference(sc, text, i + 5, name_end);
+			}
+		}
+	}
+}
+
+// The script ends: so does the declaration of an Action that is one.
+static void end_script(Scan *sc, usize at)
+{
+	if (sc->depth == 0) {
+		close_block(sc, at);
+	}
+}
+
+/* The options between `(` and `)`, then the body's `{`, from `i`. Returns where
+ * the manifest's own text goes on, or `end` when the line is used up. */
+static usize scan_script(Scan *sc, StrView text, usize i, usize end)
+{
+	while (i < end && (sc->in_options || sc->want_body)) {
+		char ch = text.data[i];
+		if (sc->in_options && ch == '"') {
+			for (i++; i < end && text.data[i] != '"'; i++) {
+			}
+			i++;
+		} else if (sc->in_options && is_ident_char(ch)) {
+			usize word_end = skip_ident(text, i, end);
+			if (word_end < end && text.data[word_end] == ':') {
+				sc->in_after = sv_eq_cstr(sv_sub(text, i, word_end - i), "after");
+				word_end++;
+			} else if (sc->in_after) {
+				push_reference(sc, text, i, word_end);
+			}
+			i = word_end;
+		} else if (sc->in_options) {
+			if (ch == ')') {
+				sc->in_options = false;
+				sc->want_body = true;
+			}
+			i++;
+		} else if (ch == '{') {
+			sc->want_body = false;
+			usize rest = skip_spaces(text, i + 1, end);
+			if (rest == end) {
+				sc->in_body = true;
+				return end;
+			}
+			usize depth = 1, close = i + 1;
+			for (; close < end; close++) {
+				if (text.data[close] == '{') {
+					depth++;
+				} else if (text.data[close] == '}' && --depth == 0) {
+					break;
+				}
+			}
+			scan_body(sc, text, i + 1, close);
+			i = close < end ? close + 1 : end;
+			end_script(sc, i);
+		} else if (ch == ' ' || ch == '\t') {
+			i++;
+		} else {
+			sc->want_body = false; // not a script block after all
+		}
+	}
+	return i;
+}
+
+// Whether the word `script` that opens a block starts at `i`.
+static bool starts_script(StrView text, usize start, usize i, usize end)
+{
+	if (!sv_starts(sv_sub(text, i, end - i), SV("script")) ||
+		(i > start && is_ident_char(text.data[i - 1]))) {
+		return false;
+	}
+	usize after = skip_spaces(text, i + 6, end);
+	return after < end && (text.data[after] == '(' || text.data[after] == '{');
+}
+
 static void scan_line(Scan *sc, StrView text, usize start, usize end)
 {
 	capture(sc, start, false, false);
+	if (sc->in_body) {
+		StrView line = sv_trim(sv_sub(text, start, end - start));
+		if (!script_closing_line(line) || script_indent(text.data + start) > sc->indent) {
+			scan_body(sc, text, start, end);
+			capture(sc, end, true, false); // nothing to complete inside a body
+			return;
+		}
+		sc->in_body = false;
+		start = (usize)(line.data - text.data) + 1;
+		end_script(sc, start);
+	}
 	Symbol sym;
-	if (!sc->in_comment && scan_declaration(text, start, end, &sym)) {
+	bool code = !sc->in_comment && !sc->in_options && !sc->want_body;
+	if (code && scan_declaration(text, start, end, &sym)) {
 		// A missing brace above must not swallow this declaration.
 		close_block(sc, start > 0 ? start - 1 : 0);
 		sc->open = (i64)push_symbol(&sc->syms, sym);
 		sc->depth = 0;
-	} else if (!sc->in_comment && scan_include(text, start, end, &sym)) {
+	} else if (code && scan_include(text, start, end, &sym)) {
 		push_symbol(&sc->syms, sym);
 	}
 
 	bool in_string = false;
-	for (usize i = start; i < end; i++) {
+	usize from = sc->in_options || sc->want_body ? scan_script(sc, text, start, end) : start;
+	for (usize i = from; i < end; i++) {
 		capture(sc, i, in_string, false);
 		char ch = text.data[i];
 		char next = i + 1 < end ? text.data[i + 1] : '\0';
@@ -244,6 +360,13 @@ static void scan_line(Scan *sc, StrView text, usize start, usize end)
 		} else if (ch == '/' && next == '*') {
 			sc->in_comment = true;
 			i++;
+		} else if (ch == 's' && starts_script(text, start, i, end)) {
+			usize after = skip_spaces(text, i + 6, end);
+			sc->in_options = text.data[after] == '(';
+			sc->want_body = !sc->in_options;
+			sc->in_after = false;
+			sc->indent = script_indent(text.data + start);
+			i = scan_script(sc, text, after + (sc->in_options ? 1 : 0), end) - 1;
 		} else if (ch == '&' && (isalpha((u8)next) || next == '_')) {
 			usize name_end = skip_ident(text, i + 1, end);
 			push_symbol(

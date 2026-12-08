@@ -1,5 +1,6 @@
 #pragma once
 
+#include "str.h"
 #include "types.h"
 
 // Preprocesses manifest text; *output_str is malloc'd and the caller frees it.
@@ -26,3 +27,8 @@ typedef struct {
 Result preprocess_manifest(
 	const char *source_name, const char *text, const PreprocessOptions *opt, char **out_text
 );
+
+// Whether the trimmed line can close a `script { }` body: `}`, `};`, `},` or `} },`.
+bool script_closing_line(StrView trimmed);
+// The width of the whitespace that starts `line`; a body closes no deeper than its `script`.
+usize script_indent(const char *line);

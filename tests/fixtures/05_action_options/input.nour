@@ -1,0 +1,27 @@
+/// Download the latest API schema
+Action fetch_schema = script(makes: "schema/") {
+	curl -sL https://example.com/schema.tar.gz | tar -xz -C schema/
+};
+
+/// Generate C bindings from the API schema
+Action gen_bindings = script(
+	needs: "schema/*.json", "tools/gen.py",
+	makes: "src/gen/bindings.c", "src/gen/bindings.h",
+	only:  debug, release,
+	after: fetch_schema,
+	in:    "tools/",
+	env:   "PYTHONHASHSEED=0", "GEN_MODE={profile}"
+) {
+	#!python3
+	import gen
+	gen.run("../schema", "../src/gen")
+};
+
+Executable app = {
+	.sources = { "src/*.c", "src/gen/*.c" },
+	.before  = { &gen_bindings },
+};
+
+Project Api = {
+	.targets = { &app },
+};

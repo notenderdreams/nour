@@ -882,6 +882,25 @@ TEST(CLI, profile_in_an_included_file_is_found)
 	ASSERT_STR_CONTAINS(out.stdout_str, "LEVEL=3");
 }
 
+TEST(CLI, malformed_script_header_fails_naming_its_line)
+{
+	TMPDIR_AUTO(td);
+	write_test_file(
+		td.path, "project.nour",
+		"Executable app = { .root = \"main.c\" };\n"
+		"Action gen = script(neds: \"a.json\") {\n"
+		"\ttrue\n"
+		"};\n"
+		"Project P = { .targets = { &app } };\n"
+	);
+	write_test_file(td.path, "main.c", "int main(void) { return 0; }\n");
+
+	CliOutput out;
+	ASSERT_TRUE(run_cli(td.path, "build", &out));
+	ASSERT_TRUE(out.exit_code != 0);
+	ASSERT_STR_CONTAINS(out.stderr_str, "project.nour' at line 2: unknown option 'neds'");
+}
+
 TEST(CLI, system_library_flags_reach_every_compile_and_the_link)
 {
 	TMPDIR_AUTO(td);

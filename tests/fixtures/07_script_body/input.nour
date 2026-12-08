@@ -1,0 +1,19 @@
+Action report = script {
+	stamp="$(date -u +%Y-%m-%d)"
+	echo "built on ${stamp} for '${USER:-nobody}'" | tee build.log
+	printf 'a\tb\\n' > tabs.txt
+	for f in src/*.c; do
+		if grep -q "TODO" "$f"; then
+			echo "todo in $f"
+		fi
+	done
+	cat <<'EOF' > notes.md
+	# Notes
+	  indented line with {braces} and "quotes" and a \ backslash
+
+	EOF
+};
+
+Project Body = {
+	.targets = { },
+};

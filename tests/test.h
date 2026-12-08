@@ -57,11 +57,29 @@ static inline void tf_free_str(char **p)
 	}
 }
 
+// Removes `#line` markers in place: assertions about the code
+// itself must not depend on which manifest lines it maps to.
+static inline void drop_line_markers(char *s)
+{
+	char *out = s;
+	for (char *line = s; *line;) {
+		char *nl = strchr(line, '\n');
+		usize len = nl ? (usize)(nl - line) + 1 : strlen(line);
+		if (strncmp(line, "#line ", 6) != 0) {
+			memmove(out, line, len);
+			out += len;
+		}
+		line += len;
+	}
+	*out = '\0';
+}
+
 #define ASSERT_PREPROCESS(input_code, ...)                       \
 	do {                                                         \
 		char *_out __attribute__((cleanup(tf_free_str))) = NULL; \
 		ASSERT_RESULT_OK(preprocess_str((input_code), &_out));   \
 		ASSERT_NOT_NULL(_out);                                   \
+		drop_line_markers(_out);                                 \
 		const char *_needles[] = {__VA_ARGS__, NULL};            \
 		for (i32 _i = 0; _needles[_i]; ++_i) {                   \
 			ASSERT_STR_CONTAINS(_out, _needles[_i]);             \

@@ -8,10 +8,12 @@
 bool fs_file_exists(const char *path);
 bool fs_dir_exists(const char *path);
 // A regular file we may run.
-bool   fs_is_executable(const char *path);
-Result fs_create_dir(const char *path);
-Result fs_write_file(const char *path, const char *content);
-Result fs_remove_dir(const char *path);
+bool fs_is_executable(const char *path);
+// `name` looked up on PATH as a shell would, or as given when it holds a '/'; NULL if not found.
+const char *fs_find_program(Arena *a, const char *name);
+Result		fs_create_dir(const char *path);
+Result		fs_write_file(const char *path, const char *content);
+Result		fs_remove_dir(const char *path);
 
 bool fs_file_nonempty(const char *path);
 bool fs_mtime(const char *path, struct timespec *out);
@@ -50,3 +52,7 @@ Result fs_make_temp_dir(Arena *a, const char *prefix, const char **out);
 
 // Names in a directory, sorted, without "." and "..". A missing directory is empty.
 Result fs_list_dir(Arena *a, const char *path, const char ***out_names, usize *out_count);
+// Paths matching a shell pattern, sorted. No match is empty.
+Result fs_glob(Arena *a, const char *pattern, const char ***out_paths, usize *out_count);
+// `path` as a pattern for fs_glob that matches only itself.
+const char *fs_glob_escape(Arena *a, const char *path);

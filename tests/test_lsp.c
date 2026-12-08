@@ -5,6 +5,7 @@
 #include "json.h"
 #include "lsp.h"
 #include "schema.h"
+#include "index.h"
 
 #include <stddef.h>
 #include <string.h>
@@ -940,7 +941,7 @@ TEST(Lsp, completes_kinds_at_the_top_level)
 	session_up(&s, &a);
 
 	const JsonValue *r = complete(&s, &a, "file:///p/project.nour", "Module core = {\n};\n\nExe|");
-	ASSERT_EQ(item_count(r), 6);
+	ASSERT_EQ(item_count(r), 7);
 	ASSERT_NOT_NULL(item(r, "Executable"));
 	ASSERT_NOT_NULL(item(r, "Library"));
 	ASSERT_NOT_NULL(item(r, "Module"));
@@ -1056,12 +1057,14 @@ static const PublicField executable_public[] = {
 	PF(Executable, root),	 PF(Executable, sources), PF(Executable, includes),
 	PF(Executable, defines), PF(Executable, mods),	  PF(Executable, cflags),
 	PF(Executable, ldflags), PF(Executable, system),  PF(Executable, deps),
+	PF(Executable, before),	 PF(Executable, after),
 };
 static const PublicField library_public[] = {
 	PF(Library, type),	   PF(Library, path),			PF(Library, sources),
 	PF(Library, includes), PF(Library, mods),			PF(Library, public_includes),
 	PF(Library, defines),  PF(Library, public_defines), PF(Library, cflags),
 	PF(Library, ldflags),  PF(Library, system),			PF(Library, deps),
+	PF(Library, before),   PF(Library, after),
 };
 static const PublicField module_public[] = {
 	PF(Module, sources),
@@ -1091,9 +1094,13 @@ typedef struct {
 #define PK(Kind, arr) {#Kind, arr, sizeof(arr) / sizeof(arr[0])}
 
 static const PublicKind public_kinds[] = {
-	PK(Executable, executable_public), PK(Library, library_public),
-	PK(Module, module_public),		   PK(Test, test_public),
-	PK(Profile, profile_public),	   PK(Project, project_public),
+	PK(Executable, executable_public),
+	PK(Library, library_public),
+	PK(Module, module_public),
+	PK(Test, test_public),
+	PK(Profile, profile_public),
+	PK(Project, project_public),
+	{"Action", NULL, 0}, // written as script(), not as fields
 };
 
 TEST(Lsp, schema_table_matches_include_nour_h)
@@ -1525,4 +1532,69 @@ TEST(Lsp, a_file_included_by_two_spellings_is_counted_once)
 	const JsonValue *there = edits_for(edit, rnstr_sprintf(&a, "file://%s/core/mod.nour", td.path));
 	ASSERT_TRUE(json_is(there, JSON_ARRAY));
 	EXPECT_EQ(there->arr.len, 2);
+}
+
+/* ─── Actions ─── */
+
+#define SCRIPTS                             \
+	"Action fetch = script {\n"             \
+	"\ttrue && echo \"{\" &bg\n"            \
+	"};\n"                                  \
+	"Action gen = script(after: fetch) {\n" \
+	"\tcp {exe:app} out/\n"                 \
+	"};\n"                                  \
+	"Executable app = {\n"                  \
+	"\t.before = { &fetch },\n"             \
+	"\t.after = { script { strip x } },\n"  \
+	"};\n"
+
+// Shell text is not manifest text: only `after:` and `{exe:}` in it name anything.
+TEST(Lsp, script_blocks_are_indexed_for_their_names_only)
+{
+	arena_scratch(a);
+	IndexFile f = index_scan(&a, sv_fromc(SCRIPTS "Project P = { .targets = { &app } };\n"));
+
+	StrView got = sv_fromc("");
+	strbuf_open(&a);
+	for (usize i = 0; i < f.n_syms; i++) {
+		strbuf_printf(
+			&a, "%c%.*s ", f.syms[i].role == SYM_DECLARATION ? '+' : '&', (int)f.syms[i].name.len,
+			f.syms[i].name.data
+		);
+	}
+	got = sv_fromc(strbuf_finish(&a));
+	ASSERT_STR_EQ(got.data, "+fetch +gen &fetch &app +app &fetch +P &app ");
+}
+
+TEST(LspDiagnostics, an_error_after_a_script_block_is_on_its_own_line)
+{
+	TMPDIR_AUTO(td);
+	arena_scratch(a);
+	LspSession s __attribute__((cleanup(lsp_session_free)));
+	lsp_session_init(&s);
+	session_up(&s, &a);
+	const char *uri = file_uri(&a, td.path, "project.nour");
+	open_doc(
+		&s, &a, uri, 1,
+		"Action gen = script {\n\techo one\n\techo two\n};\n"
+		"Executable app = {\n\t.srcs = { \"m.c\" },\n\t.after = {\n\t\tscript {\n\t\t\techo\n"
+		"\t\t},\n\t},\n\t.bogus = 1,\n};\n" APP_PROJECT
+	);
+
+	Published p = idle(&s, &a);
+	const JsonValue *d = diagnostics_for(&p, uri);
+	ASSERT_NOT_NULL(d);
+	ASSERT_EQ(d->arr.len, 2);
+	ASSERT_EQ(diag_num(d, 0, "range.start.line"), 5);
+	ASSERT_EQ(diag_num(d, 1, "range.start.line"), 11);
+}
+
+TEST(LspDiagnostics, a_script_mistake_is_reported_on_its_line_alone)
+{
+	expect_preprocessor_error(
+		"Executable app = {\n};\nAction a = script(bad: x) {\n\techo\n};\n", 2, "unknown option"
+	);
+	expect_preprocessor_error(
+		"Executable app = {\n};\nAction a = script(after: nope) {\n\techo\n};\n", 2, "nope"
+	);
 }

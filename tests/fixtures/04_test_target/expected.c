@@ -10,6 +10,7 @@ typedef struct Project	  Project;
 typedef struct Module	  Module;
 typedef struct Test		  Test;
 typedef struct Profile	  Profile;
+typedef struct Action	  Action;
 
 typedef enum {
 	T_EXECUTABLE,
@@ -46,6 +47,8 @@ struct Executable {
 	const char **ldflags;
 	const char **system; // pkg-config modules, such as "zlib >= 1.2"
 	void	   **deps;
+	Action	   **before; // run before the target builds
+	Action	   **after; // run after the target links
 };
 
 struct Library {
@@ -63,6 +66,8 @@ struct Library {
 	const char **ldflags;
 	const char **system; // pkg-config modules, such as "zlib >= 1.2"
 	void	   **deps;
+	Action	   **before; // run before the target builds
+	Action	   **after; // run after the target links
 };
 
 // Each source matched by `sources` builds into its own test binary.
@@ -89,6 +94,20 @@ struct Profile {
 	const char **defines;
 };
 
+// A step of shell (or of the program named by a `#!` first line), written in
+// the manifest as `Action name = script(options) { body };`.
+struct Action {
+	const char	*name;
+	const char	*doc; // the `///` comment above the declaration
+	const char	*run; // the body
+	const char **needs; // files it reads: it reruns when they change
+	const char **makes; // files it writes: it reruns when one is missing
+	const char **only; // profiles it runs in; every one when NULL
+	Action	   **after; // actions that run first
+	const char	*in; // folder it runs in; the project root when NULL
+	const char **env; // "NAME=value" pairs set for it alone
+};
+
 struct Project {
 	const char *name;
 	const char *version;
@@ -97,6 +116,7 @@ struct Project {
 	void	  **targets;
 	void	  **tests;
 	Profile	  **profiles; // set by Nour to every Profile declared
+	Action	  **actions; // set by Nour to every Action declared
 };
 
 // ─────────────────── input.nour ───────────────────
@@ -128,4 +148,5 @@ Project TestProject = {
 
 // ─────────────────── Entrypoint ───────────────────
 static Profile *nour_profiles[] = { NULL };
-Project *nour_get_project(void) { TestProject.profiles = nour_profiles; return &TestProject; }
+static Action *nour_actions[] = { NULL };
+Project *nour_get_project(void) { TestProject.profiles = nour_profiles; TestProject.actions = nour_actions; return &TestProject; }

@@ -24,6 +24,9 @@ static const SchemaField module_fields[] = {
 	FIELD(Module, mods, "Module list", "Further modules compiled in with this one."),
 };
 
+#define DOC_BEFORE "Actions run before the target builds."
+#define DOC_AFTER  "Actions run after the target links."
+
 static const SchemaField executable_fields[] = {
 	FIELD(Executable, root, "string", "The file with main(). Defaults to src/main.c, then main.c."),
 	FIELD(Executable, sources, "string list", DOC_SOURCES),
@@ -34,6 +37,8 @@ static const SchemaField executable_fields[] = {
 	FIELD(Executable, ldflags, "string list", DOC_LDFLAGS),
 	FIELD(Executable, system, "string list", DOC_SYSTEM),
 	FIELD(Executable, deps, "target list", "Libraries to link."),
+	FIELD(Executable, before, "Action list", DOC_BEFORE),
+	FIELD(Executable, after, "Action list", DOC_AFTER),
 };
 
 static const SchemaField library_fields[] = {
@@ -58,6 +63,8 @@ static const SchemaField library_fields[] = {
 	FIELD(Library, ldflags, "string list", DOC_LDFLAGS),
 	FIELD(Library, system, "string list", DOC_SYSTEM),
 	FIELD(Library, deps, "target list", "Libraries this library depends on."),
+	FIELD(Library, before, "Action list", DOC_BEFORE),
+	FIELD(Library, after, "Action list", DOC_AFTER),
 };
 
 static const SchemaField test_fields[] = {
@@ -115,6 +122,10 @@ static const SchemaKind kinds[] = {
 	 "Flags for a whole build, chosen by name with --profile. A profile named debug or release "
 	 "replaces the built-in flags for that name.",
 	 profile_fields, COUNT(profile_fields)},
+	{"Action",
+	 "A step of shell, or of the program its #! line names, written as "
+	 "script(options) { body }. Options: needs, makes, only, after, in and env.",
+	 NULL, 0},
 	{"Project", "The project: its version, compiler, build directory, targets and tests.",
 	 project_fields, COUNT(project_fields)},
 };
