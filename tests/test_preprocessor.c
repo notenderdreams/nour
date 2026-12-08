@@ -739,6 +739,21 @@ TEST(Preprocessor, leading_blank_lines_of_a_body_are_dropped)
 	);
 }
 
+TEST(Preprocessor, array_cast_follows_the_field_name_not_the_values)
+{
+	ASSERT_PREPROCESS(
+		"Executable app = {\n"
+		"\t.sources = { \"src/config.after.c\", \"src/x.deps.c\" },\n"
+		"\t.includes = {\n"
+		"\t\t\"gen/.before\", \"gen/.mods\",\n"
+		"\t},\n"
+		"};\n"
+		"Project P = { .targets = { &app } };\n",
+		".sources = (const char*[]){ \"src/config.after.c\", \"src/x.deps.c\" , NULL },",
+		".includes = (const char*[]){"
+	);
+}
+
 TEST(Preprocessor, one_line_target_with_an_inline_script)
 {
 	ASSERT_PREPROCESS(

@@ -957,22 +957,30 @@ static bool handle_declaration(Preprocessor *pp, const char *line, Result *err)
 	return true;
 }
 
+// Whether the trimmed `line` starts with the field `name`, such as `.deps`, and not a longer one.
+static bool is_field(StrView line, StrView name)
+{
+	StrView trimmed = sv_trim(line);
+	return sv_starts(trimmed, name) &&
+		   (trimmed.len == name.len || !is_ident_char(trimmed.data[name.len]));
+}
+
 static const char *get_array_cast(StrView line)
 {
-	if (sv_contains(line, SV(".targets")) || sv_contains(line, SV(".tests")) ||
-		sv_contains(line, SV(".deps")))
+	if (is_field(line, SV(".targets")) || is_field(line, SV(".tests")) ||
+		is_field(line, SV(".deps")))
 		return "(void*[])";
-	if (sv_contains(line, SV(".before")) || sv_contains(line, SV(".after")))
+	if (is_field(line, SV(".before")) || is_field(line, SV(".after")))
 		return "(Action*[])";
-	if (sv_contains(line, SV(".mods")))
+	if (is_field(line, SV(".mods")))
 		return "(Module*[])";
 	return "(const char*[])";
 }
 
 static bool is_path_field(StrView line)
 {
-	return sv_contains(line, SV(".sources")) || sv_contains(line, SV(".includes")) ||
-		   sv_contains(line, SV(".public_includes"));
+	return is_field(line, SV(".sources")) || is_field(line, SV(".includes")) ||
+		   is_field(line, SV(".public_includes"));
 }
 
 /* The first `}` outside a string and before a `//` comment. With `last_ch`,
