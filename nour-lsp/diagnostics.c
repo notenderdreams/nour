@@ -262,59 +262,122 @@ static bool parse_line_marker(Arena *a, StrView line, u32 *line_no, const char *
 }
 
 /* Byte `col` of `gen`, which is `src` with text inserted, as a byte of `src`:
- * a column inside inserted text moves to the source text after it. Also says
- * how many bytes of `src` the whole of `gen` holds in order. */
-static u32 source_col(StrView gen, StrView src, u32 col, usize *matched)
+ * a column inside inserted text moves to the source text after it. Says
+ * whether `gen` holds all of `src` in order, so the answer can be trusted. */
+static bool source_col(StrView gen, StrView src, u32 col, u32 *out)
 {
 	usize j = 0;
 	u32 at = 0;
 	for (usize i = 0; i < gen.len; i++) {
-		if (i == col)
+		if (i == col) {
 			at = (u32)j;
-		if (j < src.len && gen.data[i] == src.data[j])
+		}
+		if (j < src.len && gen.data[i] == src.data[j]) {
 			j++;
+		}
 	}
-	if (col >= gen.len)
+	if (col >= gen.len) {
 		at = (u32)j;
-	*matched = j;
-	return at;
+	}
+	*out = at;
+	return j == src.len;
 }
 
-/* Maps `*col`, which the compiler counts on a generated line it read as
- * zero-based `line` of `path`, to a byte of `src`, that manifest line. Lines
- * the preprocessor added also count as that line until a `#line` marker
- * corrects the count, so the line holding most of `src` is the one it came
- * from. A one-line declaration split over several lines has no single answer. */
-static bool
-map_column(Arena *a, const char *generated, const char *path, u32 line, StrView src, u32 *col)
+// The identifier of `text` that holds byte `col`, empty when none does.
+static StrView word_at(StrView text, usize col, usize *start)
+{
+	*start = col;
+	if (col >= text.len || !is_ident_char(text.data[col])) {
+		return sv_new(text.data, 0);
+	}
+	usize end = col;
+	while (*start > 0 && is_ident_char(text.data[*start - 1])) {
+		(*start)--;
+	}
+	while (end < text.len && is_ident_char(text.data[end])) {
+		end++;
+	}
+	return sv_sub(text, *start, end - *start);
+}
+
+// Whether `word` stands as a whole identifier exactly once in `text`, and where.
+static bool find_word_once(StrView text, StrView word, usize *at)
+{
+	usize found = 0;
+	for (usize i = 0; i + word.len <= text.len; i++) {
+		bool whole = (i == 0 || !is_ident_char(text.data[i - 1])) &&
+					 (i + word.len == text.len || !is_ident_char(text.data[i + word.len]));
+		if (whole && memcmp(text.data + i, word.data, word.len) == 0) {
+			*at = i;
+			found++;
+		}
+	}
+	return found == 1;
+}
+
+/* Where `message` quotes `word` as `'word'`, or its length when it does not.
+ * Compilers quote the name an error is about first. */
+static usize quoted_at(const char *message, StrView word)
+{
+	for (const char *p = message; word.len && (p = strchr(p, '\'')); p++) {
+		if (strncmp(p + 1, word.data, word.len) == 0 && p[word.len + 1] == '\'') {
+			return (usize)(p - message);
+		}
+	}
+	return strlen(message);
+}
+
+/* Maps `d->col`, which the compiler counts on a generated line it read as
+ * `d->line` of `d->path`, to a byte of `src`, that manifest line. Lines the
+ * preprocessor added count as that line until a `#line` marker corrects the
+ * count, and a one-line declaration becomes one generated line per field, so
+ * several generated lines can claim the column. One that holds all of `src`
+ * maps it by position; a field cut from `src` maps it by the identifier there,
+ * when `src` holds that identifier once. The line whose identifier the message
+ * quotes first is the one meant; when that is no single line, or its column
+ * cannot be mapped, no column is trusted. */
+static bool map_column(Arena *a, const char *generated, const Diag *d, StrView src, u32 *col)
 {
 	const char *at_path = NULL;
 	u32 at_line = 0; // one-based, as the compiler counts
-	usize best = 0;
-	u32 best_col = 0;
-	bool tie = false;
+	bool found = false, trusted = false;
+	u32 best = 0;
+	usize best_quote = 0;
 	for (const char *p = generated; *p;) {
 		const char *nl = strchr(p, '\n');
 		StrView l = sv_new(p, nl ? (usize)(nl - p) : strlen(p));
 		p += l.len + (nl ? 1 : 0);
-		if (parse_line_marker(a, l, &at_line, &at_path))
+		if (parse_line_marker(a, l, &at_line, &at_path)) {
 			continue;
-		if (at_path && at_line == line + 1 && strcmp(at_path, path) == 0) {
-			usize matched;
-			u32 mapped = source_col(l, src, *col, &matched);
-			if (matched > best) {
-				best = matched;
-				best_col = mapped;
-				tie = false;
-			} else if (matched == best) {
-				tie = true;
-			}
 		}
+		bool claims = at_path && at_line == d->line + 1 && strcmp(at_path, d->path) == 0;
 		at_line++;
+		if (!claims) {
+			continue;
+		}
+
+		u32 mapped;
+		usize	word_start, src_at;
+		StrView word = word_at(l, d->col, &word_start);
+		bool	ok = source_col(l, src, d->col, &mapped);
+		if (!ok && word.len && find_word_once(src, word, &src_at)) {
+			mapped = (u32)(src_at + (d->col - word_start));
+			ok = true;
+		}
+		usize quote = quoted_at(d->message, word);
+		if (!found || quote < best_quote) {
+			best = mapped;
+			best_quote = quote;
+			trusted = ok;
+		} else if (quote == best_quote && (!ok || mapped != best)) {
+			trusted = false;
+		}
+		found = true;
 	}
-	if (best == 0 || tie)
+	if (!trusted) {
 		return false;
-	*col = best_col;
+	}
+	*col = best;
 	return true;
 }
 
@@ -323,12 +386,14 @@ static void map_columns(Check *c, const char *generated)
 	for (usize i = 0; i < c->n_diags; i++) {
 		Diag *d = &c->diags[i];
 		const CheckedFile *file = find_file(c, d->path);
-		if (!file)
+		if (!file) {
 			continue;
+		}
 		u32 line = d->line;
 		StrView src = line_of(file->text, &line);
-		if (line != d->line || !map_column(c->a, generated, d->path, d->line, src, &d->col))
+		if (line != d->line || !map_column(c->a, generated, d, src, &d->col)) {
 			d->whole_line = true;
+		}
 	}
 }
 
@@ -401,11 +466,6 @@ static void run_check(Check *c, bool lone)
 
 /* ─── Publishing ─── */
 
-static bool is_word_char(char ch)
-{
-	return isalnum((u8)ch) || ch == '_';
-}
-
 // Byte `col` of `line` in the client's units: UTF-8 bytes, or UTF-16 code units.
 static u32 to_client_col(const LspSession *s, StrView line, usize col)
 {
@@ -444,7 +504,7 @@ static void write_diag(const Check *c, JsonWriter *w, const Diag *d, const char 
 		start = t.len ? (usize)(t.data - line.data) : 0;
 		end = start + t.len;
 	}
-	while (end < line.len && is_word_char(line.data[end]))
+	while (end < line.len && is_ident_char(line.data[end]))
 		end++;
 	if (end == start && end < line.len)
 		end++;

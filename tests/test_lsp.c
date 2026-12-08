@@ -407,6 +407,50 @@ TEST(LspDiagnostics, field_typo_is_an_error_at_its_line_and_column)
 	ASSERT_STR_CONTAINS(json_path_str(d->arr.items[0], "message"), "srcs");
 }
 
+TEST(LspDiagnostics, field_typo_in_a_one_line_declaration_underlines_that_field)
+{
+	TMPDIR_AUTO(td);
+	arena_scratch(a);
+	LspSession s __attribute__((cleanup(lsp_session_free)));
+	lsp_session_init(&s);
+	session_up(&s, &a);
+
+	const char *uri = file_uri(&a, td.path, "project.nour");
+	open_doc(
+		&s, &a, uri, 1, "Executable app = { .root = \"m.c\", .srcs = { \"a.c\" } };\n" APP_PROJECT
+	);
+	Published p = idle(&s, &a);
+	const JsonValue *d = diagnostics_for(&p, uri);
+	ASSERT_NOT_NULL(d);
+	ASSERT_EQ(d->arr.len, 1);
+	ASSERT_EQ(diag_num(d, 0, "range.start.line"), 0);
+	ASSERT_EQ(diag_num(d, 0, "range.start.character"), 35);
+	ASSERT_EQ(diag_num(d, 0, "range.end.character"), 39);
+}
+
+TEST(LspDiagnostics, an_ambiguous_one_line_error_underlines_the_whole_line)
+{
+	TMPDIR_AUTO(td);
+	arena_scratch(a);
+	LspSession s __attribute__((cleanup(lsp_session_free)));
+	lsp_session_init(&s);
+	session_up(&s, &a);
+
+	// `srcs` is both the name and the mistyped field: no column can be told apart.
+	const char *line = "Executable srcs = { .srcs = { \"a.c\" } };";
+	const char *uri = file_uri(&a, td.path, "project.nour");
+	open_doc(
+		&s, &a, uri, 1, rnstr_sprintf(&a, "%s\nProject P = {\n\t.targets = { &srcs },\n};\n", line)
+	);
+	Published p = idle(&s, &a);
+	const JsonValue *d = diagnostics_for(&p, uri);
+	ASSERT_NOT_NULL(d);
+	ASSERT_EQ(d->arr.len, 1);
+	ASSERT_EQ(diag_num(d, 0, "range.start.line"), 0);
+	ASSERT_EQ(diag_num(d, 0, "range.start.character"), 0);
+	ASSERT_EQ(diag_num(d, 0, "range.end.character"), strlen(line));
+}
+
 TEST(LspDiagnostics, reference_to_a_missing_target_is_an_error_on_its_line)
 {
 	TMPDIR_AUTO(td);

@@ -32,7 +32,7 @@ bool is_valid_name(const char *name)
 	if (!name || (!isalpha((unsigned char)*name) && *name != '_'))
 		return false;
 	for (const char *p = name + 1; *p; ++p) {
-		if (!isalnum((unsigned char)*p) && *p != '_')
+		if (!is_ident_char(*p))
 			return false;
 	}
 	return true;

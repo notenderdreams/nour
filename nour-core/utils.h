@@ -4,6 +4,7 @@
 #include "nour.h"
 #include "types.h"
 
+#include <ctype.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -26,6 +27,12 @@ static inline usize project_out_dir(char *dst, usize cap, const Project *proj, c
 static inline const char *profile_name(const char *profile)
 {
 	return (profile && profile[0]) ? profile : "debug";
+}
+
+// A letter, digit or `_`: a byte of a C identifier.
+static inline bool is_ident_char(char ch)
+{
+	return isalnum((unsigned char)ch) || ch == '_';
 }
 
 static inline const char *path_basename(const char *path)
