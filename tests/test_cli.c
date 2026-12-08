@@ -30,12 +30,13 @@ TEST(CLI, help_flag)
 	ASSERT_STR_CONTAINS(out_short.stdout_str, "USAGE");
 }
 
-TEST(CLI, help_hides_lsp)
+TEST(CLI, help_lists_lsp)
 {
 	CliOutput out;
 	ASSERT_TRUE(run_cli(NULL, "--help", &out));
 	ASSERT_EQ(out.exit_code, 0);
-	ASSERT_NULL(strstr(out.stdout_str, "lsp"));
+	ASSERT_STR_CONTAINS(out.stdout_str, "lsp");
+	ASSERT_STR_CONTAINS(out.stdout_str, "language server");
 }
 
 // Appends one LSP message, framed with its Content-Length header.

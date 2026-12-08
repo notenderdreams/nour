@@ -103,12 +103,10 @@ Command gc_cmd = {
 	 },
 };
 
-// Hidden until completion, navigation and diagnostics land.
 Command lsp_cmd = {
 	.name	= "lsp",
 	.usage	= "Run the language server for .nour manifests on stdin and stdout",
 	.action = cmd_lsp,
-	.hidden = true,
 };
 
 Command clean_cmd = {
