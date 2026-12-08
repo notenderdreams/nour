@@ -686,6 +686,42 @@ TEST(Preprocessor, script_body_closes_on_a_line_that_also_closes_its_list)
 	);
 }
 
+TEST(Preprocessor, brace_lines_indented_deeper_than_script_are_body_text)
+{
+	ASSERT_PREPROCESS(
+		"Action gen = script {\n"
+		"\tf() {\n"
+		"\t\techo hi\n"
+		"\t}\n"
+		"\tf\n"
+		"};\n"
+		"Project P = { };\n",
+		"    .run =\n"
+		"        \"f() {\\n\"\n"
+		"        \"\\techo hi\\n\"\n"
+		"        \"}\\n\"\n"
+		"        \"f\\n\",\n"
+		"};\n"
+	);
+	ASSERT_PREPROCESS(
+		"Executable app = {\n"
+		"\t.root = \"main.c\",\n"
+		"\t.after = {\n"
+		"\t\tscript {\n"
+		"\t\t\t#!/usr/bin/env python3\n"
+		"\t\t\td = {\n"
+		"\t\t\t\t\"a\": 1,\n"
+		"\t\t\t};\n"
+		"\t\t\tprint(d)\n"
+		"\t\t},\n"
+		"\t},\n"
+		"};\n"
+		"Project P = { .targets = { &app } };\n",
+		"&(Action){ .run = \"#!/usr/bin/env python3\\n\" \"d = {\\n\" \"\\t\\\"a\\\": 1,\\n\" "
+		"\"};\\n\" \"print(d)\\n\" }"
+	);
+}
+
 TEST(Preprocessor, one_line_target_with_an_inline_script)
 {
 	ASSERT_PREPROCESS(

@@ -550,9 +550,20 @@ static bool is_closing_line(StrView trimmed)
 	return true;
 }
 
-/* The body runs from the line after `{` to a closing line (is_closing_line), or,
- * when text follows `{` on its line, to the `}` that closes it there. Sets *end
- * just past that `}`. */
+// The width of the whitespace that starts `line`, a tab counting to the next multiple of 4.
+static usize indent_width(const char *line)
+{
+	usize width = 0;
+	for (; *line == ' ' || *line == '\t'; ++line) {
+		width = (*line == '\t') ? (width / 4 + 1) * 4 : width + 1;
+	}
+	return width;
+}
+
+/* The body runs from the line after `{` to a closing line (is_closing_line)
+ * indented no deeper than the line holding `script`, so a `}` of the body's own
+ * text stays in it. When text follows `{` on its line, it runs to the `}` that
+ * closes it there. Sets *end just past that `}`. */
 static Result read_script_body(
 	const ScriptScan *s, const char *script, const char *brace, StrView **lines, usize *count,
 	const char **end
@@ -581,6 +592,12 @@ static Result read_script_body(
 		return Ok(NULL);
 	}
 
+	const char *script_line = script;
+	while (script_line > s->text && script_line[-1] != '\n') {
+		--script_line;
+	}
+	usize max_indent = indent_width(script_line);
+
 	usize cap = 16;
 	*lines	  = arena_alloc(a, cap * sizeof(**lines));
 	*count	  = 0;
@@ -589,7 +606,7 @@ static Result read_script_body(
 		usize		len		= nl ? (usize)(nl - line) : strlen(line);
 		StrView		sv		= sv_new(line, len);
 		StrView		trimmed = sv_trim(sv);
-		if (is_closing_line(trimmed)) {
+		if (is_closing_line(trimmed) && indent_width(line) <= max_indent) {
 			*end = trimmed.data + 1;
 			return Ok(NULL);
 		}
@@ -602,7 +619,10 @@ static Result read_script_body(
 		(*lines)[(*count)++] = sv;
 		line				 = nl ? nl + 1 : line + len;
 	}
-	return script_error(s, script, "script body has no closing line ('}', '};', '},' or '} },')");
+	return script_error(
+		s, script,
+		"script body has no closing line ('}', '};', '},' or '} },') indented no deeper than 'script'"
+	);
 }
 
 // The longest run of leading whitespace that every non-blank line shares.
