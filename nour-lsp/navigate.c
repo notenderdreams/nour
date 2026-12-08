@@ -1,5 +1,7 @@
 #include "navigate.h"
+#include "embedded.h"
 #include "index.h"
+#include "utils.h"
 
 #include <ctype.h>
 
@@ -123,33 +125,102 @@ Result lsp_prepare_rename(const LspSession *s, Arena *a, const JsonValue *params
 	return Ok((void *)json_writer_finish(&w));
 }
 
-// The manifest is C: a name must be an identifier, and a keyword is none.
+// The manifest is C: a name must be an identifier, and a keyword, C23's included, is none.
 static bool is_c_identifier(StrView name)
 {
 	static const char *const keywords[] = {
-		"auto",		  "break",	   "case",			 "char",
-		"const",	  "continue",  "default",		 "do",
-		"double",	  "else",	   "enum",			 "extern",
-		"float",	  "for",	   "goto",			 "if",
-		"inline",	  "int",	   "long",			 "register",
-		"restrict",	  "return",	   "short",			 "signed",
-		"sizeof",	  "static",	   "struct",		 "switch",
-		"typedef",	  "union",	   "unsigned",		 "void",
-		"volatile",	  "while",	   "_Alignas",		 "_Alignof",
-		"_Atomic",	  "_Bool",	   "_Complex",		 "_Generic",
-		"_Imaginary", "_Noreturn", "_Static_assert", "_Thread_local",
+		"auto",		  "break",		"case",			  "char",
+		"const",	  "continue",	"default",		  "do",
+		"double",	  "else",		"enum",			  "extern",
+		"float",	  "for",		"goto",			  "if",
+		"inline",	  "int",		"long",			  "register",
+		"restrict",	  "return",		"short",		  "signed",
+		"sizeof",	  "static",		"struct",		  "switch",
+		"typedef",	  "union",		"unsigned",		  "void",
+		"volatile",	  "while",		"_Alignas",		  "_Alignof",
+		"_Atomic",	  "_Bool",		"_Complex",		  "_Generic",
+		"_Imaginary", "_Noreturn",	"_Static_assert", "_Thread_local",
+		"alignas",	  "alignof",	"bool",			  "constexpr",
+		"false",	  "nullptr",	"static_assert",  "thread_local",
+		"true",		  "typeof",		"typeof_unqual",  "_BitInt",
+		"_Decimal32", "_Decimal64", "_Decimal128",	  "asm",
 	};
-	if (name.len == 0 || !(isalpha((u8)name.data[0]) || name.data[0] == '_'))
+	char *cname = sv_dup(name);
+	bool valid = cname && is_valid_name(cname);
+	free(cname);
+	if (!valid) {
 		return false;
-	for (usize i = 1; i < name.len; i++) {
-		if (!isalnum((u8)name.data[i]) && name.data[i] != '_')
-			return false;
 	}
 	for (usize i = 0; i < sizeof(keywords) / sizeof(keywords[0]); i++) {
-		if (sv_eq_cstr(name, keywords[i]))
+		if (sv_eq_cstr(name, keywords[i])) {
 			return false;
+		}
 	}
 	return true;
+}
+
+/* Whether the generated manifest already gives `name` a meaning: anything
+ * nour.h declares (types, enum constants, functions, macros), what the headers
+ * it includes bring in, and what the preprocessor adds. Struct members are
+ * left out: a variable may share a field's name. */
+static bool is_reserved(StrView name)
+{
+	static const char *const others[] = {
+		"NULL",		"size_t",		 "ptrdiff_t",		 "wchar_t", "max_align_t",
+		"offsetof", "nour_profiles", "nour_get_project", "main",
+	};
+	for (usize i = 0; i < sizeof(others) / sizeof(others[0]); i++) {
+		if (sv_eq_cstr(name, others[i])) {
+			return true;
+		}
+	}
+
+	StrView h = embedded_nour_h();
+	i32 depth = 0;
+	i32 struct_depth = -1; // the depth of the struct body being skipped, or -1
+	bool	after_struct = false;
+	for (usize i = 0; i < h.len;) {
+		char ch = h.data[i];
+		char next = i + 1 < h.len ? h.data[i + 1] : '\0';
+		if ((ch == '/' && next == '/') ||
+			(ch == '#' && sv_starts(sv_sub(h, i, h.len - i), SV("#include")))) {
+			while (i < h.len && h.data[i] != '\n') {
+				i++;
+			}
+		} else if (ch == '/' && next == '*') {
+			for (i += 2; i + 1 < h.len && !(h.data[i] == '*' && h.data[i + 1] == '/'); i++) {
+			}
+			i += 2;
+		} else if (is_ident_char(ch) && !isdigit((u8)ch)) {
+			usize start = i;
+			while (i < h.len && is_ident_char(h.data[i])) {
+				i++;
+			}
+			StrView word = sv_sub(h, start, i - start);
+			if (sv_eq_cstr(word, "struct") || sv_eq_cstr(word, "union")) {
+				after_struct = true;
+			} else if (struct_depth < 0 && sv_eq(word, name)) {
+				return true;
+			}
+		} else {
+			if (ch == '{') {
+				depth++;
+				if (after_struct && struct_depth < 0) {
+					struct_depth = depth;
+				}
+			} else if (ch == '}') {
+				if (depth == struct_depth) {
+					struct_depth = -1;
+				}
+				depth--;
+			}
+			if (ch == '{' || ch == ';') {
+				after_struct = false;
+			}
+			i++;
+		}
+	}
+	return false;
 }
 
 Result lsp_rename(const LspSession *s, Arena *a, const JsonValue *params)
@@ -166,6 +237,11 @@ Result lsp_rename(const LspSession *s, Arena *a, const JsonValue *params)
 	StrView name = new_name->str;
 	if (!is_c_identifier(name))
 		return Err("'%.*s' is not a valid C identifier", (int)name.len, name.data);
+	if (is_reserved(name)) {
+		return Err(
+			"'%.*s' is reserved: the manifest's C already uses it", (int)name.len, name.data
+		);
+	}
 	if (index_declaration(&idx, name, NULL))
 		return Err("'%.*s' is already declared", (int)name.len, name.data);
 

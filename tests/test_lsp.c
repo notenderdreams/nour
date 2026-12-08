@@ -1371,6 +1371,36 @@ TEST(Lsp, rename_refuses_an_invalid_or_taken_name_with_a_message)
 	}
 }
 
+TEST(Lsp, rename_refuses_c23_keywords_and_names_nour_h_declares)
+{
+	arena_scratch(a);
+	TMPDIR_AUTO(td);
+	write_test_file(td.path, "core/mod.nour", CORE_MOD);
+	LspSession s __attribute__((cleanup(lsp_session_free)));
+	lsp_session_init(&s);
+	session_up(&s, &a);
+
+	const char *uri = rnstr_sprintf(&a, "file://%s/project.nour", td.path);
+	static const char *const keywords[] = {"bool", "true", "false", "nullptr", "typeof"};
+	for (usize i = 0; i < sizeof(keywords) / sizeof(keywords[0]); i++) {
+		const JsonValue *r = rename_to(&s, &a, uri, USES_CORE, keywords[i]);
+		EXPECT_NULL(json_get(r, "result"));
+		EXPECT_STR_CONTAINS(json_path_str(r, "error.message"), "not a valid C identifier");
+	}
+	static const char *const declared[] = {
+		"Executable",  "Target", "STATIC", "T_TEST",
+		"LibraryType", "NULL",	 "size_t", "nour_get_project",
+	};
+	for (usize i = 0; i < sizeof(declared) / sizeof(declared[0]); i++) {
+		const JsonValue *r = rename_to(&s, &a, uri, USES_CORE, declared[i]);
+		EXPECT_NULL(json_get(r, "result"));
+		EXPECT_STR_CONTAINS(json_path_str(r, "error.message"), "reserved");
+	}
+	// A field name is no C name of its own: a target may take it.
+	const JsonValue *r = rename_to(&s, &a, uri, USES_CORE, "sources");
+	EXPECT_NOT_NULL(json_get(r, "result"));
+}
+
 TEST(Lsp, prepare_rename_allows_names_and_refuses_kinds_fields_strings_and_comments)
 {
 	arena_scratch(a);
