@@ -1,5 +1,6 @@
 #include "lsp.h"
 #include "assist.h"
+#include "error.h"
 #include "json.h"
 #include "navigate.h"
 #include "uri.h"
@@ -52,7 +53,6 @@ void lsp_session_free(LspSession *s)
 	for (usize i = 0; i < s->n_docs; i++)
 		doc_free(&s->docs[i]);
 	free(s->docs);
-	free(s->root_uri);
 	lsp_published_free(s);
 	memset(s, 0, sizeof(*s));
 }
@@ -81,22 +81,11 @@ const LspDocument *lsp_document_at(const LspSession *s, const char *path)
 	return NULL;
 }
 
-static char *heap_dup(StrView sv)
-{
-	char *p = malloc(sv.len + 1);
-	if (!p)
-		return NULL;
-	if (sv.len)
-		memcpy(p, sv.data, sv.len);
-	p[sv.len] = '\0';
-	return p;
-}
-
 static Result doc_set_text(LspDocument *d, StrView text, i64 version)
 {
-	char *copy = heap_dup(text);
+	char *copy = sv_dup(text);
 	if (!copy)
-		return Err("out of memory");
+		return Err(ERR_OUT_OF_MEMORY, (int)(text.len + 1));
 	free(d->text);
 	d->text = copy;
 	d->text_len = text.len;
@@ -113,14 +102,14 @@ static Result doc_open(LspSession *s, const char *uri, StrView text, i64 version
 			usize cap = s->cap_docs ? s->cap_docs * 2 : 8;
 			LspDocument *grown = realloc(s->docs, cap * sizeof(*grown));
 			if (!grown)
-				return Err("out of memory");
+				return Err(ERR_OUT_OF_MEMORY, (int)(cap * sizeof(*grown)));
 			s->docs = grown;
 			s->cap_docs = cap;
 		}
 		d = &s->docs[s->n_docs];
-		*d = (LspDocument){.uri = heap_dup(sv_fromc(uri))};
+		*d = (LspDocument){.uri = sv_dup(sv_fromc(uri))};
 		if (!d->uri)
-			return Err("out of memory");
+			return Err(ERR_OUT_OF_MEMORY, (int)(strlen(uri) + 1));
 		s->n_docs++;
 	}
 	return doc_set_text(d, text, version);
@@ -253,10 +242,6 @@ static Result on_initialize(Call *c)
 {
 	LspSession *s = c->s;
 	s->utf8 = client_offers_utf8(c->params);
-
-	const char *root = json_path_str(c->params, "rootUri");
-	free(s->root_uri);
-	s->root_uri = root ? heap_dup(sv_fromc(root)) : NULL;
 	s->initialized = true;
 
 	JsonWriter w = json_writer_open(c->a);

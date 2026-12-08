@@ -3,6 +3,7 @@
 #include "index.h"
 #include "schema.h"
 #include "uri.h"
+#include "utils.h"
 
 #include <ctype.h>
 #include <string.h>
@@ -43,11 +44,6 @@ static const SchemaKind *context_kind(const IndexContext *ctx)
 	return ctx->decl ? ctx->decl->kind : NULL;
 }
 
-static bool is_ident(char ch)
-{
-	return isalnum((u8)ch) || ch == '_';
-}
-
 /* ─── Completion ─── */
 
 static void
@@ -75,9 +71,7 @@ static void complete_include(JsonWriter *w, Arena *a, const char *doc_uri, StrVi
 	const char *doc_path = lsp_uri_to_path(a, doc_uri);
 	if (!doc_path)
 		return;
-	const char *slash = strrchr(doc_path, '/');
-	const char *doc_dir =
-		slash ? rnstr_sv_dup(a, sv_new(doc_path, (usize)(slash - doc_path))) : ".";
+	const char *doc_dir = path_dirname(a, doc_path);
 
 	usize dir_len = typed.len;
 	while (dir_len > 0 && typed.data[dir_len - 1] != '/')
@@ -162,7 +156,7 @@ static void complete_at(JsonWriter *w, Arena *a, const Cursor *c)
 	if (ctx.in_string || ctx.in_comment)
 		return;
 	usize word = c->offset;
-	while (word > c->line_start && is_ident(c->text.data[word - 1]))
+	while (word > c->line_start && is_ident_char(c->text.data[word - 1]))
 		word--;
 	char before = word > c->line_start ? c->text.data[word - 1] : '\0';
 
@@ -248,9 +242,9 @@ Result lsp_hover(const LspSession *s, Arena *a, const JsonValue *params)
 
 	Cursor c = cursor_at(s, d, uri, params);
 	usize start = c.offset, end = c.offset;
-	while (start > c.line_start && is_ident(c.text.data[start - 1]))
+	while (start > c.line_start && is_ident_char(c.text.data[start - 1]))
 		start--;
-	while (end < c.text.len && is_ident(c.text.data[end]))
+	while (end < c.text.len && is_ident_char(c.text.data[end]))
 		end++;
 	const char *text = start < end ? hover_text(a, &c, start, end) : NULL;
 	if (!text)

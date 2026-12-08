@@ -552,15 +552,6 @@ static usize publish(const Check *c, LspReplies *out, const char *uri, const Che
 	return count;
 }
 
-static char *heap_dup(const char *s)
-{
-	usize len = strlen(s);
-	char *p = malloc(len + 1);
-	if (p)
-		memcpy(p, s, len + 1);
-	return p;
-}
-
 static bool find_published(const LspSession *s, const char *root, const char *uri, usize *at)
 {
 	for (usize i = 0; i < s->n_published; i++) {
@@ -592,7 +583,7 @@ static void remember_published(LspSession *s, const char *root, const char *uri)
 		s->published = grown;
 		s->cap_published = cap;
 	}
-	LspPublished p = {.root = heap_dup(root), .uri = heap_dup(uri)};
+	LspPublished p = {.root = sv_dup(sv_fromc(root)), .uri = sv_dup(sv_fromc(uri))};
 	if (!p.root || !p.uri) {
 		free(p.root);
 		free(p.uri);

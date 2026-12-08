@@ -22,7 +22,6 @@ typedef struct {
 	bool		 exited;
 	i32			 exit_code;
 	bool		 utf8; // positions count UTF-8 bytes, else UTF-16 units
-	char		*root_uri;
 	LspDocument *docs;
 	usize		 n_docs;
 	usize		 cap_docs;
