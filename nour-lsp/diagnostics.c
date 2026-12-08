@@ -20,6 +20,7 @@
 // LSP's DiagnosticSeverity.
 #define SEVERITY_ERROR	 1
 #define SEVERITY_WARNING 2
+#define NO_MEMBER		 "has no member named"
 
 // A file whose last published diagnostics were not empty, and the check that found them.
 struct LspPublished {
@@ -352,7 +353,9 @@ static bool map_column(Arena *a, const char *generated, const Diag *d, StrView s
 			mapped = (u32)(src_at + (d->col - word_start));
 			ok = true;
 		}
-		usize quote = quoted_at(d->message, word);
+		// gcc quotes the type before the field it has no member for.
+		const char *field = strstr(d->message, NO_MEMBER);
+		usize quote = quoted_at(field ? field : d->message, word);
 		if (!found || quote < best_quote) {
 			best = mapped;
 			best_quote = quote;
@@ -367,6 +370,26 @@ static bool map_column(Arena *a, const char *generated, const Diag *d, StrView s
 	}
 	*col = best;
 	return true;
+}
+
+/* After a field the struct lacks, gcc takes its value for the next field and
+ * warns about the type. Those warnings go, leaving the mistake itself. */
+static void drop_followups(Check *c)
+{
+	usize kept = 0;
+	for (usize i = 0; i < c->n_diags; i++) {
+		Diag d = c->diags[i];
+		bool followup = false;
+		for (usize j = 0; d.severity == SEVERITY_WARNING && j < c->n_diags; j++) {
+			const Diag *e = &c->diags[j];
+			followup |=
+				e->line == d.line && strstr(e->message, NO_MEMBER) && strcmp(e->path, d.path) == 0;
+		}
+		if (!followup) {
+			c->diags[kept++] = d;
+		}
+	}
+	c->n_diags = kept;
 }
 
 static void map_columns(Check *c, const char *generated)
@@ -396,10 +419,12 @@ static Result compile_check(Check *c, const char *generated)
 	const char *log = rnstr_path(c->a, dir, "cc.log", NULL);
 	Try(fs_write_file(src, generated));
 
-	// stdin is the editor's channel: the compiler must not read from it.
+	// stdin is the editor's channel: the compiler must not read from it. The C
+	// locale keeps its messages in English with plain quotes, and a tab stop of one
+	// makes gcc count a tab as one column, as clang does.
 	const char *cmd = rnstr_sprintf(
-		c->a, MANIFEST_CC " -fsyntax-only -x c %s > %s 2>&1 < /dev/null", sh_quote(c->a, src),
-		sh_quote(c->a, log)
+		c->a, "LC_ALL=C " MANIFEST_CC " -fsyntax-only -ftabstop=1 -x c %s > %s 2>&1 < /dev/null",
+		sh_quote(c->a, src), sh_quote(c->a, log)
 	);
 	i32 status = system(cmd);
 
@@ -443,6 +468,7 @@ static void run_check(Check *c, bool lone)
 	if (r.ok) {
 		c->preprocessed = true;
 		r = compile_check(c, generated);
+		drop_followups(c);
 		map_columns(c, generated);
 		free(generated);
 	}
