@@ -4,8 +4,6 @@
 binary, so it always matches the version that builds the project. It talks
 the Language Server Protocol over stdin and stdout and takes no flags.
 
-The requirements are in `.scratch/lsp/spec.md` (local, gitignored).
-
 ## What it offers
 
 - **Diagnostics**: compiler errors in the manifest, at the `.nour` file and
