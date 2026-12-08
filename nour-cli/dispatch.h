@@ -51,7 +51,6 @@ struct Command {
 	Command	   *subcommands[DISPATCH_MAX_COMMANDS];
 	Flag		flags[DISPATCH_MAX_FLAGS];
 	Result (*action)(Context *ctx); // Action returns Result
-	bool hidden; // left out of the help and of "did you mean" suggestions
 };
 
 struct CLI {
