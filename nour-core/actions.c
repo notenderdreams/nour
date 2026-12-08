@@ -94,11 +94,66 @@ static Result build_exe(const ActionScope *scope, const char *name)
 	return r;
 }
 
+/* How a placeholder's value goes into the body: as it is (a `#!` body or an
+ * `env:` value), or for sh as a word of its own, or inside '…' or "…". */
+typedef enum {
+	PUT_AS_IS,
+	PUT_SH_WORD,
+	PUT_SH_SINGLE,
+	PUT_SH_DOUBLE,
+} Quoting;
+
+// Appends `value` to the builder open on `a`, escaped for where it goes.
+static void put_value(Arena *a, const char *value, Quoting quoting)
+{
+	if (quoting == PUT_SH_WORD) {
+		arena_scratch(tmp, 1024);
+		strbuf_append(a, sh_quote(&tmp, value));
+		return;
+	}
+	for (const char *p = value; *p; ++p) {
+		if (quoting == PUT_SH_SINGLE && *p == '\'') {
+			strbuf_append(a, "'\\''");
+			continue;
+		}
+		if (quoting == PUT_SH_DOUBLE && strchr("$`\"\\", *p)) {
+			strbuf_putc(a, '\\');
+		}
+		strbuf_putc(a, *p);
+	}
+}
+
+/* The sh quoting in force after the character at `p`, given that before it.
+ * Kept per line: a quote that a heredoc or a comment leaves open must not
+ * change how the rest of the body is read. */
+static Quoting next_quoting(Quoting q, const char *p, bool *escaped)
+{
+	if (*p == '\n') {
+		*escaped = false;
+		return PUT_SH_WORD;
+	}
+	if (q == PUT_SH_SINGLE) {
+		return *p == '\'' ? PUT_SH_WORD : q;
+	}
+	if (*escaped) {
+		*escaped = false;
+		return q;
+	}
+	if (*p == '\\') {
+		*escaped = true;
+	} else if (*p == '\'' && q == PUT_SH_WORD) {
+		return PUT_SH_SINGLE;
+	} else if (*p == '"') {
+		return q == PUT_SH_DOUBLE ? PUT_SH_WORD : PUT_SH_DOUBLE;
+	}
+	return q;
+}
+
 /* `{exe:name}`: builds the Executable `name` and appends its path to the
  * builder open on `a`. */
-static Result
-put_exe_path(Arena *a, const Action *action, const ActionScope *scope, StrView name, bool quote)
-{
+static Result put_exe_path(
+	Arena *a, const Action *action, const ActionScope *scope, StrView name, Quoting quoting
+) {
 	arena_scratch(tmp, 1024);
 	const char *exe = rnstr_sv_dup(&tmp, name);
 	const Target *found = NULL;
@@ -113,7 +168,7 @@ put_exe_path(Arena *a, const Action *action, const ActionScope *scope, StrView n
 	}
 	Try(build_exe(scope, exe));
 	const char *path = rnstr_path(&tmp, scope->out_dir, exe, NULL);
-	strbuf_append(a, quote ? sh_quote(&tmp, path) : path);
+	put_value(a, path, quoting);
 	return Ok(NULL);
 }
 
@@ -130,21 +185,24 @@ static StrView exe_placeholder(const char *p)
 	return (*q == '}' && q > p + 5) ? sv_new(p + 5, (usize)(q - p - 5)) : sv_new(p, 0);
 }
 
-/* `text` with each known `{name}` replaced by its value, quoted for sh when
- * `quote`. Anything else in braces is the body's own, and so is `${name}`: a
- * shell variable. */
+/* `text` with each known `{name}` replaced by its value, escaped for sh when
+ * `quote`: as a word of its own, or for the '…' or "…" it stands in, so
+ * `"{out}"` and `{out}` both work. Anything else in braces is the body's own,
+ * and so is `${name}`: a shell variable. */
 static Result
 substitute(Arena *a, const Action *action, const ActionScope *scope, const char *text, bool quote)
 {
 	Placeholder known[5];
 	usize num_known = placeholders(scope, known);
 
+	Quoting quoting = quote ? PUT_SH_WORD : PUT_AS_IS;
+	bool	escaped = false;
 	strbuf_open(a);
 	for (const char *p = text; *p;) {
 		bool	shell_var = p > text && p[-1] == '$';
 		StrView exe = shell_var ? sv_new(p, 0) : exe_placeholder(p);
 		if (!sv_empty(exe)) {
-			Result r = put_exe_path(a, action, scope, exe, quote);
+			Result r = put_exe_path(a, action, scope, exe, quoting);
 			if (!r.ok) {
 				strbuf_finish(a);
 				return r;
@@ -168,6 +226,9 @@ substitute(Arena *a, const Action *action, const ActionScope *scope, const char 
 			}
 		}
 		if (!match) {
+			if (quote) {
+				quoting = next_quoting(quoting, p, &escaped);
+			}
 			strbuf_putc(a, *p++);
 			continue;
 		}
@@ -175,7 +236,7 @@ substitute(Arena *a, const Action *action, const ActionScope *scope, const char 
 			strbuf_finish(a);
 			return Err(ERR_PLACEHOLDER_UNAVAILABLE, action_label(action), match->name);
 		}
-		strbuf_append(a, quote ? sh_quote(a, match->value) : match->value);
+		put_value(a, match->value, quoting);
 		p = close + 1;
 	}
 	return Ok((void *)strbuf_finish(a));

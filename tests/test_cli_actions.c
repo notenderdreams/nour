@@ -214,6 +214,35 @@ TEST(Actions, failed_after_action_runs_again_on_the_next_build)
 	ASSERT_STR_EQ(marker(&a, td.path), "ran\nran\nran\n");
 }
 
+TEST(Actions, placeholder_works_with_and_without_double_quotes)
+{
+	TMPDIR_AUTO(td);
+	write_test_file(
+		td.path, "project.nour",
+		"Executable app = {\n\t.root = \"main.c\",\n"
+		"\t.after = {\n"
+		"\t\tscript {\n"
+		"\t\t\tmkdir -p dist\n"
+		"\t\t\tcp \"{out}\" \"dist/{target}-{profile}\"\n"
+		"\t\t\techo \"at {out}\" {out} >> marker\n"
+		"\t\t\techo 'it''s' \"{target}\" >> marker\n"
+		"\t\t},\n"
+		"\t},\n};\n"
+		"Project P = {\n\t.build_dir = \"my build\",\n\t.targets = { &app },\n};\n"
+	);
+	write_test_file(td.path, "main.c", "int main(void) { return 0; }\n");
+
+	CliOutput out;
+	ASSERT_TRUE(run_cli(td.path, "build", &out));
+	ASSERT_EQ(out.exit_code, 0);
+	arena_scratch(a);
+	ASSERT_TRUE(fs_file_exists(rnstr_path(&a, td.path, "dist", "app-debug", NULL)));
+	const char *out_path = rnstr_path(&a, real_dir(&a, td.path), "my build", "debug", "app", NULL);
+	ASSERT_STR_EQ(
+		marker(&a, td.path), rnstr_sprintf(&a, "at %s %s\nits app\n", out_path, out_path)
+	);
+}
+
 TEST(Actions, only_release_runs_under_release_and_not_in_debug)
 {
 	TMPDIR_AUTO(td);
