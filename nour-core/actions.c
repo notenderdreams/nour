@@ -660,9 +660,9 @@ static Result queue_chain(
 	}
 	// What an action waits for is shared by every target, so it runs outside any.
 	ActionScope shared = *scope;
-	shared.target	   = NULL;
-	shared.out		   = NULL;
-	Waiting self	   = {.action = action, .next = waiting};
+	shared.target = NULL;
+	shared.out = NULL;
+	Waiting self = {.action = action, .next = waiting};
 	for (Action **it = action->after; it && *it; ++it) {
 		Try(queue_chain(a, q, *it, &shared, &self));
 	}
