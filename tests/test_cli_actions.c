@@ -397,6 +397,225 @@ TEST(Actions, project_without_actions_shows_no_action_lines)
 	ASSERT_FALSE(fs_dir_exists(rnstr_path(&a, td.path, ".nour", "actions", NULL)));
 }
 
+/* ─── Skipping ─── */
+
+// A project whose `gen` action declares `options`, appends to the marker, then runs `body`.
+static void write_tracked_project(const char *dir, const char *options, const char *body)
+{
+	arena_scratch(a);
+	write_test_file(
+		dir, "project.nour",
+		rnstr_sprintf(
+			&a,
+			"Action gen = script(%s) {\n"
+			"\techo ran >> marker\n"
+			"%s"
+			"};\n"
+			"Executable app = {\n\t.root = \"main.c\",\n\t.before = { &gen },\n};\n"
+			"Project P = {\n\t.targets = { &app },\n};\n",
+			options, body
+		)
+	);
+	write_test_file(dir, "main.c", "int main(void) { return 0; }\n");
+}
+
+TEST(Actions, unchanged_needs_skip_and_a_changed_one_reruns)
+{
+	TMPDIR_AUTO(td);
+	write_tracked_project(td.path, "needs: \"schema.txt\"", "");
+	write_test_file(td.path, "schema.txt", "one\n");
+
+	CliOutput out;
+	ASSERT_TRUE(run_cli(td.path, "build", &out));
+	ASSERT_EQ(out.exit_code, 0);
+	arena_scratch(a);
+	ASSERT_STR_EQ(marker(&a, td.path), "ran\n");
+
+	ASSERT_TRUE(run_cli(td.path, "build", &out));
+	ASSERT_EQ(out.exit_code, 0);
+	ASSERT_STR_EQ(marker(&a, td.path), "ran\n");
+	ASSERT_STR_CONTAINS(out.stdout_str, "skipped (inputs unchanged)");
+
+	write_test_file(td.path, "schema.txt", "two\n");
+	ASSERT_TRUE(run_cli(td.path, "build", &out));
+	ASSERT_EQ(out.exit_code, 0);
+	ASSERT_STR_EQ(marker(&a, td.path), "ran\nran\n");
+}
+
+TEST(Actions, files_under_a_needed_pattern_and_directory_are_tracked)
+{
+	TMPDIR_AUTO(td);
+	write_tracked_project(td.path, "needs: \"schema/*.json\", \"assets\"", "");
+	write_test_file(td.path, "schema/a.json", "{}\n");
+	write_test_file(td.path, "assets/deep/logo.txt", "logo\n");
+
+	CliOutput out;
+	ASSERT_TRUE(run_cli(td.path, "build", &out));
+	ASSERT_EQ(out.exit_code, 0);
+	ASSERT_TRUE(run_cli(td.path, "build", &out));
+	arena_scratch(a);
+	ASSERT_STR_EQ(marker(&a, td.path), "ran\n");
+
+	// A file the pattern now matches.
+	write_test_file(td.path, "schema/b.json", "{}\n");
+	ASSERT_TRUE(run_cli(td.path, "build", &out));
+	ASSERT_STR_EQ(marker(&a, td.path), "ran\nran\n");
+
+	// A file the pattern does not match.
+	write_test_file(td.path, "schema/notes.txt", "x\n");
+	ASSERT_TRUE(run_cli(td.path, "build", &out));
+	ASSERT_STR_EQ(marker(&a, td.path), "ran\nran\n");
+
+	// A changed file deep in the directory.
+	write_test_file(td.path, "assets/deep/logo.txt", "new logo\n");
+	ASSERT_TRUE(run_cli(td.path, "build", &out));
+	ASSERT_EQ(out.exit_code, 0);
+	ASSERT_STR_EQ(marker(&a, td.path), "ran\nran\nran\n");
+}
+
+TEST(Actions, deleted_output_reruns_and_present_outputs_skip)
+{
+	TMPDIR_AUTO(td);
+	write_tracked_project(
+		td.path, "makes: \"gen/out.txt\"", "\tmkdir -p gen\n\techo made > gen/out.txt\n"
+	);
+
+	CliOutput out;
+	ASSERT_TRUE(run_cli(td.path, "build", &out));
+	ASSERT_EQ(out.exit_code, 0);
+	ASSERT_TRUE(run_cli(td.path, "build", &out));
+	ASSERT_EQ(out.exit_code, 0);
+	ASSERT_STR_CONTAINS(out.stdout_str, "skipped (outputs present)");
+	arena_scratch(a);
+	ASSERT_STR_EQ(marker(&a, td.path), "ran\n");
+
+	ASSERT_RESULT_OK(fs_remove_file(rnstr_path(&a, td.path, "gen", "out.txt", NULL)));
+	ASSERT_TRUE(run_cli(td.path, "build", &out));
+	ASSERT_EQ(out.exit_code, 0);
+	ASSERT_STR_EQ(marker(&a, td.path), "ran\nran\n");
+}
+
+TEST(Actions, declared_output_that_was_not_made_fails_the_build)
+{
+	TMPDIR_AUTO(td);
+	LoggingCc w = logging_cc(td.path);
+	arena_scratch(a);
+	write_test_file(
+		td.path, "project.nour",
+		rnstr_sprintf(
+			&a,
+			"Action gen = script(makes: \"gen/out.txt\") {\n\techo ran >> marker\n};\n"
+			"Executable app = {\n\t.root = \"main.c\",\n\t.before = { &gen },\n};\n"
+			"Project P = {\n\t.cc = \"%s\",\n\t.targets = { &app },\n};\n",
+			w.cc
+		)
+	);
+	write_test_file(td.path, "main.c", "int main(void) { return 0; }\n");
+
+	CliOutput out;
+	ASSERT_TRUE(run_cli(td.path, "build", &out));
+	ASSERT_NE(out.exit_code, 0);
+	ASSERT_STR_CONTAINS(out.stderr_str, "action 'gen' ran but did not make 'gen/out.txt'");
+	ASSERT_EQ(cc_calls(&w).compiles, 0);
+
+	// No stamp vouches for it: the next build runs it again.
+	ASSERT_TRUE(run_cli(td.path, "build", &out));
+	ASSERT_NE(out.exit_code, 0);
+	ASSERT_STR_EQ(marker(&a, td.path), "ran\nran\n");
+}
+
+TEST(Actions, editing_the_body_reruns)
+{
+	TMPDIR_AUTO(td);
+	write_tracked_project(td.path, "needs: \"schema.txt\"", "");
+	write_test_file(td.path, "schema.txt", "one\n");
+
+	CliOutput out;
+	ASSERT_TRUE(run_cli(td.path, "build", &out));
+	ASSERT_EQ(out.exit_code, 0);
+
+	write_tracked_project(td.path, "needs: \"schema.txt\"", "\techo edited >> marker\n");
+	ASSERT_TRUE(run_cli(td.path, "build", &out));
+	ASSERT_EQ(out.exit_code, 0);
+	arena_scratch(a);
+	ASSERT_STR_EQ(marker(&a, td.path), "ran\nran\nedited\n");
+}
+
+TEST(Actions, after_action_with_an_output_reruns_on_a_cached_build_once_it_is_gone)
+{
+	TMPDIR_AUTO(td);
+	write_test_file(
+		td.path, "project.nour",
+		"Executable app = {\n\t.root = \"main.c\",\n"
+		"\t.after = {\n"
+		"\t\tscript(makes: \"dist/app\") {\n"
+		"\t\t\techo ran >> marker\n"
+		"\t\t\tmkdir -p dist\n"
+		"\t\t\tcp {out} dist/app\n"
+		"\t\t},\n"
+		"\t},\n};\n"
+		"Project P = {\n\t.targets = { &app },\n};\n"
+	);
+	write_test_file(td.path, "main.c", "int main(void) { return 0; }\n");
+
+	CliOutput out;
+	ASSERT_TRUE(run_cli(td.path, "build", &out));
+	ASSERT_EQ(out.exit_code, 0);
+	ASSERT_TRUE(run_cli(td.path, "build", &out));
+	ASSERT_EQ(out.exit_code, 0);
+	arena_scratch(a);
+	ASSERT_STR_EQ(marker(&a, td.path), "ran\n");
+
+	ASSERT_RESULT_OK(fs_remove_dir(rnstr_path(&a, td.path, "dist", NULL)));
+	ASSERT_TRUE(run_cli(td.path, "build", &out));
+	ASSERT_EQ(out.exit_code, 0);
+	ASSERT_STR_EQ(marker(&a, td.path), "ran\nran\n");
+	ASSERT_TRUE(fs_file_exists(rnstr_path(&a, td.path, "dist", "app", NULL)));
+}
+
+TEST(Actions, clean_removes_declared_outputs)
+{
+	TMPDIR_AUTO(td);
+	write_test_file(
+		td.path, "project.nour",
+		"Action gen = script(makes: \"gen/out.txt\", \"schema/\") {\n"
+		"\tmkdir -p gen schema\n\techo made > gen/out.txt\n\techo s > schema/a.json\n"
+		"};\n"
+		"Executable app = {\n\t.root = \"main.c\",\n\t.before = { &gen },\n"
+		"\t.after = { script(makes: \"dist.txt\") { echo d > dist.txt } },\n};\n"
+		"Project P = {\n\t.targets = { &app },\n};\n"
+	);
+	write_test_file(td.path, "main.c", "int main(void) { return 0; }\n");
+
+	CliOutput out;
+	ASSERT_TRUE(run_cli(td.path, "build", &out));
+	ASSERT_EQ(out.exit_code, 0);
+	arena_scratch(a);
+	ASSERT_TRUE(fs_file_exists(rnstr_path(&a, td.path, "gen", "out.txt", NULL)));
+
+	ASSERT_TRUE(run_cli(td.path, "clean", &out));
+	ASSERT_EQ(out.exit_code, 0);
+	ASSERT_FALSE(fs_file_exists(rnstr_path(&a, td.path, "gen", "out.txt", NULL)));
+	ASSERT_FALSE(fs_dir_exists(rnstr_path(&a, td.path, "schema", NULL)));
+	ASSERT_FALSE(fs_file_exists(rnstr_path(&a, td.path, "dist.txt", NULL)));
+	ASSERT_TRUE(fs_file_exists(rnstr_path(&a, td.path, "main.c", NULL)));
+}
+
+TEST(Actions, running_by_name_ignores_the_stamp)
+{
+	TMPDIR_AUTO(td);
+	write_tracked_project(td.path, "needs: \"schema.txt\"", "");
+	write_test_file(td.path, "schema.txt", "one\n");
+
+	CliOutput out;
+	ASSERT_TRUE(run_cli(td.path, "build", &out));
+	ASSERT_EQ(out.exit_code, 0);
+	ASSERT_TRUE(run_cli(td.path, "gen", &out));
+	ASSERT_EQ(out.exit_code, 0);
+	arena_scratch(a);
+	ASSERT_STR_EQ(marker(&a, td.path), "ran\nran\n");
+}
+
 /* ─── after:, in:, env:, #! and {exe:} ─── */
 
 TEST(Actions, after_chain_runs_first_and_a_shared_action_runs_once)
@@ -582,4 +801,31 @@ TEST(Actions, exe_placeholder_naming_no_executable_fails)
 	ASSERT_TRUE(run_cli(td.path, "build", &out));
 	ASSERT_NE(out.exit_code, 0);
 	ASSERT_STR_CONTAINS(out.stderr_str, "action 'gen': {exe:tol} names no Executable");
+}
+
+TEST(Actions, env_value_that_changes_with_the_profile_reruns_a_tracked_action)
+{
+	TMPDIR_AUTO(td);
+	write_test_file(
+		td.path, "project.nour",
+		"Action gen = script(needs: \"schema.txt\", env: \"MODE={profile}\") {\n"
+		"\techo \"$MODE\" >> marker\n"
+		"};\n"
+		"Executable app = {\n\t.root = \"main.c\",\n\t.before = { &gen },\n};\n"
+		"Project P = {\n\t.targets = { &app },\n};\n"
+	);
+	write_test_file(td.path, "schema.txt", "v1\n");
+	write_test_file(td.path, "main.c", "int main(void) { return 0; }\n");
+
+	CliOutput out;
+	ASSERT_TRUE(run_cli(td.path, "build", &out));
+	ASSERT_EQ(out.exit_code, 0);
+	ASSERT_TRUE(run_cli(td.path, "build", &out));
+	ASSERT_EQ(out.exit_code, 0);
+	arena_scratch(a);
+	ASSERT_STR_EQ(marker(&a, td.path), "debug\n");
+
+	ASSERT_TRUE(run_cli(td.path, "build --release", &out));
+	ASSERT_EQ(out.exit_code, 0);
+	ASSERT_STR_EQ(marker(&a, td.path), "debug\nrelease\n");
 }

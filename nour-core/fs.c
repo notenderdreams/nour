@@ -8,6 +8,7 @@
 
 #include <dirent.h>
 #include <errno.h>
+#include <glob.h>
 #include <limits.h>
 #include <signal.h>
 #include <stdio.h>
@@ -135,6 +136,33 @@ Result fs_list_dir(Arena *a, const char *path, const char ***out_names, usize *o
 	qsort(names, count, sizeof(*names), by_name);
 	*out_names = names;
 	*out_count = count;
+	return Ok(NULL);
+}
+
+Result fs_glob(Arena *a, const char *pattern, const char ***out_paths, usize *out_count)
+{
+	*out_paths = NULL;
+	*out_count = 0;
+
+	glob_t g;
+	i32 rc = glob(pattern, 0, NULL, &g);
+	if (rc == GLOB_NOMATCH) {
+		return Ok(NULL);
+	}
+	if (rc != 0) {
+		return Err(ERR_FILE_READ, pattern, rc == GLOB_NOSPACE ? "out of memory" : "read error");
+	}
+	defer(globfree, &g);
+
+	const char **paths = arena_alloc(a, ((usize)g.gl_pathc + 1) * sizeof(*paths));
+	if (!paths) {
+		return Err(ERR_OUT_OF_MEMORY, (int)(((usize)g.gl_pathc + 1) * sizeof(*paths)));
+	}
+	for (usize i = 0; i < (usize)g.gl_pathc; ++i) {
+		paths[i] = rnstr_dup(a, g.gl_pathv[i]);
+	}
+	*out_paths = paths;
+	*out_count = (usize)g.gl_pathc;
 	return Ok(NULL);
 }
 

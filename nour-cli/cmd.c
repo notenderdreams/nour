@@ -302,10 +302,44 @@ static Result find_target(const Project *proj, const char *name, Target **out)
 
 // What `nour clean` removes besides .nour itself. Best effort: a build is not
 // failed for it.
+// Refuse paths that could escape the project directory during clean.
+static bool is_safe_rel_path(const char *rel)
+{
+	if (!rel || !rel[0] || rel[0] == '/')
+		return false;
+	if (strcmp(rel, ".") == 0)
+		return false;
+
+	const char *p = rel;
+	while (*p) {
+		const char *e = strchr(p, '/');
+		usize clen = e ? (usize)(e - p) : strlen(p);
+		if (clen == 0 && e)
+			return false; // '//' — suspicious
+		if (clen == 2 && p[0] == '.' && p[1] == '.')
+			return false; // parent traversal
+		p = e ? e + 1 : p + clen;
+	}
+	return true;
+}
+
+/* What `nour clean` removes besides .nour and build/: the build directory and
+ * every action's outputs. One that could reach outside the project is left out. */
 static void record_clean_list(Arena *a, const char *project_dir, const Project *proj)
 {
+	const char **made = NULL;
+	Result r = actions_outputs(a, proj, &made);
+	result_free(&r); // out of memory: clean what we can
+
+	strbuf_open(a);
+	strbuf_printf(a, "%s\n.nour\n", project_build_dir(proj));
+	for (; made && *made; ++made) {
+		if (is_safe_rel_path(*made) && !strchr(*made, '\n')) {
+			strbuf_printf(a, "%s\n", *made);
+		}
+	}
 	const char *path = rnstr_path(a, project_dir, ".nour", "clean", NULL);
-	Result r = fs_write_file(path, rnstr_sprintf(a, "%s\n.nour\n", project_build_dir(proj)));
+	r = fs_write_file(path, strbuf_finish(a));
 	result_free(&r);
 }
 
@@ -367,6 +401,8 @@ static Result execute_project_build(
 	fflush(stdout); // before any compiler output
 	build_set_events(progress_start());
 
+	// Before building: a build that fails may already have run actions that made files.
+	record_clean_list(a, project_dir, proj);
 	Try(build_target(proj, project_dir, target_name, profile));
 
 	char duration[32];
@@ -381,7 +417,6 @@ static Result execute_project_build(
 	);
 	printf("%s  %s/%s\n", th.dim, out_dir, th.reset);
 
-	record_clean_list(a, project_dir, proj);
 	if (out_bin) {
 		Try(run_target_path(a, proj, project_dir, profile, named, out_bin));
 	}
@@ -727,29 +762,9 @@ Result cmd_action(Context *ctx)
 	if (ctx->n_args > 1) {
 		return Err("action '%s' takes no arguments", name);
 	}
+	record_clean_list(&a, project_dir, proj);
 	fflush(stdout); // before the action's own output
 	return action_run_named(proj, project_dir, action, resolve_profile(ctx));
-}
-
-// Refuse paths that could escape the project directory during clean.
-static bool is_safe_rel_path(const char *rel)
-{
-	if (!rel || !rel[0] || rel[0] == '/')
-		return false;
-	if (strcmp(rel, ".") == 0)
-		return false;
-
-	const char *p = rel;
-	while (*p) {
-		const char *e = strchr(p, '/');
-		usize clen = e ? (usize)(e - p) : strlen(p);
-		if (clen == 0 && e)
-			return false; // '//' — suspicious
-		if (clen == 2 && p[0] == '.' && p[1] == '.')
-			return false; // parent traversal
-		p = e ? e + 1 : p + clen;
-	}
-	return true;
 }
 
 // Removes `path` and reports it. A failure is counted, not fatal: one locked
