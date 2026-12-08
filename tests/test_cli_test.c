@@ -172,3 +172,54 @@ TEST(CLITest, crash_is_reported_with_its_signal)
 	ASSERT_STR_CONTAINS(out.stdout_str, "crash.now  CRASHED (SIGABRT)");
 	ASSERT_STR_CONTAINS(out.stdout_str, "1 crashed");
 }
+
+static usize occurrences(const char *text, const char *needle)
+{
+	usize n = 0;
+	for (const char *p = strstr(text, needle); p; p = strstr(p + 1, needle)) {
+		n++;
+	}
+	return n;
+}
+
+TEST(CLITest, library_of_two_tests_is_built_once_and_a_second_run_compiles_nothing)
+{
+	TMPDIR_AUTO(td);
+	LoggingCc w = logging_cc(td.path);
+	char manifest[1024];
+	snprintf(
+		manifest, sizeof(manifest),
+		"Library one = {\n    .sources = { \"one/*.c\" },\n};\n"
+		"Test ta = {\n    .sources = { \"ta/*.c\" },\n    .deps = { &one },\n};\n"
+		"Test tb = {\n    .sources = { \"tb/*.c\" },\n    .deps = { &one },\n};\n"
+		"Project P = {\n    .cc = \"%s\",\n    .targets = { &one },\n    .tests = { &ta, &tb },\n};\n",
+		w.cc
+	);
+	write_test_file(td.path, "project.nour", manifest);
+	write_test_file(td.path, "one/one.c", "int one(void) { return 1; }\n");
+	write_test_file(
+		td.path, "ta/a.c",
+		"#include <nour/test.h>\nint one(void);\nTEST(a, one) { ASSERT_EQ(one(), 1); }\n"
+	);
+	write_test_file(
+		td.path, "tb/b.c",
+		"#include <nour/test.h>\nint one(void);\nTEST(b, one) { ASSERT_EQ(one(), 1); }\n"
+	);
+
+	// The library, and each test's runner and file.
+	CliOutput out;
+	ASSERT_TRUE(run_cli(td.path, "test -j4", &out));
+	ASSERT_EQ(out.exit_code, 0);
+	ASSERT_STR_CONTAINS(out.stdout_str, "2 passed");
+	ASSERT_EQ(occurrences(out.stdout_str, " one              "), 1);
+	ASSERT_EQ(cc_calls(&w).compiles, 5);
+
+	remove(w.log);
+	ASSERT_TRUE(run_cli(td.path, "test -j4", &out));
+	ASSERT_EQ(out.exit_code, 0);
+	ASSERT_STR_CONTAINS(out.stdout_str, "2 passed");
+	ASSERT_EQ(occurrences(out.stdout_str, " one              "), 1);
+	CcCalls c = cc_calls(&w);
+	ASSERT_EQ(c.compiles, 0);
+	ASSERT_EQ(c.links, 0);
+}

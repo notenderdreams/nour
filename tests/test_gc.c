@@ -70,6 +70,9 @@ TEST(Gc, sweeps_leftover_temporaries_but_not_a_running_builds)
 		char pid[32];
 		snprintf(pid, sizeof(pid), "%ld", (long)getpid());
 		setenv("NOUR_TEST_KILL", pid, 1);
+		// One compile at a time: a sibling still running when the build is killed would
+		// outlive it and could write its temporary after the test has looked.
+		build_set_jobs(1);
 		Result r = build_project(&proj, td.path);
 		_exit(r.ok ? 0 : 1);
 	}

@@ -274,9 +274,12 @@ static CacheScope cache_scope(const BuildEnv *env, CacheKind kind, const char *t
 		.profile	 = env->profile,
 		.kind		 = kind,
 		.target		 = target,
-		.jobs		 = build_jobs,
-		.events		 = build_events,
 	};
+}
+
+static CompilePool compile_pool(void)
+{
+	return (CompilePool){.jobs = build_jobs, .events = build_events};
 }
 
 /* ─── Compile flags ─── */
@@ -800,22 +803,40 @@ static Result link_and_commit(
 
 /* ─── Targets ─── */
 
-static Result build_library(
-	const Library *lib, const Project *proj, const BuildEnv *env, const DepTransitive *trans
+/* A target of the build, planned: its sources are looked up and the missing ones
+ * queued in the build's compile pool. What its link needs is kept until then. */
+typedef struct {
+	const Target *target;
+	bool		  skipped; // Nour builds nothing for it
+	DepTransitive trans;
+	CacheScope	  scope;
+	const char	 *flags;
+	SystemFlags	  sys;
+	CachedObjects objects;
+	// A Test's: its files, one binary each, follow the sources all of them share.
+	StrList		 files;
+	const char **stems;
+	usize		 num_shared;
+} PlannedTarget;
+
+static Result plan_library(
+	Arena *a, const Project *proj, const BuildEnv *env, CompilePool *pool, PlannedTarget *pt
 ) {
+	const Library *lib = (const Library *)pt->target;
 	// Header-only, or prebuilt static and linked from where it is. Its dependents
 	// get its flags through dependency collection; Nour builds nothing for it, so
 	// it has no status line either. Neither has a prebuilt shared one.
 	if (deps_header_only(lib) || (lib->path && deps_lib_link(lib) == LIB_LINK_STATIC)) {
+		pt->skipped = true;
 		return Ok(NULL);
 	}
 	// Prebuilt shared: copied next to the program so the output directory runs
 	// on its own. Dependents' link keys hash the file, so this needs no cache entry.
 	if (lib->path) {
-		arena_scratch(a, 1024);
+		pt->skipped = true;
 		const char *copy;
-		Try(prebuilt_copy_path(&a, env, lib, &copy));
-		return fs_copy_file(&a, prebuilt_file(&a, env, lib), copy, NULL);
+		Try(prebuilt_copy_path(a, env, lib, &copy));
+		return fs_copy_file(a, prebuilt_file(a, env, lib), copy, NULL);
 	}
 
 	target_begin();
@@ -825,16 +846,13 @@ static Result build_library(
 		return Err(ERR_UNKNOWN_TARGET, lib->name);
 	}
 
-	arena_scratch(a, 16 * 1024);
-
 	StrList srcs = {0};
-	Try(collect_target_sources(&a, lib->name, lib->sources, lib->mods, env->project_dir, &srcs));
+	Try(collect_target_sources(a, lib->name, lib->sources, lib->mods, env->project_dir, &srcs));
 	if (!srcs.count) {
 		return Err(ERR_TARGET_ZERO_SOURCES, lib->name);
 	}
 
-	SystemFlags sys;
-	Try(system_flags(&a, env, lib->name, lib->system, trans, &sys));
+	Try(system_flags(a, env, lib->name, lib->system, &pt->trans, &pt->sys));
 	CompileInputs inputs = {
 		.cflags			 = lib->cflags,
 		.includes		 = lib->includes,
@@ -842,48 +860,53 @@ static Result build_library(
 		.defines		 = lib->defines,
 		.public_defines	 = lib->public_defines,
 		.mods			 = lib->mods,
-		.system_cflags	 = sys.cflags,
+		.system_cflags	 = pt->sys.cflags,
 	};
 	// -fPIC for static libraries too: they may be linked into a shared one.
-	const char *flags = compile_flags(&a, env, lib->name, &inputs, trans, true);
-	Try(record_compile_commands(proj, env, lib->name, flags, &srcs));
+	pt->flags = compile_flags(a, env, lib->name, &inputs, &pt->trans, true);
+	Try(record_compile_commands(proj, env, lib->name, pt->flags, &srcs));
 
-	CacheScope scope = cache_scope(env, CACHE_LIBRARY, lib->name);
-	CachedObjects objects;
-	Try(cache_objects(&a, &scope, flags, srcs.items, srcs.count, &objects));
+	pt->scope = cache_scope(env, CACHE_LIBRARY, lib->name);
+	return cache_find_objects(a, &pt->scope, pt->flags, srcs.items, srcs.count, pool, &pt->objects);
+}
 
-	const char *out_name = lib_file_name(&a, lib);
+static Result finish_library(Arena *a, const BuildEnv *env, PlannedTarget *pt)
+{
+	const Library *lib = (const Library *)pt->target;
+	const char *out_name = lib_file_name(a, lib);
 	if (lib->type == SHARED) {
 		const char *driver_args = "-shared";
 #ifdef __APPLE__
 		// The install name defaults to the -o path, which is a temporary one.
 		driver_args = rnstr_sprintf(
-			&a, "-shared -Xlinker -install_name -Xlinker %s",
-			sh_quote(&a, rnstr_path(&a, env->project_dir, env->out_dir, out_name, NULL))
+			a, "-shared -Xlinker -install_name -Xlinker %s",
+			sh_quote(a, rnstr_path(a, env->project_dir, env->out_dir, out_name, NULL))
 		);
 #endif
 		LinkRequest req = {
 			.kind		 = LINK_SHARED,
 			.out_name	 = out_name,
 			.driver_args = driver_args,
-			.flags		 = flags,
+			.flags		 = pt->flags,
 			.ldflags	 = lib->ldflags,
-			.system_libs = sys.libs,
+			.system_libs = pt->sys.libs,
 		};
-		return link_and_commit(&a, env, &scope, &req, &objects, trans);
+		return link_and_commit(a, env, &pt->scope, &req, &pt->objects, &pt->trans);
 	}
 
 	// Static archives defer their own deps to the final executable link.
+	const char *out_path = lib_out_path(a, env, lib);
 	CachedArtifact artifact;
-	Try(cache_archive(&a, &scope, out_name, &objects, lib_out_path(&a, env, lib), &artifact));
-	Try(cache_commit(&a, &scope, &objects, &artifact, 1));
-	target_end(lib->name, &objects, artifact.reused ? NULL : "archived");
+	Try(cache_archive(a, &pt->scope, out_name, &pt->objects, out_path, &artifact));
+	Try(cache_commit(a, &pt->scope, &pt->objects, &artifact, 1));
+	target_end(lib->name, &pt->objects, artifact.reused ? NULL : "archived");
 	return Ok(NULL);
 }
 
-static Result build_executable(
-	const Executable *exe, const Project *proj, const BuildEnv *env, const DepTransitive *trans
+static Result plan_executable(
+	Arena *a, const Project *proj, const BuildEnv *env, CompilePool *pool, PlannedTarget *pt
 ) {
+	const Executable *exe = (const Executable *)pt->target;
 	target_begin();
 	Try(generate_config_header(proj, (const Target *)exe, env->project_dir, env->profile));
 
@@ -896,20 +919,18 @@ static Result build_executable(
 		return Err(ERR_TARGET_NO_SOURCES, exe->name);
 	}
 
-	arena_scratch(a, 16 * 1024);
-
 	StrList srcs = {0};
-	Try(collect_target_sources(&a, exe->name, exe->sources, exe->mods, env->project_dir, &srcs));
+	Try(collect_target_sources(a, exe->name, exe->sources, exe->mods, env->project_dir, &srcs));
 
 	// If the root wasn't already matched by a glob, append it.
 	if (root) {
-		const char *full_root_path = rnstr_path(&a, env->project_dir, root, NULL);
+		const char *full_root_path = rnstr_path(a, env->project_dir, root, NULL);
 		bool found = false;
 		for (usize k = 0; k < srcs.count && !found; ++k) {
 			found = strcmp(srcs.items[k], full_root_path) == 0;
 		}
 		if (!found) {
-			Try(strlist_push(&a, &srcs, full_root_path));
+			Try(strlist_push(a, &srcs, full_root_path));
 		}
 	}
 
@@ -917,31 +938,33 @@ static Result build_executable(
 		return Err(ERR_TARGET_ZERO_SOURCES, exe->name);
 	}
 
-	SystemFlags sys;
-	Try(system_flags(&a, env, exe->name, exe->system, trans, &sys));
+	Try(system_flags(a, env, exe->name, exe->system, &pt->trans, &pt->sys));
 	CompileInputs inputs = {
 		.cflags		   = exe->cflags,
 		.includes	   = exe->includes,
 		.defines	   = exe->defines,
 		.mods		   = exe->mods,
-		.system_cflags = sys.cflags,
+		.system_cflags = pt->sys.cflags,
 	};
-	const char *flags = compile_flags(&a, env, exe->name, &inputs, trans, false);
-	Try(record_compile_commands(proj, env, exe->name, flags, &srcs));
+	pt->flags = compile_flags(a, env, exe->name, &inputs, &pt->trans, false);
+	Try(record_compile_commands(proj, env, exe->name, pt->flags, &srcs));
 
-	CacheScope scope = cache_scope(env, CACHE_EXECUTABLE, exe->name);
-	CachedObjects objects;
-	Try(cache_objects(&a, &scope, flags, srcs.items, srcs.count, &objects));
+	pt->scope = cache_scope(env, CACHE_EXECUTABLE, exe->name);
+	return cache_find_objects(a, &pt->scope, pt->flags, srcs.items, srcs.count, pool, &pt->objects);
+}
 
+static Result finish_executable(Arena *a, const BuildEnv *env, PlannedTarget *pt)
+{
+	const Executable *exe = (const Executable *)pt->target;
 	LinkRequest req = {
-		.kind		 = LINK_EXECUTABLE,
-		.out_name	 = exe->name,
-		.driver_args = "",
-		.flags		 = flags,
-		.ldflags	 = exe->ldflags,
-		.system_libs = sys.libs,
-	};
-	return link_and_commit(&a, env, &scope, &req, &objects, trans);
+			  .kind		   = LINK_EXECUTABLE,
+			  .out_name	   = exe->name,
+			  .driver_args = "",
+			  .flags	   = pt->flags,
+			  .ldflags	   = exe->ldflags,
+			  .system_libs = pt->sys.libs,
+	  };
+	return link_and_commit(a, env, &pt->scope, &req, &pt->objects, &pt->trans);
 }
 
 /* ─── Tests ─── */
@@ -1033,105 +1056,107 @@ static Result write_test_runner(Arena *a, const BuildEnv *env, const char *test)
 	return Ok((void *)runner_path);
 }
 
-static Result build_test(
-	const Test *test, const Project *proj, const BuildEnv *env, const DepTransitive *trans,
-	Arena *out_arena, TestBinaries *out
-) {
+static Result
+plan_test(Arena *a, const Project *proj, const BuildEnv *env, CompilePool *pool, PlannedTarget *pt)
+{
+	const Test *test = (const Test *)pt->target;
 	target_begin();
-	Try(generate_config_header(proj, (const Target *)test, env->project_dir, env->profile));
+	Try(generate_config_header(proj, pt->target, env->project_dir, env->profile));
 
 	if (!test->sources || !test->sources[0]) {
 		return Err(ERR_TARGET_NO_SOURCES, test->name);
 	}
 
-	arena_scratch(a, 16 * 1024);
-
-	StrList files = {0};
-	Try(collect_target_sources(&a, test->name, test->sources, NULL, env->project_dir, &files));
-	if (!files.count) {
+	Try(collect_target_sources(a, test->name, test->sources, NULL, env->project_dir, &pt->files));
+	if (!pt->files.count) {
 		return Err(ERR_TARGET_ZERO_SOURCES, test->name);
 	}
 
-	const char **stems = arena_alloc(&a, files.count * sizeof(*stems));
-	for (usize i = 0; i < files.count; ++i) {
-		stems[i] = source_stem(&a, files.items[i]);
+	pt->stems = arena_alloc(a, pt->files.count * sizeof(*pt->stems));
+	for (usize i = 0; i < pt->files.count; ++i) {
+		pt->stems[i] = source_stem(a, pt->files.items[i]);
 		for (usize j = 0; j < i; ++j) {
-			if (strcmp(stems[i], stems[j]) == 0) {
-				return Err(ERR_TEST_DUPLICATE_FILE, test->name, stems[i]);
+			if (strcmp(pt->stems[i], pt->stems[j]) == 0) {
+				return Err(ERR_TEST_DUPLICATE_FILE, test->name, pt->stems[i]);
 			}
 		}
 	}
 
 	StrList srcs = {0};
-	Try(collect_shared_sources(&a, test, trans, env->project_dir, &files, &srcs));
-	const char *runner = Unwrap(write_test_runner(&a, env, test->name));
-	Try(strlist_push(&a, &srcs, runner));
-	usize num_shared = srcs.count;
-	for (usize i = 0; i < files.count; ++i) {
-		Try(strlist_push(&a, &srcs, files.items[i]));
+	Try(collect_shared_sources(a, test, &pt->trans, env->project_dir, &pt->files, &srcs));
+	const char *runner = Unwrap(write_test_runner(a, env, test->name));
+	Try(strlist_push(a, &srcs, runner));
+	pt->num_shared = srcs.count;
+	for (usize i = 0; i < pt->files.count; ++i) {
+		Try(strlist_push(a, &srcs, pt->files.items[i]));
 	}
 
-	SystemFlags sys;
-	Try(system_flags(&a, env, test->name, test->system, trans, &sys));
+	Try(system_flags(a, env, test->name, test->system, &pt->trans, &pt->sys));
 	CompileInputs inputs = {
 		.cflags		   = test->cflags,
 		.includes	   = test->includes,
 		.defines	   = test->defines,
-		.mods		   = test_mods(&a, test, trans),
-		.system_cflags = sys.cflags,
+		.mods		   = test_mods(a, test, &pt->trans),
+		.system_cflags = pt->sys.cflags,
 	};
-	const char *flags = compile_flags(&a, env, test->name, &inputs, trans, false);
-	Try(record_compile_commands(proj, env, test->name, flags, &srcs));
+	pt->flags = compile_flags(a, env, test->name, &inputs, &pt->trans, false);
+	Try(record_compile_commands(proj, env, test->name, pt->flags, &srcs));
 
-	CacheScope scope = cache_scope(env, CACHE_TEST, test->name);
-	CachedObjects objects;
-	Try(cache_objects(&a, &scope, flags, srcs.items, srcs.count, &objects));
+	pt->scope = cache_scope(env, CACHE_TEST, test->name);
+	return cache_find_objects(a, &pt->scope, pt->flags, srcs.items, srcs.count, pool, &pt->objects);
+}
 
-	const char *bin_dir = rnstr_path(&a, env->project_dir, env->out_dir, "tests", test->name, NULL);
+static Result finish_test(
+	Arena *a, const BuildEnv *env, const PlannedTarget *pt, Arena *out_arena, TestBinaries *out
+) {
+	const Test *test = (const Test *)pt->target;
+	const char *bin_dir = rnstr_path(a, env->project_dir, env->out_dir, "tests", test->name, NULL);
 	Try(fs_create_dir(bin_dir));
 
-	TestBinary *items = arena_alloc(out_arena, (out->count + files.count) * sizeof(*items));
+	usize nfiles = pt->files.count;
+	usize num_shared = pt->num_shared;
+	TestBinary *items = arena_alloc(out_arena, (out->count + nfiles) * sizeof(*items));
 	if (out->count) {
 		memcpy(items, out->items, out->count * sizeof(*items));
 	}
 	out->items = items;
 
 	// Each binary links the shared objects plus its own file's object.
-	const char **objs = arena_alloc(&a, (num_shared + 1) * sizeof(*objs));
-	const char **deps = arena_alloc(&a, (num_shared + 1) * sizeof(*deps));
-	memcpy(objs, objects.objects, num_shared * sizeof(*objs));
-	memcpy(deps, objects.depfiles, num_shared * sizeof(*deps));
+	const char **objs = arena_alloc(a, (num_shared + 1) * sizeof(*objs));
+	const char **deps = arena_alloc(a, (num_shared + 1) * sizeof(*deps));
+	memcpy(objs, pt->objects.objects, num_shared * sizeof(*objs));
+	memcpy(deps, pt->objects.depfiles, num_shared * sizeof(*deps));
 
-	CachedArtifact *artifacts = arena_alloc(&a, files.count * sizeof(*artifacts));
+	CachedArtifact *artifacts = arena_alloc(a, nfiles * sizeof(*artifacts));
 	usize reused = 0;
-	for (usize i = 0; i < files.count; ++i) {
-		objs[num_shared] = objects.objects[num_shared + i];
-		deps[num_shared] = objects.depfiles[num_shared + i];
+	for (usize i = 0; i < nfiles; ++i) {
+		objs[num_shared] = pt->objects.objects[num_shared + i];
+		deps[num_shared] = pt->objects.depfiles[num_shared + i];
 		CachedObjects one = {.objects = objs, .depfiles = deps, .count = num_shared + 1};
 
-		const char *path = rnstr_path(out_arena, bin_dir, stems[i], NULL);
+		const char *path = rnstr_path(out_arena, bin_dir, pt->stems[i], NULL);
 		LinkRequest req = {
 			 .kind		  = LINK_EXECUTABLE,
-			 .out_name	  = stems[i],
+			 .out_name	  = pt->stems[i],
 			 .out_path	  = path,
 			 .driver_args = "",
-			 .flags		  = flags,
+			 .flags		  = pt->flags,
 			 .ldflags	  = test->ldflags,
-			 .system_libs = sys.libs,
+			 .system_libs = pt->sys.libs,
 		 };
-		Try(link_target(&a, env, &scope, &req, &one, trans, &artifacts[i]));
+		Try(link_target(a, env, &pt->scope, &req, &one, &pt->trans, &artifacts[i]));
 		reused += artifacts[i].reused;
 
 		out->items[out->count++] = (TestBinary){
 			.test	= test,
-			.source = rnstr_dup(out_arena, files.items[i]),
+			.source = rnstr_dup(out_arena, pt->files.items[i]),
 			.path	= path,
 		};
 	}
 
-	Try(cache_commit(&a, &scope, &objects, artifacts, files.count));
+	Try(cache_commit(a, &pt->scope, &pt->objects, artifacts, nfiles));
 	target_end(
-		test->name, &objects, rnstr_sprintf(&a, "%zu/%zu test links reused", reused, files.count)
+		test->name, &pt->objects, rnstr_sprintf(a, "%zu/%zu test links reused", reused, nfiles)
 	);
 	return Ok(NULL);
 }
@@ -1186,30 +1211,60 @@ static Result begin_build(
 	return fs_create_dir(rnstr_path(a, abs_dir, env->out_dir, NULL));
 }
 
-static Result build_planned(const Project *proj, const BuildEnv *env, const DepPlan *plan)
-{
-	for (usize i = 0; i < plan->count; ++i) {
-		Target *target = plan->targets[i];
-		// ta owns the transitive flag data for this target's build.
-		arena_scratch(ta, 4096);
-		DepTransitive trans = {0};
-		Try(deps_collect_transitive(proj, target, &ta, &trans));
+/* Plans each of `count` targets into `planned`, queueing what is missing in `pool`. */
+static Result plan_targets(
+	Arena *a, const Project *proj, const BuildEnv *env, CompilePool *pool, Target **targets,
+	usize count, PlannedTarget *planned
+) {
+	for (usize i = 0; i < count; ++i) {
+		PlannedTarget *pt = &planned[i];
+		*pt				  = (PlannedTarget){.target = targets[i]};
+		Try(deps_collect_transitive(proj, pt->target, a, &pt->trans));
 
-		if (target->kind == T_EXECUTABLE) {
-			Try(build_executable((Executable *)target, proj, env, &trans));
-		} else if (target->kind == T_LIBRARY) {
-			Try(build_library((Library *)target, proj, env, &trans));
+		if (pt->target->kind == T_EXECUTABLE) {
+			Try(plan_executable(a, proj, env, pool, pt));
+		} else if (pt->target->kind == T_LIBRARY) {
+			Try(plan_library(a, proj, env, pool, pt));
+		} else if (pt->target->kind == T_TEST) {
+			Try(plan_test(a, proj, env, pool, pt));
 		} else {
-			return Err(ERR_UNKNOWN_TARGET, target->name);
+			return Err(ERR_UNKNOWN_TARGET, pt->target->name);
 		}
 	}
 	return Ok(NULL);
 }
 
+// Archives and links planned executables and libraries, in order.
+static Result finish_targets(Arena *a, const BuildEnv *env, PlannedTarget *planned, usize count)
+{
+	for (usize i = 0; i < count; ++i) {
+		PlannedTarget *pt = &planned[i];
+		if (pt->skipped) {
+			continue;
+		}
+		if (pt->target->kind == T_EXECUTABLE) {
+			Try(finish_executable(a, env, pt));
+		} else {
+			Try(finish_library(a, env, pt));
+		}
+	}
+	return Ok(NULL);
+}
+
+static bool targets_contain(Target **targets, usize count, const Target *t)
+{
+	for (usize i = 0; i < count; ++i) {
+		if (targets[i] == t) {
+			return true;
+		}
+	}
+	return false;
+}
+
 Result build_target(
 	const Project *proj, const char *project_dir, const char *target_name, const char *profile
 ) {
-	arena_scratch(a, 1024);
+	arena_scratch(a, 64 * 1024);
 	if (!proj->targets) {
 		// Nothing to build, but a mistyped profile is still an error.
 		BuildEnv env;
@@ -1228,7 +1283,14 @@ Result build_target(
 	Try(deps_resolve(proj, target_name, &a, &plan));
 	Try(check_prebuilt(&env, plan.targets, plan.count));
 	Try(resolve_system(&env, plan.targets, plan.count));
-	return build_planned(proj, &env, &plan);
+
+	// Every compile first, from one pool; then archives and links in plan order,
+	// so each link finds the outputs of the targets before it.
+	PlannedTarget *planned = arena_alloc(&a, (plan.count ? plan.count : 1) * sizeof(*planned));
+	CompilePool pool = compile_pool();
+	Try(plan_targets(&a, proj, &env, &pool, plan.targets, plan.count, planned));
+	Try(cache_compile(&a, &pool));
+	return finish_targets(&a, &env, planned, plan.count);
 }
 
 Result build_tests(
@@ -1240,7 +1302,7 @@ Result build_tests(
 		return Err(ERR_NO_TESTS, proj->name);
 	}
 
-	arena_scratch(a, 4096);
+	arena_scratch(a, 64 * 1024);
 	char abs_dir[PATH_MAX];
 	CacheLock lock __attribute__((cleanup(cache_unlock))) = CACHE_LOCK_NONE;
 	BuildEnv env;
@@ -1248,51 +1310,55 @@ Result build_tests(
 	SystemLibs system = {.arena = &a, .work_dir = rnstr_path(&a, abs_dir, ".nour", NULL)};
 	env.system = &system;
 
+	usize num_tests = 0;
+	for (void **t = proj->tests; *t; ++t) {
+		num_tests++;
+	}
+	DepPlan *plans = arena_alloc(&a, num_tests * sizeof(*plans));
+	Target **tests = arena_alloc(&a, num_tests * sizeof(*tests));
+	usize num_selected = 0, num_deps = 0;
 	for (void **t = proj->tests; *t; ++t) {
 		Test *test = *t;
 		if (test_name && test_name[0] && (!test->name || strcmp(test->name, test_name) != 0)) {
 			continue;
 		}
-		arena_scratch(ta, 4096);
-		DepPlan plan = {0};
-		Try(deps_resolve_test(proj, test, &ta, &plan));
-		Try(check_prebuilt(&env, plan.targets, plan.count));
-		Try(resolve_system(&env, plan.targets, plan.count));
-		Target *self = (Target *)test;
-		Try(resolve_system(&env, &self, 1));
+		DepPlan *plan = &plans[num_selected];
+		*plan		  = (DepPlan){0};
+		Try(deps_resolve_test(proj, test, &a, plan));
+		Try(check_prebuilt(&env, plan->targets, plan->count));
+		Try(resolve_system(&env, plan->targets, plan->count));
+		tests[num_selected++] = (Target *)test;
+		Try(resolve_system(&env, &tests[num_selected - 1], 1));
+		num_deps += plan->count;
+	}
+	if (!num_selected) {
+		return Err(ERR_TARGET_NOT_FOUND, test_name, proj->name);
 	}
 
-	bool found = false;
-	for (void **t = proj->tests; *t; ++t) {
-		const Test *test = *t;
-		if (test_name && test_name[0] && (!test->name || strcmp(test->name, test_name) != 0)) {
-			continue;
-		}
-		found = true;
-
-		arena_scratch(ta, 4096);
-		DepPlan plan = {0};
-		Try(deps_resolve_test(proj, test, &ta, &plan));
-
-		// Only libraries are built: a tested executable's code is compiled into
-		// the test binaries, and its own link is not needed.
-		usize n = 0;
-		for (usize i = 0; i < plan.count; ++i) {
-			if (plan.targets[i]->kind == T_LIBRARY) {
-				plan.targets[n++] = plan.targets[i];
+	// The libraries of every selected test, each once and dependencies first: a
+	// library's dependencies come before it in its test's plan, so they are
+	// already listed when it is. A tested executable is not built: its code is
+	// compiled into the test binaries.
+	Target **order = arena_alloc(&a, (num_deps + num_selected) * sizeof(*order));
+	usize num_libs = 0;
+	for (usize s = 0; s < num_selected; ++s) {
+		for (usize i = 0; i < plans[s].count; ++i) {
+			Target *t = plans[s].targets[i];
+			if (t->kind == T_LIBRARY && !targets_contain(order, num_libs, t)) {
+				order[num_libs++] = t;
 			}
 		}
-		plan.count = n;
-		Try(build_planned(proj, &env, &plan));
-
-		DepTransitive trans = {0};
-		Try(deps_collect_transitive(proj, (const Target *)test, &ta, &trans));
-
-		Try(build_test(test, proj, &env, &trans, out_arena, out));
 	}
+	memcpy(order + num_libs, tests, num_selected * sizeof(*order));
+	usize count = num_libs + num_selected;
 
-	if (!found) {
-		return Err(ERR_TARGET_NOT_FOUND, test_name, proj->name);
+	PlannedTarget *planned = arena_alloc(&a, count * sizeof(*planned));
+	CompilePool pool = compile_pool();
+	Try(plan_targets(&a, proj, &env, &pool, order, count, planned));
+	Try(cache_compile(&a, &pool));
+	Try(finish_targets(&a, &env, planned, num_libs));
+	for (usize i = num_libs; i < count; ++i) {
+		Try(finish_test(&a, &env, &planned[i], out_arena, out));
 	}
 	return Ok(NULL);
 }
