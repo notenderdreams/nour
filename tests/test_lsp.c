@@ -678,17 +678,26 @@ open_at_cursor(LspSession *s, Arena *a, const char *uri, const char *text, i32 *
 	send(s, a, json_writer_finish(&w));
 }
 
+/* Sends `method` at a position of `uri`, with `extra` (`,"key":value…` or "")
+ * added to its params, and returns the response. */
+static const JsonValue *request_at(
+	LspSession *s, Arena *a, const char *method, const char *uri, i32 line, i32 col,
+	const char *extra
+) {
+	const char *msg = rnstr_sprintf(
+		a,
+		"{\"jsonrpc\":\"2.0\",\"id\":9,\"method\":\"%s\",\"params\":{\"textDocument\":"
+		"{\"uri\":\"%s\"},\"position\":{\"line\":%d,\"character\":%d}%s}}",
+		method, uri, line, col, extra
+	);
+	return send(s, a, msg);
+}
+
 // Sends `method` at a position of `uri` and returns the response's result.
 static const JsonValue *
 at_position(LspSession *s, Arena *a, const char *method, const char *uri, i32 line, i32 col)
 {
-	const char *msg = rnstr_sprintf(
-		a,
-		"{\"jsonrpc\":\"2.0\",\"id\":9,\"method\":\"%s\",\"params\":{\"textDocument\":"
-		"{\"uri\":\"%s\"},\"position\":{\"line\":%d,\"character\":%d}}}",
-		method, uri, line, col
-	);
-	return json_get(send(s, a, msg), "result");
+	return json_get(request_at(s, a, method, uri, line, col, ""), "result");
 }
 
 // Completion at the `|` of `text`, opened as `uri`.
@@ -1115,4 +1124,46 @@ TEST(Lsp, an_unterminated_block_does_not_stop_navigation_below_it)
 	ASSERT_NOT_NULL(item(r, "core"));
 	ASSERT_NOT_NULL(item(r, "half"));
 	ASSERT_NOT_NULL(item(r, "app"));
+}
+
+/* ─── References and rename ─── */
+
+// `core` is declared in core/mod.nour and used in both files.
+static const char *const CORE_MOD =
+	"Module core = {\n};\nExecutable tool = {\n\t.mods = { &core },\n};\n";
+static const char *const USES_CORE =
+	"#include \"core/mod.nour\"\nExecutable app = {\n\t.mods = { &co|re },\n};\n";
+
+// References at the `|` of `text`, opened as `uri`.
+static const JsonValue *
+references(LspSession *s, Arena *a, const char *uri, const char *text, bool with_declaration)
+{
+	i32 line, col;
+	open_at_cursor(s, a, uri, text, &line, &col);
+	const char *extra = rnstr_sprintf(
+		a, ",\"context\":{\"includeDeclaration\":%s}", with_declaration ? "true" : "false"
+	);
+	return json_get(request_at(s, a, "textDocument/references", uri, line, col, extra), "result");
+}
+
+TEST(Lsp, references_list_each_use_of_a_name_across_files)
+{
+	arena_scratch(a);
+	TMPDIR_AUTO(td);
+	write_test_file(td.path, "core/mod.nour", CORE_MOD);
+	LspSession s __attribute__((cleanup(lsp_session_free)));
+	lsp_session_init(&s);
+	session_up(&s, &a);
+
+	const char *uri = rnstr_sprintf(&a, "file://%s/project.nour", td.path);
+	const char *mod = rnstr_sprintf(&a, "file://%s/core/mod.nour", td.path);
+	const JsonValue *r = references(&s, &a, uri, USES_CORE, false);
+	ASSERT_TRUE(json_is(r, JSON_ARRAY));
+	ASSERT_EQ(r->arr.len, 2);
+	expect_location(r->arr.items[0], uri, 2, 12, 16);
+	expect_location(r->arr.items[1], mod, 3, 12, 16);
+
+	r = references(&s, &a, uri, USES_CORE, true);
+	ASSERT_EQ(r->arr.len, 3);
+	expect_location(r->arr.items[1], mod, 0, 7, 11);
 }

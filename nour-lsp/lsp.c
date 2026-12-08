@@ -277,6 +277,8 @@ static Result on_initialize(Call *c)
 	json_bool(&w, true);
 	json_key(&w, "documentSymbolProvider");
 	json_bool(&w, true);
+	json_key(&w, "referencesProvider");
+	json_bool(&w, true);
 	json_obj_end(&w);
 	json_key(&w, "serverInfo");
 	json_obj_begin(&w);
@@ -374,6 +376,11 @@ static Result on_definition(Call *c)
 	return lsp_definition(c->s, c->a, c->params);
 }
 
+static Result on_references(Call *c)
+{
+	return lsp_references(c->s, c->a, c->params);
+}
+
 static Result on_document_symbol(Call *c)
 {
 	return lsp_document_symbol(c->s, c->a, c->params);
@@ -393,6 +400,7 @@ static const Route requests[] = {
 	{"textDocument/hover", on_hover},
 	{"textDocument/definition", on_definition},
 	{"textDocument/documentSymbol", on_document_symbol},
+	{"textDocument/references", on_references},
 };
 
 static const Route notifications[] = {
