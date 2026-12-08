@@ -83,9 +83,14 @@ Result fs_make_temp_dir(Arena *a, const char *prefix, const char **out)
 	if (!tmp || !*tmp) {
 		tmp = "/tmp";
 	}
-	char *path = rnstr_sprintf(a, "%s/%s-XXXXXX", tmp, prefix);
+	// macOS's TMPDIR ends in a slash; a path with `//` would not match a normalized one.
+	usize len = strlen(tmp);
+	while (len > 1 && tmp[len - 1] == '/') {
+		len--;
+	}
+	char *path = rnstr_sprintf(a, "%.*s/%sXXXXXX", (int)len, tmp, prefix);
 	if (!mkdtemp(path)) {
-		return Err(ERR_DIR_CREATE, path);
+		return Err(ERR_TEMP_DIR_CREATE, path, strerror(errno));
 	}
 	*out = path;
 	return Ok(NULL);

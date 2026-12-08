@@ -45,7 +45,7 @@ const char *fs_temp_path(Arena *a, const char *final_path);
 bool		fs_is_temp(const char *name);
 bool		fs_is_stale_temp(const char *name);
 
-// A new empty directory `<prefix>-XXXXXX` under $TMPDIR (or /tmp); the caller removes it.
+// A new empty directory `<prefix>XXXXXX` under $TMPDIR (or /tmp); the caller removes it.
 Result fs_make_temp_dir(Arena *a, const char *prefix, const char **out);
 
 // Names in a directory, sorted, without "." and "..". A missing directory is empty.

@@ -376,7 +376,7 @@ static void map_columns(Check *c, const char *generated)
 static Result compile_check(Check *c, const char *generated)
 {
 	const char *dir;
-	Try(fs_make_temp_dir(c->a, "nour-lsp", &dir));
+	Try(fs_make_temp_dir(c->a, "nour-lsp-", &dir));
 	defer(remove_temp_dir, dir);
 
 	const char *src = rnstr_path(c->a, dir, "manifest.c", NULL);

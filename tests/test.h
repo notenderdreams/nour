@@ -21,6 +21,8 @@
 #include <string.h>
 #include <unistd.h>
 #include "types.h"
+#include "arena.h"
+#include "fs.h"
 
 #define ASSERT_RESULT_OK(res_expr)                                             \
 	do {                                                                       \
@@ -75,18 +77,15 @@ static inline void tf_free_str(char **p)
 
 static inline bool test_tmpdir_make(char *buf, usize cap)
 {
-	const char *tmp = getenv("TMPDIR");
-	if (!tmp || !*tmp)
-		tmp = "/tmp";
-	// macOS's TMPDIR ends in a slash; a path with `//` would not match one the LSP index normalized.
-	usize len = strlen(tmp);
-	while (len > 1 && tmp[len - 1] == '/')
-		len--;
-	snprintf(buf, cap, "%.*s/nour_test_XXXXXX", (int)len, tmp);
-	if (!mkdtemp(buf)) {
+	arena_scratch(a, 512);
+	const char *dir = NULL;
+	Result r = fs_make_temp_dir(&a, "nour_test_", &dir);
+	if (!r.ok || strlen(dir) >= cap) {
+		result_free(&r);
 		buf[0] = '\0';
 		return false;
 	}
+	memcpy(buf, dir, strlen(dir) + 1);
 	return true;
 }
 

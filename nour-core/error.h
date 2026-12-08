@@ -83,6 +83,7 @@ typedef enum {
 	ERR_PREBUILT_WITH_SOURCES,
 	ERR_PREBUILT_TYPE,
 	ERR_OUTPUT_NAME_CLASH,
+	ERR_TEMP_DIR_CREATE,
 	ERR_MAX,
 } ErrorCode;
 
@@ -170,6 +171,7 @@ __attribute__((unused)) static const char *const messages[] = {
 		"Library '%s' has .path and .sources or .mods; a prebuilt library is not compiled",
 	[ERR_PREBUILT_TYPE] = "Library '%s' has .type = SHARED but '%s' is a static archive",
 	[ERR_OUTPUT_NAME_CLASH] = "Library '%s' and Library '%s' both put '%s' in the output directory",
+	[ERR_TEMP_DIR_CREATE] = "failed to create temporary directory '%s': %s",
 };
 
 #define error_messages messages
