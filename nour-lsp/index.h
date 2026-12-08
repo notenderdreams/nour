@@ -62,6 +62,10 @@ typedef struct {
  * in `a`. */
 Index index_build(Arena *a, const LspSession *s, const char *uri);
 
+/* The `project.nour` that `path` belongs to: the nearest one at or above its
+ * directory, open or on disk, or NULL outside any project. */
+const char *index_project_of(Arena *a, const LspSession *s, const char *path);
+
 // Scans one manifest's text, with no URI or path and no includes followed.
 IndexFile index_scan(Arena *a, StrView text);
 

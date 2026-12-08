@@ -527,6 +527,70 @@ TEST(LspDiagnostics, error_in_an_unsaved_included_file_is_published_for_that_fil
 	ASSERT_TRUE(!rd || rd->arr.len == 0);
 }
 
+static usize publish_count(const Published *p, const char *uri)
+{
+	usize n = 0;
+	for (usize i = 0; i < p->len; i++) {
+		const char *u = json_path_str(p->items[i], "uri");
+		if (u && strcmp(u, uri) == 0) {
+			n++;
+		}
+	}
+	return n;
+}
+
+TEST(LspDiagnostics, an_unsaved_file_reached_through_dot_dot_is_checked_once_as_open)
+{
+	TMPDIR_AUTO(td);
+	arena_scratch(a);
+	LspSession s __attribute__((cleanup(lsp_session_free)));
+	lsp_session_init(&s);
+	session_up(&s, &a);
+
+	write_test_file(td.path, "project.nour", "#include \"core/mod.nour\"\n" APP_PROJECT);
+	write_test_file(td.path, "core/mod.nour", "#include \"../other/mod.nour\"\n");
+	write_test_file(
+		td.path, "other/mod.nour", "Executable app = {\n\t.sources = { \"m.c\" },\n};\n"
+	);
+
+	const char *other = file_uri(&a, td.path, "other/mod.nour");
+	open_doc(&s, &a, other, 2, "Executable app = {\n\t.srcs = { \"m.c\" },\n};\n");
+
+	Published p = idle(&s, &a);
+	for (usize i = 0; i < p.len; i++) {
+		EXPECT_NULL(strstr(json_path_str(p.items[i], "uri"), ".."));
+	}
+	EXPECT_EQ(publish_count(&p, other), 1);
+	const JsonValue *d = diagnostics_for(&p, other);
+	ASSERT_NOT_NULL(d);
+	ASSERT_EQ(d->arr.len, 1);
+	ASSERT_EQ(diag_num(d, 0, "range.start.line"), 1);
+	ASSERT_EQ(diag_num(d, 0, "range.start.character"), 2);
+}
+
+TEST(LspDiagnostics, a_module_beside_a_project_at_the_filesystem_root_is_checked_with_it)
+{
+	arena_scratch(a);
+	LspSession s __attribute__((cleanup(lsp_session_free)));
+	lsp_session_init(&s);
+	session_up(&s, &a);
+
+	// Both files exist only in the editor; on its own, mod.nour's `&lib` is undeclared.
+	const char *root = "file:///project.nour";
+	const char *mod = "file:///mod.nour";
+	open_doc(
+		&s, &a, root, 1,
+		"Library lib = {};\n#include \"mod.nour\"\nProject P = {\n\t.targets = { &app },\n};\n"
+	);
+	open_doc(&s, &a, mod, 1, "Executable app = {\n\t.deps = { &lib },\n};\n");
+
+	Published p = idle(&s, &a);
+	const JsonValue *d = diagnostics_for(&p, mod);
+	ASSERT_NOT_NULL(d);
+	EXPECT_EQ(d->arr.len, 0);
+	EXPECT_EQ(publish_count(&p, mod), 1);
+}
+
 TEST(LspDiagnostics, fixing_the_text_publishes_an_empty_list)
 {
 	TMPDIR_AUTO(td);

@@ -1,6 +1,7 @@
 #include "index.h"
 #include "fs.h"
 #include "uri.h"
+#include "utils.h"
 
 #include <ctype.h>
 #include <string.h>
@@ -96,11 +97,6 @@ static usize push_symbol(SymList *l, Symbol sym)
 	return l->len++;
 }
 
-static bool is_ident(char ch)
-{
-	return isalnum((u8)ch) || ch == '_';
-}
-
 static usize skip_spaces(StrView text, usize i, usize end)
 {
 	while (i < end && (text.data[i] == ' ' || text.data[i] == '\t'))
@@ -110,7 +106,7 @@ static usize skip_spaces(StrView text, usize i, usize end)
 
 static usize skip_ident(StrView text, usize i, usize end)
 {
-	while (i < end && is_ident(text.data[i]))
+	while (i < end && is_ident_char(text.data[i]))
 		i++;
 	return i;
 }
@@ -301,102 +297,6 @@ const Symbol *index_declaration(const Index *idx, StrView name, const IndexFile 
 	return NULL;
 }
 
-/* ─── Paths and URIs ─── */
-
-static i32 hex_digit(char ch)
-{
-	if (ch >= '0' && ch <= '9')
-		return ch - '0';
-	ch = (char)tolower((u8)ch);
-	return (ch >= 'a' && ch <= 'f') ? ch - 'a' + 10 : -1;
-}
-
-static const char *const FILE_SCHEME = "file://";
-
-/* Decodes the next byte of a URI's path at `*p`, advancing past it. Returns -1
- * at the end. */
-static i32 uri_next(const char **p)
-{
-	const char *c = *p;
-	if (!*c)
-		return -1;
-	i32 hi, lo;
-	if (*c == '%' && (hi = hex_digit(c[1])) >= 0 && (lo = hex_digit(c[2])) >= 0) {
-		*p += 3;
-		return hi * 16 + lo;
-	}
-	*p += 1;
-	return (u8)*c;
-}
-
-// Whether `uri` is the file:// URI of `path`, however it is percent-encoded.
-static bool uri_names(const char *uri, const char *path)
-{
-	usize prefix = strlen(FILE_SCHEME);
-	if (strncmp(uri, FILE_SCHEME, prefix) != 0)
-		return false;
-	// The authority is empty or `localhost`; the path starts at its first slash.
-	const char *p = strchr(uri + prefix, '/');
-	if (!p)
-		return false;
-	for (;; path++) {
-		i32 ch = uri_next(&p);
-		if (ch < 0 || !*path)
-			return ch < 0 && !*path;
-		if (ch != (u8)*path)
-			return false;
-	}
-}
-
-static const char *dir_of(Arena *a, const char *path)
-{
-	const char *slash = strrchr(path, '/');
-	if (!slash)
-		return ".";
-	if (slash == path)
-		return "/";
-	return rnstr_sv_dup(a, sv_new(path, (usize)(slash - path)));
-}
-
-/* `path` with its `.` and `..` segments and repeated slashes resolved
- * lexically, so that one file reached by two spellings is indexed once. */
-static const char *normalize_path(Arena *a, const char *path)
-{
-	usize len = strlen(path);
-	StrView *segs = arena_alloc(a, (len / 2 + 1) * sizeof(*segs));
-	usize n = 0;
-	bool absolute = path[0] == '/';
-	for (const char *p = path; *p;) {
-		const char *slash = strchr(p, '/');
-		usize seg_len = slash ? (usize)(slash - p) : strlen(p);
-		StrView seg = sv_new(p, seg_len);
-		if (sv_eq_cstr(seg, "..")) {
-			if (n > 0 && !sv_eq_cstr(segs[n - 1], ".."))
-				n--;
-			else if (!absolute) // above the root, `..` stays at the root
-				segs[n++] = seg;
-		} else if (seg_len > 0 && !sv_eq_cstr(seg, ".")) {
-			segs[n++] = seg;
-		}
-		p += seg_len + (slash ? 1 : 0);
-	}
-
-	char *out = arena_alloc(a, len + 2);
-	usize o = 0;
-	if (absolute)
-		out[o++] = '/';
-	for (usize i = 0; i < n; i++) {
-		if (i > 0)
-			out[o++] = '/';
-		memcpy(out + o, segs[i].data, segs[i].len);
-		o += segs[i].len;
-	}
-	if (o == 0)
-		out[o++] = '.';
-	out[o] = '\0';
-	return out;
-}
-
 /* ─── The include graph ─── */
 
 typedef struct {
@@ -407,19 +307,9 @@ typedef struct {
 	usize cap;
 } FileList;
 
-// The open document at `path`, which the editor may name with a differently encoded URI.
-static const LspDocument *open_document(const LspSession *s, const char *path)
-{
-	for (usize i = 0; i < s->n_docs; i++) {
-		if (uri_names(s->docs[i].uri, path))
-			return &s->docs[i];
-	}
-	return NULL;
-}
-
 static bool file_is(const IndexFile *f, const char *uri)
 {
-	return strcmp(f->uri, uri) == 0 || (f->path && uri_names(uri, f->path));
+	return strcmp(f->uri, uri) == 0 || (f->path && lsp_uri_names(uri, f->path));
 }
 
 static i64 find_file(const IndexFile *files, usize n, const char *uri)
@@ -439,7 +329,7 @@ static i64 add_file(FileList *l, const char *uri, const char *path)
 	if (found >= 0)
 		return found;
 
-	const LspDocument *d = path ? open_document(l->s, path) : lsp_document(l->s, uri);
+	const LspDocument *d = path ? lsp_document_at(l->s, path) : lsp_document(l->s, uri);
 	StrView text;
 	if (d) {
 		uri = d->uri;
@@ -481,9 +371,10 @@ static void add_includes(FileList *l, usize first)
 				continue;
 			// As the preprocessor resolves it: relative to the including file.
 			const char *rel_path = rnstr_sv_dup(l->a, l->items[i].syms[k].name);
-			const char *path = normalize_path(
-				l->a,
-				rel_path[0] == '/' ? rel_path : rnstr_path(l->a, dir_of(l->a, from), rel_path, NULL)
+			const char *path = path_normalize(
+				l->a, rel_path[0] == '/' ?
+							  rel_path :
+							  rnstr_path(l->a, path_dirname(l->a, from), rel_path, NULL)
 			);
 			i64 to = add_file(l, lsp_path_to_uri(l->a, path), path);
 			// Index again: add_file may have moved the array.
@@ -492,18 +383,19 @@ static void add_includes(FileList *l, usize first)
 	}
 }
 
-// The nearest `project.nour` at or above the directory of `path`, or NULL.
-static const char *find_root(Arena *a, const LspSession *s, const char *path)
+const char *index_project_of(Arena *a, const LspSession *s, const char *path)
 {
-	const char *dir = dir_of(a, path);
+	const char *dir = path_dirname(a, path);
 	for (;;) {
 		const char *candidate = rnstr_path(a, dir, "project.nour", NULL);
-		if (strcmp(candidate, path) == 0 || open_document(s, candidate) ||
-			fs_file_exists(candidate))
+		if (strcmp(candidate, path) == 0 || lsp_document_at(s, candidate) ||
+			fs_file_exists(candidate)) {
 			return candidate;
-		if (strcmp(dir, "/") == 0 || strcmp(dir, ".") == 0)
+		}
+		if (strcmp(dir, "/") == 0 || strcmp(dir, ".") == 0) {
 			return NULL;
-		dir = dir_of(a, dir);
+		}
+		dir = path_dirname(a, dir);
 	}
 }
 
@@ -512,9 +404,9 @@ Index index_build(Arena *a, const LspSession *s, const char *uri)
 	FileList	l = {.a = a, .s = s};
 	Index idx = {0};
 	const char *path = lsp_uri_to_path(a, uri);
-	const char *root = path ? find_root(a, s, path) : NULL;
+	const char *root = path ? index_project_of(a, s, path) : NULL;
 	if (root && add_file(&l, lsp_path_to_uri(a, root), root) >= 0) {
-		idx.root_dir = dir_of(a, root);
+		idx.root_dir = path_dirname(a, root);
 		add_includes(&l, 0);
 	}
 	// A manifest its project does not include is indexed on its own.

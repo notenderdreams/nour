@@ -27,6 +27,59 @@ bool is_valid_profile(const char *name)
 	return true;
 }
 
+const char *path_dirname(Arena *a, const char *path)
+{
+	const char *slash = strrchr(path, '/');
+	if (!slash) {
+		return ".";
+	}
+	if (slash == path) {
+		return "/";
+	}
+	return rnstr_sv_dup(a, sv_new(path, (usize)(slash - path)));
+}
+
+const char *path_normalize(Arena *a, const char *path)
+{
+	usize len = strlen(path);
+	StrView *segs = arena_alloc(a, (len / 2 + 1) * sizeof(*segs));
+	usize n = 0;
+	bool absolute = path[0] == '/';
+	for (const char *p = path; *p;) {
+		const char *slash = strchr(p, '/');
+		usize seg_len = slash ? (usize)(slash - p) : strlen(p);
+		StrView seg = sv_new(p, seg_len);
+		if (sv_eq_cstr(seg, "..")) {
+			if (n > 0 && !sv_eq_cstr(segs[n - 1], "..")) {
+				n--;
+			} else if (!absolute) { // above the root, `..` stays at the root
+				segs[n++] = seg;
+			}
+		} else if (seg_len > 0 && !sv_eq_cstr(seg, ".")) {
+			segs[n++] = seg;
+		}
+		p += seg_len + (slash ? 1 : 0);
+	}
+
+	char *out = arena_alloc(a, len + 2);
+	usize o = 0;
+	if (absolute) {
+		out[o++] = '/';
+	}
+	for (usize i = 0; i < n; i++) {
+		if (i > 0) {
+			out[o++] = '/';
+		}
+		memcpy(out + o, segs[i].data, segs[i].len);
+		o += segs[i].len;
+	}
+	if (o == 0) {
+		out[o++] = '.';
+	}
+	out[o] = '\0';
+	return out;
+}
+
 bool is_valid_name(const char *name)
 {
 	if (!name || (!isalpha((unsigned char)*name) && *name != '_'))

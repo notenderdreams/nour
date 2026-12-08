@@ -1,55 +1,80 @@
 #include "uri.h"
+#include "utils.h"
 
 #include <ctype.h>
 #include <string.h>
 
-/* Neither function uses a strbuf: callers may be midway through a JSON reply
- * built in the same arena. */
+/* Neither function that allocates uses a strbuf: callers may be midway through
+ * a JSON reply built in the same arena. */
 
-static i32 hex_value(char c)
+static const char *const FILE_SCHEME = "file://";
+
+// The start of the path of a `file://` URI, or NULL for any other URI.
+static const char *uri_path_start(const char *uri)
 {
-	if (c >= '0' && c <= '9')
-		return c - '0';
-	c = (char)tolower((u8)c);
-	if (c >= 'a' && c <= 'f')
-		return c - 'a' + 10;
-	return -1;
+	usize prefix = strlen(FILE_SCHEME);
+	if (strncmp(uri, FILE_SCHEME, prefix) != 0) {
+		return NULL;
+	}
+	// The authority is empty or `localhost`; the path starts at its first slash.
+	return strchr(uri + prefix, '/');
+}
+
+/* Decodes the next byte of a URI's path at `*p`, advancing past it. Returns -1
+ * at the end. */
+static i32 uri_next(const char **p)
+{
+	const char *c = *p;
+	if (!*c) {
+		return -1;
+	}
+	i32 hi, lo;
+	if (*c == '%' && (hi = hex_value(c[1])) >= 0 && (lo = hex_value(c[2])) >= 0) {
+		*p += 3;
+		return hi * 16 + lo;
+	}
+	*p += 1;
+	return (u8)*c;
 }
 
 const char *lsp_uri_to_path(Arena *a, const char *uri)
 {
-	const char *prefix = "file://";
-	if (strncmp(uri, prefix, strlen(prefix)) != 0)
+	const char *p = uri_path_start(uri);
+	if (!p) {
 		return NULL;
-	const char *p = uri + strlen(prefix);
-	// The authority is empty or `localhost`; the path starts at its first slash.
-	p = strchr(p, '/');
-	if (!p)
-		return NULL;
-
+	}
 	char *out = arena_alloc(a, strlen(p) + 1);
 	usize n = 0;
-	for (; *p; ++p) {
-		i32 hi = (*p == '%' && p[1]) ? hex_value(p[1]) : -1;
-		i32 lo = (hi >= 0 && p[2]) ? hex_value(p[2]) : -1;
-		if (lo >= 0) {
-			out[n++] = (char)(hi * 16 + lo);
-			p += 2;
-		} else {
-			out[n++] = *p;
-		}
+	for (i32 ch; (ch = uri_next(&p)) >= 0;) {
+		out[n++] = (char)ch;
 	}
 	out[n] = '\0';
 	return out;
 }
 
+bool lsp_uri_names(const char *uri, const char *path)
+{
+	const char *p = uri_path_start(uri);
+	if (!p) {
+		return false;
+	}
+	for (;; path++) {
+		i32 ch = uri_next(&p);
+		if (ch < 0 || !*path) {
+			return ch < 0 && !*path;
+		}
+		if (ch != (u8)*path) {
+			return false;
+		}
+	}
+}
+
 const char *lsp_path_to_uri(Arena *a, const char *path)
 {
 	static const char hex[] = "0123456789ABCDEF";
-	const char *prefix = "file://";
-	usize prefix_len = strlen(prefix);
+	usize prefix_len = strlen(FILE_SCHEME);
 	char *out = arena_alloc(a, prefix_len + strlen(path) * 3 + 1);
-	memcpy(out, prefix, prefix_len);
+	memcpy(out, FILE_SCHEME, prefix_len);
 	usize n = prefix_len;
 	for (const u8 *p = (const u8 *)path; *p; ++p) {
 		if (isalnum(*p) || strchr("/-._~", *p)) {

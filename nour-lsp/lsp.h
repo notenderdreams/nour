@@ -59,6 +59,8 @@ void lsp_published_free(LspSession *s);
 
 // The open document at `uri`, or NULL.
 const LspDocument *lsp_document(const LspSession *s, const char *uri);
+// The open document of the file at `path`, whichever way its URI is encoded, or NULL.
+const LspDocument *lsp_document_at(const LspSession *s, const char *path);
 
 /* Reads framed messages from `in` until `exit` or end of input, writing replies
  * to `out`. Returns the process exit code. */

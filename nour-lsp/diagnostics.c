@@ -6,6 +6,7 @@
 
 #include "lsp.h"
 #include "fs.h"
+#include "index.h"
 #include "json.h"
 #include "loader.h"
 #include "parser.h"
@@ -90,27 +91,23 @@ static void
 add_diag(Check *c, const char *path, u32 line, u32 col, i32 severity, const char *message)
 {
 	c->diags = grow(c->a, c->diags, c->n_diags, &c->cap_diags, sizeof(*c->diags));
-	c->diags[c->n_diags++] =
-		(Diag){.path = path, .line = line, .col = col, .severity = severity, .message = message};
+	c->diags[c->n_diags++] = (Diag){.path = path_normalize(c->a, path),
+									.line	  = line,
+									.col	  = col,
+									.severity = severity,
+									.message  = message};
 }
 
 /* ─── Reading manifests ─── */
 
-static const LspDocument *open_doc_at(const LspSession *s, Arena *a, const char *path)
-{
-	for (usize i = 0; i < s->n_docs; i++) {
-		const char *p = lsp_uri_to_path(a, s->docs[i].uri);
-		if (p && strcmp(p, path) == 0)
-			return &s->docs[i];
-	}
-	return NULL;
-}
-
-// The preprocessor's reader: the editor's unsaved text wins over the disk.
+/* The preprocessor's reader: the editor's unsaved text wins over the disk. The
+ * preprocessor joins include paths as written, so `core/../other/mod.nour`
+ * is the open `other/mod.nour`. */
 static Result read_manifest(void *ctx, const char *path, const char **out)
 {
 	Check *c = ctx;
-	const LspDocument *d = open_doc_at(c->s, c->a, path);
+	path = path_normalize(c->a, path);
+	const LspDocument *d = lsp_document_at(c->s, path);
 	if (d) {
 		*out = d->text;
 	} else {
@@ -118,30 +115,8 @@ static Result read_manifest(void *ctx, const char *path, const char **out)
 		Try(fs_read_file(c->a, path, &text));
 		*out = text;
 	}
-	add_file(c, rnstr_dup(c->a, path), *out);
+	add_file(c, path, *out);
 	return Ok(NULL);
-}
-
-static bool manifest_exists(const LspSession *s, Arena *a, const char *path)
-{
-	return fs_file_exists(path) || open_doc_at(s, a, path);
-}
-
-// The project.nour that `path` belongs to, or NULL outside any project.
-static const char *find_project(const LspSession *s, Arena *a, const char *path)
-{
-	if (strcmp(path_basename(path), "project.nour") == 0)
-		return path;
-	const char *slash = strrchr(path, '/');
-	while (slash && slash > path) {
-		const char *dir = rnstr_sprintf(a, "%.*s", (int)(slash - path), path);
-		const char *candidate = rnstr_path(a, dir, "project.nour", NULL);
-		if (manifest_exists(s, a, candidate))
-			return candidate;
-		slash = strrchr(dir, '/');
-		path = dir;
-	}
-	return NULL;
 }
 
 /* ─── Compiler output ─── */
@@ -256,7 +231,7 @@ static bool parse_line_marker(Arena *a, StrView line, u32 *line_no, const char *
 			i++;
 		strbuf_putc(a, line.data[i]);
 	}
-	*path	 = strbuf_finish(a);
+	*path	 = path_normalize(a, strbuf_finish(a));
 	*line_no = n;
 	return true;
 }
@@ -529,14 +504,14 @@ static void write_diag(const Check *c, JsonWriter *w, const Diag *d, const char 
 // The URI the editor knows `path` by: an open document's own, else one made from it.
 static const char *uri_of(const Check *c, const char *path)
 {
-	const LspDocument *d = open_doc_at(c->s, c->a, path);
+	const LspDocument *d = lsp_document_at(c->s, path);
 	return d ? d->uri : lsp_path_to_uri(c->a, path);
 }
 
 static usize publish(const Check *c, LspReplies *out, const char *uri, const CheckedFile *file)
 {
 	const char *path = file ? file->path : NULL;
-	const LspDocument *d = path ? open_doc_at(c->s, c->a, path) : lsp_document(c->s, uri);
+	const LspDocument *d = path ? lsp_document_at(c->s, path) : lsp_document(c->s, uri);
 	usize count = 0;
 
 	JsonWriter w = json_writer_open(c->a);
@@ -710,7 +685,7 @@ LspReplies lsp_idle(LspSession *s, Arena *a)
 
 		/* A file is checked as part of its project; one the project does not
 		 * include, or one outside any project, is checked on its own. */
-		const char *root = find_project(s, a, path);
+		const char *root = index_project_of(a, s, path);
 		if (root) {
 			Check *c = checked(checks, n_checks, root);
 			if (!c)

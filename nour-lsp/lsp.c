@@ -2,6 +2,7 @@
 #include "assist.h"
 #include "json.h"
 #include "navigate.h"
+#include "uri.h"
 
 #include <nour/config.h>
 #include <string.h>
@@ -68,6 +69,16 @@ static LspDocument *doc_find(const LspSession *s, const char *uri)
 const LspDocument *lsp_document(const LspSession *s, const char *uri)
 {
 	return doc_find(s, uri);
+}
+
+const LspDocument *lsp_document_at(const LspSession *s, const char *path)
+{
+	for (usize i = 0; i < s->n_docs; i++) {
+		if (lsp_uri_names(s->docs[i].uri, path)) {
+			return &s->docs[i];
+		}
+	}
+	return NULL;
 }
 
 static char *heap_dup(StrView sv)

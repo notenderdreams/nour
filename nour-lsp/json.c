@@ -1,4 +1,5 @@
 #include "json.h"
+#include "utils.h"
 
 #include <string.h>
 
@@ -44,24 +45,13 @@ static bool match_word(Parser *ps, const char *word)
 	return true;
 }
 
-static i32 hex_digit(char c)
-{
-	if (c >= '0' && c <= '9')
-		return c - '0';
-	if (c >= 'a' && c <= 'f')
-		return c - 'a' + 10;
-	if (c >= 'A' && c <= 'F')
-		return c - 'A' + 10;
-	return -1;
-}
-
 static bool read_hex4(Parser *ps, u32 *out)
 {
 	if (ps->end - ps->p < 4)
 		return false;
 	u32 v = 0;
 	for (i32 i = 0; i < 4; i++) {
-		i32 d = hex_digit(ps->p[i]);
+		i32 d = hex_value(ps->p[i]);
 		if (d < 0)
 			return false;
 		v = (v << 4) | (u32)d;
