@@ -863,6 +863,35 @@ TEST(Actions, exe_placeholder_naming_no_executable_fails)
 	ASSERT_STR_CONTAINS(out.stderr_str, "action 'gen': {exe:tol} names no Executable");
 }
 
+TEST(Actions, exe_placeholder_that_needs_itself_fails_naming_the_chain)
+{
+	TMPDIR_AUTO(td);
+	write_test_file(
+		td.path, "project.nour",
+		"Executable tool = {\n\t.root = \"main.c\",\n"
+		"\t.before = { script { {exe:tool} --version } },\n};\n"
+		"Project P = {\n\t.targets = { &tool },\n};\n"
+	);
+	write_test_file(td.path, "main.c", "int main(void) { return 0; }\n");
+
+	CliOutput out;
+	ASSERT_TRUE(run_cli(td.path, "build", &out));
+	ASSERT_NE(out.exit_code, 0);
+	ASSERT_STR_CONTAINS(out.stderr_str, "{exe:} builds go round in a cycle: tool -> tool");
+
+	write_test_file(
+		td.path, "project.nour",
+		"Executable app = {\n\t.root = \"main.c\",\n"
+		"\t.before = { script { {exe:tool} >> marker } },\n};\n"
+		"Executable tool = {\n\t.root = \"main.c\",\n"
+		"\t.before = { script { {exe:app} >> marker } },\n};\n"
+		"Project P = {\n\t.targets = { &app, &tool },\n};\n"
+	);
+	ASSERT_TRUE(run_cli(td.path, "build -t app", &out));
+	ASSERT_NE(out.exit_code, 0);
+	ASSERT_STR_CONTAINS(out.stderr_str, "{exe:} builds go round in a cycle: tool -> app -> tool");
+}
+
 TEST(Actions, env_value_that_changes_with_the_profile_reruns_a_tracked_action)
 {
 	TMPDIR_AUTO(td);

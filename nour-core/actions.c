@@ -56,6 +56,44 @@ static usize placeholders(const ActionScope *scope, Placeholder out[5])
 	return 5;
 }
 
+// The Executables `{exe:}` is building, innermost first.
+typedef struct ExeBuild {
+	const char			  *name;
+	const struct ExeBuild *next;
+} ExeBuild;
+
+/* Each `{exe:}` build runs the hooks of its target, which may hold `{exe:}`
+ * again: a target met twice on the way would recurse without end. */
+static const ExeBuild *exe_builds;
+
+// `a -> b -> a` for the cycle that building `name` again closes.
+static const char *exe_cycle_names(Arena *a, const char *name)
+{
+	const char *names = name;
+	for (const ExeBuild *b = exe_builds; b; b = b->next) {
+		names = rnstr_sprintf(a, "%s -> %s", b->name, names);
+		if (strcmp(b->name, name) == 0) {
+			break;
+		}
+	}
+	return names;
+}
+
+static Result build_exe(const ActionScope *scope, const char *name)
+{
+	for (const ExeBuild *b = exe_builds; b; b = b->next) {
+		if (strcmp(b->name, name) == 0) {
+			arena_scratch(a, 1024);
+			return Err(ERR_EXE_CYCLE, exe_cycle_names(&a, name));
+		}
+	}
+	ExeBuild self = {.name = name, .next = exe_builds};
+	exe_builds = &self;
+	Result r = build_target(scope->proj, scope->project_dir, name, scope->profile);
+	exe_builds = self.next;
+	return r;
+}
+
 /* `{exe:name}`: builds the Executable `name` and appends its path to the
  * builder open on `a`. */
 static Result
@@ -73,7 +111,7 @@ put_exe_path(Arena *a, const Action *action, const ActionScope *scope, StrView n
 	if (!found) {
 		return Err(ERR_EXE_UNKNOWN, action_label(action), exe);
 	}
-	Try(build_target(scope->proj, scope->project_dir, exe, scope->profile));
+	Try(build_exe(scope, exe));
 	const char *path = rnstr_path(&tmp, scope->out_dir, exe, NULL);
 	strbuf_append(a, quote ? sh_quote(&tmp, path) : path);
 	return Ok(NULL);
