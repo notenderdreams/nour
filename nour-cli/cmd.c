@@ -275,6 +275,9 @@ static Result check_actions(const CLI *cli, const Project *proj)
 {
 	for (Action **it = proj->actions; it && *it; ++it) {
 		const char *name = (*it)->name;
+		if (dispatch_is_builtin(name)) {
+			return Err(ERR_ACTION_NAME_TAKEN, name);
+		}
 		for (i32 i = 0; i < DISPATCH_MAX_COMMANDS && cli->commands[i]; ++i) {
 			const Command *cmd = cli->commands[i];
 			if (strcmp(cmd->name, name) == 0 || (cmd->alias && strcmp(cmd->alias, name) == 0)) {

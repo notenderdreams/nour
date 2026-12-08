@@ -426,11 +426,26 @@ static i32 report_flag_error(CLI *cli, Command *cmd, const Result *res, const Pa
 	return 1;
 }
 
+static bool is_help(const char *arg)
+{
+	return is_any(arg, "--help", "-h", "help");
+}
+
+static bool is_version(const char *arg)
+{
+	return is_any(arg, "--version", "-V", "-v");
+}
+
+bool dispatch_is_builtin(const char *word)
+{
+	return is_help(word) || is_version(word);
+}
+
 i32 dispatch(CLI *cli, i32 argc, char **argv)
 {
 	theme_init();
 
-	if (argc < 2 || is_any(argv[1], "--help", "-h", "help")) {
+	if (argc < 2 || is_help(argv[1])) {
 		Command *sub = (argc > 2) ? find_cmd(cli->commands, argv[2]) : NULL;
 		if (sub) {
 			help_cmd(cli, sub);
@@ -439,7 +454,7 @@ i32 dispatch(CLI *cli, i32 argc, char **argv)
 		}
 		return 0;
 	}
-	if (is_any(argv[1], "--version", "-V", "-v")) {
+	if (is_version(argv[1])) {
 		printf("%s v%s\n", cli->name, cli->version ? cli->version : NOUR_PKG_VERSION);
 		return 0;
 	}

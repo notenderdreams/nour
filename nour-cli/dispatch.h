@@ -80,5 +80,7 @@ i32			dispatch_flag_int(Context *ctx, const char *name, i32 fallback);
 		default: dispatch_flag_int((ctx), (name), (i32)(intptr_t)(fallback))                 \
 	)
 
+// Whether `dispatch` handles `word` itself, before any command: `help`, `--version`.
+bool dispatch_is_builtin(const char *word);
 // Returns explicit exit code (0 = success, 1 = failure)
 i32 dispatch(CLI *cli, i32 argc, char **argv);

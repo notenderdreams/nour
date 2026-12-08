@@ -363,6 +363,23 @@ TEST(Actions, action_named_like_a_command_fails_at_load)
 	ASSERT_STR_EQ(marker(&a, td.path), "");
 }
 
+TEST(Actions, action_named_help_fails_at_load)
+{
+	TMPDIR_AUTO(td);
+	write_test_file(
+		td.path, "project.nour",
+		"Action help = script {\n\techo ran >> marker\n};\n"
+		"Executable app = {\n\t.root = \"main.c\",\n};\n"
+		"Project P = {\n\t.targets = { &app },\n};\n"
+	);
+	write_test_file(td.path, "main.c", "int main(void) { return 0; }\n");
+
+	CliOutput out;
+	ASSERT_TRUE(run_cli(td.path, "build", &out));
+	ASSERT_NE(out.exit_code, 0);
+	ASSERT_STR_CONTAINS(out.stderr_str, "action 'help' has the name of a nour command");
+}
+
 TEST(Actions, after_on_a_library_nour_builds_nothing_for_fails_at_load)
 {
 	TMPDIR_AUTO(td);
