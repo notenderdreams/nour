@@ -181,6 +181,39 @@ TEST(Actions, after_action_runs_on_a_link_with_out_and_not_on_a_cached_build)
 	ASSERT_EQ(count_lines(marker(&a, td.path), out_path), 2);
 }
 
+TEST(Actions, failed_after_action_runs_again_on_the_next_build)
+{
+	TMPDIR_AUTO(td);
+	write_test_file(
+		td.path, "project.nour",
+		"Executable app = {\n\t.root = \"main.c\",\n"
+		"\t.after = { script { echo ran >> marker; test -f ok } },\n};\n"
+		"Project P = {\n\t.targets = { &app },\n};\n"
+	);
+	write_test_file(td.path, "main.c", "int main(void) { return 0; }\n");
+
+	CliOutput out;
+	ASSERT_TRUE(run_cli(td.path, "build", &out));
+	ASSERT_NE(out.exit_code, 0);
+	arena_scratch(a);
+	ASSERT_STR_EQ(marker(&a, td.path), "ran\n");
+
+	// Nothing in the sources changed, but the hook has not succeeded yet.
+	ASSERT_TRUE(run_cli(td.path, "build", &out));
+	ASSERT_NE(out.exit_code, 0);
+	ASSERT_STR_EQ(marker(&a, td.path), "ran\nran\n");
+
+	write_test_file(td.path, "ok", "");
+	ASSERT_TRUE(run_cli(td.path, "build", &out));
+	ASSERT_EQ(out.exit_code, 0);
+	ASSERT_STR_EQ(marker(&a, td.path), "ran\nran\nran\n");
+
+	// Once it has, a cached build leaves it alone.
+	ASSERT_TRUE(run_cli(td.path, "build", &out));
+	ASSERT_EQ(out.exit_code, 0);
+	ASSERT_STR_EQ(marker(&a, td.path), "ran\nran\nran\n");
+}
+
 TEST(Actions, only_release_runs_under_release_and_not_in_debug)
 {
 	TMPDIR_AUTO(td);

@@ -1037,7 +1037,14 @@ run_after_actions(Arena *a, const BuildEnv *env, const Target *t, bool built, Ac
 		}
 	}
 	ActionOptions opts = action_options();
-	return action_queue_run(queue, &opts);
+	Result r = action_queue_run(queue, &opts);
+	if (!r.ok && scope.out) {
+		/* Without its output link the next build relinks the target, which counts
+		 * as built, so the hooks that did not finish run again. */
+		Result removed = fs_remove_file(scope.out);
+		result_free(&removed); // the hook's error is the one to report
+	}
+	return r;
 }
 
 /* ─── Tests ─── */
