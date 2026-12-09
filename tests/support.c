@@ -300,6 +300,52 @@ void write_prebuilt_app(const char *dir, const char *cc, const char *path)
 	);
 }
 
+void git_hello(const char *dir, i32 value, char *url, usize cap)
+{
+	arena_scratch(a, 4096);
+	const char *work = rnstr_path(&a, dir, "remote", "work", NULL);
+	const char *bare = rnstr_path(&a, dir, "remote", "hello.git", NULL);
+	write_test_file(work, "include/hello.h", "int hello(void);\n");
+	write_test_file(
+		work, "src/hello.c", rnstr_sprintf(&a, "int hello(void) { return %d; }\n", value)
+	);
+	const char *cmd = rnstr_sprintf(
+		&a,
+		"cd %s && { [ -d %s ] || git init -q --bare -b main %s; } && "
+		"{ [ -d .git ] || git init -q -b main; } && git add -A && "
+		"git -c user.name=t -c user.email=t@t commit -q -m v%d && git tag -f v%d >/dev/null && "
+		"git push -q -f %s main v%d",
+		sh_quote(&a, work), sh_quote(&a, bare), sh_quote(&a, bare), value, value,
+		sh_quote(&a, bare), value
+	);
+	if (system(cmd) != 0) {
+		abort();
+	}
+	snprintf(url, cap, "file://%s", bare);
+}
+
+void write_git_app(const char *dir, const char *cc, const char *url, const char *rev)
+{
+	arena_scratch(a, 4096);
+	write_test_file(
+		dir, "project.nour",
+		rnstr_sprintf(
+			&a,
+			"Git hello = git(\"%s\", \"%s\");\n"
+			"Library hello_lib = {\n    .from = &hello,\n    .sources = { \"src/*.c\" },\n"
+			"    .public_includes = { \"include\" },\n};\n"
+			"Executable app = {\n    .root = \"main.c\",\n    .deps = { &hello_lib },\n};\n"
+			"Project P = {\n    .cc = \"%s\",\n    .targets = { &hello_lib, &app },\n};\n",
+			url, rev, cc
+		)
+	);
+	write_test_file(
+		dir, "main.c",
+		"#include <stdio.h>\n#include <hello.h>\n"
+		"int main(void) { printf(\"hello=%d\\n\", hello()); return 0; }\n"
+	);
+}
+
 void write_app_needing(const char *dir, const char *cc, const char *module)
 {
 	arena_scratch(a, 4096);

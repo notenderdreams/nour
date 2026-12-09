@@ -37,6 +37,7 @@ typedef struct {
 	const char				*project_name; // the Project declaration's name, once seen
 	const char				*profiles; // `&a, &b, ` for every Profile declared so far
 	const char				*actions; // `&a, &b, ` for every Action declared so far
+	const char				*gits; // `&a, &b, ` for every Git declared so far
 	ActionRef				*after_refs;
 	usize					 after_ref_count;
 	usize					 after_ref_cap;
@@ -87,22 +88,31 @@ static void attach_entrypoint(FILE *out, const Preprocessor *pp)
 	fputs(section_banner("Entrypoint"), out);
 	fprintf(out, "static Profile *nour_profiles[] = { %sNULL };\n", pp->profiles);
 	fprintf(out, "static Action *nour_actions[] = { %sNULL };\n", pp->actions);
+	fprintf(out, "static Git *nour_gits[] = { %sNULL };\n", pp->gits);
 	fprintf(
 		out,
 		"Project *nour_get_project(void) { %s.profiles = nour_profiles; "
-		"%s.actions = nour_actions; return &%s; }\n",
-		pp->project_name, pp->project_name, pp->project_name
+		"%s.actions = nour_actions; %s.gits = nour_gits; return &%s; }\n",
+		pp->project_name, pp->project_name, pp->project_name, pp->project_name
 	);
 }
 
-// An Action may wait for one declared below it, or in a later included file.
-static void declare_actions(FILE *out, const Preprocessor *pp)
+// `extern <type> <name>;` for each name in `list`, a `&a, &b, ` list.
+static void declare_all(FILE *out, const char *type, const char *list)
 {
-	for (const char *p = pp->actions; *p == '&';) {
+	for (const char *p = list; *p == '&';) {
 		const char *end = strchr(p, ',');
-		fprintf(out, "extern Action %.*s;\n", (int)(end - p - 1), p + 1);
+		fprintf(out, "extern %s %.*s;\n", type, (int)(end - p - 1), p + 1);
 		p = end + 2;
 	}
+}
+
+/* An Action may wait for one declared below it, and a Library may build from a
+ * Git declared below it, or in a later included file. */
+static void declare_actions(FILE *out, const Preprocessor *pp)
+{
+	declare_all(out, "Action", pp->actions);
+	declare_all(out, "Git", pp->gits);
 }
 
 /* Every write to the body goes through here, so the line the compiler assigns
@@ -180,7 +190,26 @@ static bool is_declaration_start(StrView sv)
 	return sv_starts(sv, SV("Executable ")) || sv_starts(sv, SV("Library ")) ||
 		   sv_starts(sv, SV("Test ")) || sv_starts(sv, SV("Module ")) ||
 		   sv_starts(sv, SV("Project ")) || sv_starts(sv, SV("Profile ")) ||
-		   sv_starts(sv, SV("Action "));
+		   sv_starts(sv, SV("Action ")) || sv_starts(sv, SV("Git "));
+}
+
+/* `Git x = git("url", "rev");` as the braced declaration the rest of the
+ * preprocessor works on: `Git x = { git("url", "rev") };`. */
+static const char *brace_git_line(Arena *a, const char *line)
+{
+	const char *eq = strchr(line, '=');
+	if (!eq || !sv_starts(sv_trim(sv_fromc(line)), SV("Git "))) {
+		return line;
+	}
+	StrView value = sv_trim(sv_fromc(eq + 1));
+	const char *close = strrchr(line, ')');
+	if (sv_empty(value) || value.data[0] == '{' || !close || close < value.data) {
+		return line;
+	}
+	return rnstr_sprintf(
+		a, "%.*s { %.*s }%s", (int)(eq + 1 - line), line, (int)(close + 1 - value.data), value.data,
+		close + 1
+	);
 }
 
 static void append_field(Arena *a, const char *start, usize len, bool terminated)
@@ -211,6 +240,7 @@ static void append_normalized_line(Arena *a, const char *line)
 
 	const char *field = open + 1;
 	usize depth = 0;
+	usize parens = 0; // a call's commas, as in `git("url", "rev")`, split nothing
 	bool in_str = false;
 	const char *p;
 	for (p = field; *p; ++p) {
@@ -224,6 +254,10 @@ static void append_normalized_line(Arena *a, const char *line)
 			in_str = true;
 		} else if (p[0] == '/' && p[1] == '/') {
 			break;
+		} else if (*p == '(') {
+			parens++;
+		} else if (*p == ')' && parens > 0) {
+			parens--;
 		} else if (*p == '{') {
 			depth++;
 		} else if (*p == '}' && depth > 0) {
@@ -232,7 +266,7 @@ static void append_normalized_line(Arena *a, const char *line)
 			append_field(a, field, (usize)(p - field), true);
 			strbuf_printf(a, "}%s", p + 1);
 			return;
-		} else if (*p == ',' && depth == 0) {
+		} else if (*p == ',' && depth == 0 && parens == 0) {
 			append_field(a, field, (usize)(p - field), true);
 			field = p + 1;
 		}
@@ -997,6 +1031,8 @@ handle_declaration(Preprocessor *pp, const Source *src, const char *line, u32 li
 		type = SV("Profile");
 	} else if (sv_starts(sv, SV("Action "))) {
 		type = SV("Action");
+	} else if (sv_starts(sv, SV("Git "))) {
+		type = SV("Git");
 	} else if (sv_starts(sv, SV("Project "))) {
 		type = SV("Project");
 	} else {
@@ -1039,6 +1075,8 @@ handle_declaration(Preprocessor *pp, const Source *src, const char *line, u32 li
 		pp->profiles = rnstr_sprintf(pp->a, "%s&%s, ", pp->profiles, name);
 	} else if (sv_eq(type, SV("Action"))) {
 		pp->actions = rnstr_sprintf(pp->a, "%s&%s, ", pp->actions, name);
+	} else if (sv_eq(type, SV("Git"))) {
+		pp->gits = rnstr_sprintf(pp->a, "%s&%s, ", pp->gits, name);
 	}
 	return true;
 }
@@ -1298,8 +1336,9 @@ static Result preprocess_text(Preprocessor *pp, const Source *src, const char *t
 	for (const char *cursor = text, *raw; (raw = next_line(pp->a, &cursor));) {
 		++line_no;
 		// A one-line declaration becomes several lines, all mapped to this one.
+		const char *line_text = brace_git_line(pp->a, raw);
 		strbuf_open(pp->a);
-		append_normalized_line(pp->a, raw);
+		append_normalized_line(pp->a, line_text);
 		const char *normalized = strbuf_finish(pp->a);
 		for (const char *rest = normalized, *line; (line = next_line(pp->a, &rest));) {
 			Try(preprocess_line(pp, src, (char *)line, line_no));
@@ -1350,7 +1389,13 @@ preprocess_into(FILE *out, const char *source_name, const char *text, const Prep
 		return Err(ERR_MEMORY_STREAM, strerror(errno));
 	}
 	Preprocessor pp = {
-		.a = &a, .out = body_out, .profiles = "", .actions = "", .at_line_start = true, .opt = opt
+		.a			   = &a,
+		.out		   = body_out,
+		.profiles	   = "",
+		.actions	   = "",
+		.gits		   = "",
+		.at_line_start = true,
+		.opt		   = opt
 	};
 	Source top = {
 		.source_name  = source_name,

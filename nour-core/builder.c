@@ -7,6 +7,7 @@
 #include "deps.h"
 #include "embedded.h"
 #include "fs.h"
+#include "gits.h"
 #include "libname.h"
 #include "templates.h"
 #include "utils.h"
@@ -1380,6 +1381,8 @@ Result build_target(
 
 	DepPlan plan = {0};
 	Try(deps_resolve(proj, target_name, &a, &plan));
+	GitPaths gits __attribute__((cleanup(gits_restore))) = {0};
+	Try(gits_prepare(&a, env.project_dir, plan.targets, plan.count, build_events, &gits));
 	ActionQueue actions = {0};
 	Try(run_before_actions(&a, &env, plan.targets, plan.count, &actions));
 	Try(check_prebuilt(&env, plan.targets, plan.count));
@@ -1416,6 +1419,7 @@ Result build_tests(
 		num_tests++;
 	}
 	DepPlan *plans = arena_alloc(&a, num_tests * sizeof(*plans));
+	GitPaths gits __attribute__((cleanup(gits_restore))) = {0};
 	Target **tests = arena_alloc(&a, num_tests * sizeof(*tests));
 	usize num_selected = 0, num_deps = 0;
 	for (void **t = proj->tests; *t; ++t) {
@@ -1426,6 +1430,7 @@ Result build_tests(
 		DepPlan *plan = &plans[num_selected];
 		*plan		  = (DepPlan){0};
 		Try(deps_resolve_test(proj, test, &a, plan));
+		Try(gits_prepare(&a, env.project_dir, plan->targets, plan->count, build_events, &gits));
 		Try(check_prebuilt(&env, plan->targets, plan->count));
 		Try(resolve_system(&env, plan->targets, plan->count));
 		tests[num_selected++] = (Target *)test;

@@ -11,6 +11,7 @@ typedef struct Module	  Module;
 typedef struct Test		  Test;
 typedef struct Profile	  Profile;
 typedef struct Action	  Action;
+typedef struct Git		  Git;
 
 typedef enum {
 	T_EXECUTABLE,
@@ -56,6 +57,7 @@ struct Library {
 	const char	*name;
 	LibraryType	 type;
 	const char	*path; // a prebuilt .a, .so, .so.<version> or .dylib, used instead of building
+	Git			*from; // the fetched repository its paths are relative to
 	const char **sources;
 	const char **includes;
 	Module	   **mods;
@@ -108,6 +110,19 @@ struct Action {
 	const char **env; // "NAME=value" pairs set for it alone
 };
 
+/* A git repository Nour fetches into .nour/deps/<name>, written in the manifest
+ * as `Git name = github("owner/repo", "rev");` or `git("url", "rev")`. `rev` is
+ * a tag, branch or commit. */
+struct Git {
+	const char *name;
+	const char *url;
+	const char *rev;
+};
+
+// The fields of a Git; the preprocessor wraps them in the declaration's braces.
+#define github(repo, rev_) .url = "https://github.com/" repo ".git", .rev = (rev_)
+#define git(url_, rev_)	   .url = (url_), .rev = (rev_)
+
 struct Project {
 	const char *name;
 	const char *version;
@@ -117,4 +132,5 @@ struct Project {
 	void	  **tests;
 	Profile	  **profiles; // set by Nour to every Profile declared
 	Action	  **actions; // set by Nour to every Action declared
+	Git		  **gits; // set by Nour to every Git declared
 };

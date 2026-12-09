@@ -94,6 +94,9 @@ typedef enum {
 	ERR_EXE_UNKNOWN,
 	ERR_EXE_CYCLE,
 	ERR_AFTER_NOTHING_BUILT,
+	ERR_GIT_NOT_FOUND,
+	ERR_GIT_INCOMPLETE,
+	ERR_GIT_FETCH,
 	ERR_MAX,
 } ErrorCode;
 
@@ -194,6 +197,9 @@ __attribute__((unused)) static const char *const messages[] = {
 	[ERR_EXE_CYCLE] = "{exe:} builds go round in a cycle: %s",
 	[ERR_AFTER_NOTHING_BUILT] =
 		"Library '%s' has .after, but Nour builds nothing for it (header-only or prebuilt)",
+	[ERR_GIT_NOT_FOUND] = "Git '%s': the 'git' program is not on PATH",
+	[ERR_GIT_INCOMPLETE] = "Git '%s' needs a url and a rev",
+	[ERR_GIT_FETCH] = "Git '%s': fetching '%s' at '%s' failed: %s",
 };
 
 #define error_messages messages
