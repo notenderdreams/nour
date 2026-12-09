@@ -120,6 +120,13 @@ static usize skip_ident(StrView text, usize i, usize end)
 	return i;
 }
 
+// `github(` or `git(` opening the value of a Git: a declaration with no block.
+static bool git_call(const SchemaKind *kind, StrView value)
+{
+	return sv_eq_cstr(sv_fromc(kind->name), "Git") &&
+		   (sv_starts(value, SV("github(")) || sv_starts(value, SV("git(")));
+}
+
 /* `Kind name = {` on the line [start, end), as the preprocessor recognizes a
  * declaration. */
 static bool scan_declaration(StrView text, usize start, usize end, Symbol *out)
@@ -136,10 +143,10 @@ static bool scan_declaration(StrView text, usize start, usize end, Symbol *out)
 	if (name_end == name_start || eq == end || text.data[eq] != '=') {
 		return false;
 	}
-	usize brace = skip_spaces(text, eq + 1, end);
-	bool script = sv_eq_cstr(sv_fromc(kind->name), "Action") &&
-				  sv_starts(sv_sub(text, brace, end - brace), SV("script"));
-	if (brace == end || (text.data[brace] != '{' && !script)) {
+	usize	brace = skip_spaces(text, eq + 1, end);
+	StrView value = sv_sub(text, brace, end - brace);
+	bool	script = sv_eq_cstr(sv_fromc(kind->name), "Action") && sv_starts(value, SV("script"));
+	if (brace == end || (text.data[brace] != '{' && !script && !git_call(kind, value))) {
 		return false;
 	}
 	*out = (Symbol){
@@ -205,6 +212,7 @@ static void capture(Scan *sc, usize at, bool in_string, bool line_comment)
 			 .depth		 = sc->depth,
 			 .in_string	 = in_string,
 			 .in_comment = sc->in_comment || line_comment,
+			 .in_script	 = sc->in_options || sc->want_body || sc->in_body,
 	 };
 }
 
@@ -331,6 +339,10 @@ static void scan_line(Scan *sc, StrView text, usize start, usize end)
 		close_block(sc, start > 0 ? start - 1 : 0);
 		sc->open = (i64)push_symbol(&sc->syms, sym);
 		sc->depth = 0;
+		usize value = skip_spaces(text, skip_spaces(text, sym.span.end, end) + 1, end); // past `=`
+		if (git_call(sym.kind, sv_sub(text, value, end - value))) {
+			close_block(sc, end); // it ends on its own line
+		}
 	} else if (code && scan_include(text, start, end, &sym)) {
 		push_symbol(&sc->syms, sym);
 	}

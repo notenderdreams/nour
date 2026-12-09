@@ -54,6 +54,7 @@ typedef struct {
 	i32 depth; // braces open in the current block
 	bool in_string;
 	bool in_comment;
+	bool in_script; // in a script's options or body
 } IndexContext;
 
 /* Indexes the document at `uri` and every manifest reachable from its project's

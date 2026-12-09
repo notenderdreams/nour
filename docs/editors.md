@@ -9,7 +9,12 @@ the Language Server Protocol over stdin and stdout and takes no flags.
 - **Diagnostics**: compiler errors in the manifest, at the `.nour` file and
   line the user wrote, refreshed as you type.
 - **Completion**: kinds (`Executable`, `Library`, `Module`, ...), their
-  fields, and names to reference after `&`.
+  fields, and names to reference after `&`, limited to what the field takes.
+  Where the editor supports snippets, a kind inserts its declaration and a
+  field inserts the shape of its value, with the cursor in each blank.
+  Nothing is offered inside a script. `.from = &` offers only Gits, and a
+  one-line `Git fmt = github(...);` counts as a declaration for every feature
+  below.
 - **Hover**: a kind's or field's documentation, and the kind and file of
   what a `&name` refers to.
 - **Go to definition**: from `&core` to `Module core = {`, and from an

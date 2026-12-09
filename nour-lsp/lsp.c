@@ -253,6 +253,9 @@ static Result on_initialize(Call *c)
 {
 	LspSession *s = c->s;
 	s->utf8 = client_offers_utf8(c->params);
+	const JsonValue *snippets =
+		json_path(c->params, "capabilities.textDocument.completion.completionItem.snippetSupport");
+	s->snippets = json_is(snippets, JSON_BOOL) && snippets->b;
 	s->initialized = true;
 
 	JsonWriter w = json_writer_open(c->a);

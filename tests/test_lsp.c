@@ -941,13 +941,14 @@ TEST(Lsp, completes_kinds_at_the_top_level)
 	session_up(&s, &a);
 
 	const JsonValue *r = complete(&s, &a, "file:///p/project.nour", "Module core = {\n};\n\nExe|");
-	ASSERT_EQ(item_count(r), 7);
+	ASSERT_EQ(item_count(r), 8);
 	ASSERT_NOT_NULL(item(r, "Executable"));
 	ASSERT_NOT_NULL(item(r, "Library"));
 	ASSERT_NOT_NULL(item(r, "Module"));
 	ASSERT_NOT_NULL(item(r, "Test"));
 	ASSERT_NOT_NULL(item(r, "Profile"));
 	ASSERT_NOT_NULL(item(r, "Project"));
+	ASSERT_NOT_NULL(item(r, "Git"));
 }
 
 TEST(Lsp, completes_only_the_fields_of_the_enclosing_kind)
@@ -1060,11 +1061,21 @@ static const PublicField executable_public[] = {
 	PF(Executable, before),	 PF(Executable, after),
 };
 static const PublicField library_public[] = {
-	PF(Library, type),	   PF(Library, path),			PF(Library, sources),
-	PF(Library, includes), PF(Library, mods),			PF(Library, public_includes),
-	PF(Library, defines),  PF(Library, public_defines), PF(Library, cflags),
-	PF(Library, ldflags),  PF(Library, system),			PF(Library, deps),
-	PF(Library, before),   PF(Library, after),
+	PF(Library, from),
+	PF(Library, type),
+	PF(Library, path),
+	PF(Library, sources),
+	PF(Library, includes),
+	PF(Library, mods),
+	PF(Library, public_includes),
+	PF(Library, defines),
+	PF(Library, public_defines),
+	PF(Library, cflags),
+	PF(Library, ldflags),
+	PF(Library, system),
+	PF(Library, deps),
+	PF(Library, before),
+	PF(Library, after),
 };
 static const PublicField module_public[] = {
 	PF(Module, sources),
@@ -1079,6 +1090,10 @@ static const PublicField profile_public[] = {
 	PF(Profile, cflags),
 	PF(Profile, ldflags),
 	PF(Profile, defines),
+};
+static const PublicField git_public[] = {
+	PF(Git, url),
+	PF(Git, rev),
 };
 static const PublicField project_public[] = {
 	PF(Project, version), PF(Project, cc),	  PF(Project, build_dir),
@@ -1100,6 +1115,7 @@ static const PublicKind public_kinds[] = {
 	PK(Test, test_public),
 	PK(Profile, profile_public),
 	PK(Project, project_public),
+	PK(Git, git_public),
 	{"Action", NULL, 0}, // written as script(), not as fields
 };
 
@@ -1199,7 +1215,7 @@ TEST(Lsp, completes_names_declared_in_included_files_after_an_ampersand)
 	write_test_file(
 		td.path, "core/mod.nour", "#include \"../util/mod.nour\"\nModule core = {\n};\n"
 	);
-	write_test_file(td.path, "util/mod.nour", "Library util = {\n\t.type = STATIC,\n};\n");
+	write_test_file(td.path, "util/mod.nour", "Module util = {\n};\n");
 	LspSession s __attribute__((cleanup(lsp_session_free)));
 	lsp_session_init(&s);
 	session_up(&s, &a);
@@ -1210,12 +1226,12 @@ TEST(Lsp, completes_names_declared_in_included_files_after_an_ampersand)
 		  "#include \"core/mod.nour\"\n\nModule local = {\n};\n\nExecutable app = {\n"
 		  "\t.mods = { &local, &| },\n};\n"
 	  );
-	ASSERT_EQ(item_count(r), 4);
+	ASSERT_EQ(item_count(r), 3);
 	ASSERT_NOT_NULL(item(r, "core"));
 	ASSERT_NOT_NULL(item(r, "util"));
 	ASSERT_NOT_NULL(item(r, "local"));
-	ASSERT_NOT_NULL(item(r, "app"));
-	ASSERT_STR_EQ(json_path_str(item(r, "util"), "detail"), "Library");
+	ASSERT_NULL(item(r, "app")); // .mods takes only modules
+	ASSERT_STR_EQ(json_path_str(item(r, "util"), "detail"), "Module");
 }
 
 TEST(Lsp, hover_on_a_reference_shows_its_kind_and_declaring_file)
@@ -1309,7 +1325,6 @@ TEST(Lsp, an_unterminated_block_does_not_stop_navigation_below_it)
 	);
 	ASSERT_NOT_NULL(item(r, "core"));
 	ASSERT_NOT_NULL(item(r, "half"));
-	ASSERT_NOT_NULL(item(r, "app"));
 }
 
 /* ─── References and rename ─── */
@@ -1598,3 +1613,207 @@ TEST(LspDiagnostics, a_script_mistake_is_reported_on_its_line_alone)
 		"Executable app = {\n};\nAction a = script(after: nope) {\n\techo\n};\n", 2, "nope"
 	);
 }
+
+#define INITIALIZE_SNIPPETS                                                   \
+	"{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{"    \
+	"\"capabilities\":{\"textDocument\":{\"completion\":{\"completionItem\":" \
+	"{\"snippetSupport\":true}}}}}}"
+
+static void snippet_session_up(LspSession *s, Arena *a)
+{
+	send(s, a, INITIALIZE_SNIPPETS);
+	send(s, a, "{\"jsonrpc\":\"2.0\",\"method\":\"initialized\",\"params\":{}}");
+}
+
+static const char *inserted(const JsonValue *result, const char *label)
+{
+	const JsonValue *i = item(result, label);
+	return i ? json_path_str(i, "insertText") : NULL;
+}
+
+TEST(Lsp, kinds_insert_a_declaration_with_empty_blanks)
+{
+	arena_scratch(a);
+	LspSession s __attribute__((cleanup(lsp_session_free)));
+	lsp_session_init(&s);
+	snippet_session_up(&s, &a);
+
+	const char *uri = "file:///p/project.nour";
+	const JsonValue *r = complete(&s, &a, uri, "Exe|\n");
+	ASSERT_STR_EQ(
+		inserted(r, "Executable"),
+		"Executable $1 = {\n\t.root = \"$2\",\n\t.sources = { \"$3\" },\n"
+		"\t.includes = { \"$4\" },$0\n};"
+	);
+	ASSERT_EQ((i32)json_path(item(r, "Executable"), "insertTextFormat")->num, 2);
+	ASSERT_NOT_NULL(inserted(r, "Action with needs and makes"));
+	ASSERT_NOT_NULL(inserted(r, "starter"));
+	// A whole starter file only makes sense in an empty one.
+	r = complete(&s, &a, uri, "Module m = {\n};\n\nExe|\n");
+	ASSERT_NULL(item(r, "starter"));
+}
+
+TEST(Lsp, a_client_without_snippet_support_gets_bare_names)
+{
+	arena_scratch(a);
+	LspSession s __attribute__((cleanup(lsp_session_free)));
+	lsp_session_init(&s);
+	session_up(&s, &a);
+
+	const JsonValue *r = complete(&s, &a, "file:///p/project.nour", "Exe|\n");
+	ASSERT_EQ(item_count(r), 8);
+	ASSERT_NULL(inserted(r, "Executable"));
+}
+
+TEST(Lsp, fields_insert_the_shape_of_their_value)
+{
+	arena_scratch(a);
+	LspSession s __attribute__((cleanup(lsp_session_free)));
+	lsp_session_init(&s);
+	snippet_session_up(&s, &a);
+
+	const char *uri = "file:///p/project.nour";
+	const JsonValue *r = complete(&s, &a, uri, "Executable x = {\n\t.|\n};\n");
+	ASSERT_STR_EQ(inserted(r, "root"), "root = \"$1\",$0");
+	ASSERT_STR_EQ(inserted(r, "sources"), "sources = { \"$1\" },$0");
+	ASSERT_STR_EQ(inserted(r, "deps"), "deps = { &$1 },$0");
+	ASSERT_STR_EQ(inserted(r, "after"), "after = { &$1 },$0");
+	ASSERT_STR_EQ(inserted(r, "after script"), "after = { script { $1 } },$0");
+
+	r = complete(&s, &a, uri, "Library x = {\n\t.|\n};\n");
+	ASSERT_STR_EQ(inserted(r, "type"), "type = ${1|STATIC,SHARED|},$0");
+
+	// Renaming a field that already has its value inserts the name alone.
+	r = complete(&s, &a, uri, "Executable x = {\n\t.so| = { \"a.c\" },\n};\n");
+	ASSERT_NULL(inserted(r, "sources"));
+}
+
+TEST(Lsp, references_are_limited_to_what_the_field_takes)
+{
+	arena_scratch(a);
+	LspSession s __attribute__((cleanup(lsp_session_free)));
+	lsp_session_init(&s);
+	session_up(&s, &a);
+
+#define DECLS "Module m = {\n};\nLibrary l = {\n};\nTest t = {\n};\n"
+	const char *uri = "file:///p/project.nour";
+	const JsonValue *r = complete(&s, &a, uri, DECLS "Executable x = {\n\t.mods = { &| },\n};\n");
+	ASSERT_EQ(item_count(r), 1);
+	ASSERT_NOT_NULL(item(r, "m"));
+	r = complete(&s, &a, uri, DECLS "Project p = {\n\t.targets = {\n\t\t&|\n\t},\n};\n");
+	ASSERT_EQ(item_count(r), 1);
+	ASSERT_NOT_NULL(item(r, "l"));
+	r = complete(&s, &a, uri, DECLS "Project p = {\n\t.tests = { &| },\n};\n");
+	ASSERT_NOT_NULL(item(r, "t"));
+	ASSERT_NULL(item(r, "l"));
+#undef DECLS
+}
+
+TEST(Lsp, offers_nothing_inside_a_script)
+{
+	arena_scratch(a);
+	LspSession s __attribute__((cleanup(lsp_session_free)));
+	lsp_session_init(&s);
+	snippet_session_up(&s, &a);
+
+	const char *uri = "file:///p/project.nour";
+	ASSERT_EQ(item_count(complete(&s, &a, uri, "Action x = script {\n\tec|\n};\n")), 0);
+	ASSERT_EQ(item_count(complete(&s, &a, uri, "Action x = script {\n|\n};\n")), 0);
+	ASSERT_EQ(item_count(complete(&s, &a, uri, "Action x = script {\n\ta &|\n};\n")), 0);
+	ASSERT_EQ(item_count(complete(&s, &a, uri, "Action x = script(\n\tne|\n) {\n};\n")), 0);
+}
+
+TEST(Lsp, completes_the_include_directive)
+{
+	arena_scratch(a);
+	LspSession s __attribute__((cleanup(lsp_session_free)));
+	lsp_session_init(&s);
+	snippet_session_up(&s, &a);
+
+	const JsonValue *r = complete(&s, &a, "file:///p/project.nour", "#inc|\n");
+	ASSERT_STR_EQ(inserted(r, "include"), "include \"$1\"$0");
+}
+
+/* ─── Git and .from ─── */
+
+#define GIT_FMT "Git fmt = github(\"fmtlib/fmt\", \"11.0.2\");\n"
+
+TEST(Lsp, git_kind_inserts_a_github_declaration)
+{
+	arena_scratch(a);
+	LspSession s __attribute__((cleanup(lsp_session_free)));
+	lsp_session_init(&s);
+	snippet_session_up(&s, &a);
+
+	const JsonValue *r = complete(&s, &a, "file:///p/project.nour", "Module m = {\n};\nGi|\n");
+	ASSERT_STR_EQ(inserted(r, "Git"), "Git $1 = github(\"$2\", \"$3\");$0");
+}
+
+TEST(Lsp, only_a_library_offers_from_with_a_reference_blank)
+{
+	arena_scratch(a);
+	LspSession s __attribute__((cleanup(lsp_session_free)));
+	lsp_session_init(&s);
+	snippet_session_up(&s, &a);
+
+	const char *uri = "file:///p/project.nour";
+	const JsonValue *r = complete(&s, &a, uri, "Library x = {\n\t.|\n};\n");
+	ASSERT_STR_EQ(inserted(r, "from"), "from = &$1,$0");
+	ASSERT_STR_EQ(json_path_str(item(r, "from"), "detail"), "Git");
+	r = complete(&s, &a, uri, "Executable x = {\n\t.|\n};\n");
+	ASSERT_NULL(item(r, "from"));
+}
+
+TEST(Lsp, from_completes_only_gits)
+{
+	arena_scratch(a);
+	LspSession s __attribute__((cleanup(lsp_session_free)));
+	lsp_session_init(&s);
+	session_up(&s, &a);
+
+	const JsonValue *r = complete(
+		&s, &a, "file:///p/project.nour",
+		"Module m = {\n};\nLibrary l = {\n};\n" GIT_FMT
+		"Git raw = git(\"file:///x.git\", \"main\");\n"
+		"Library x = {\n\t.from = &|,\n};\n"
+	);
+	ASSERT_EQ(item_count(r), 2);
+	ASSERT_NOT_NULL(item(r, "fmt"));
+	ASSERT_NOT_NULL(item(r, "raw"));
+	ASSERT_STR_EQ(json_path_str(item(r, "fmt"), "detail"), "Git");
+}
+
+TEST(Lsp, definition_and_hover_reach_a_one_line_git_declared_below)
+{
+	arena_scratch(a);
+	LspSession s __attribute__((cleanup(lsp_session_free)));
+	lsp_session_init(&s);
+	session_up(&s, &a);
+
+	const char *uri = "file:///p/project.nour";
+	const char *text = "Library x = {\n\t.from = &f|mt,\n};\n" GIT_FMT;
+	expect_location(at_cursor(&s, &a, "textDocument/definition", uri, text), uri, 3, 4, 7);
+
+	const char *shown = json_path_str(hover(&s, &a, uri, text), "contents.value");
+	ASSERT_NOT_NULL(shown);
+	ASSERT_STR_CONTAINS(shown, "Git");
+}
+
+TEST(Lsp, rename_a_git_edits_its_declaration_and_from)
+{
+	arena_scratch(a);
+	LspSession s __attribute__((cleanup(lsp_session_free)));
+	lsp_session_init(&s);
+	session_up(&s, &a);
+
+	const char *uri = "file:///p/project.nour";
+	const JsonValue *r = json_get(
+		  rename_to(&s, &a, uri, GIT_FMT "Library x = {\n\t.from = &f|mt,\n};\n", "base"), "result"
+	  );
+	const JsonValue *here = edits_for(r, uri);
+	ASSERT_TRUE(json_is(here, JSON_ARRAY));
+	ASSERT_EQ(here->arr.len, 2);
+	expect_edit(here->arr.items[0], 0, 4, 7);
+	expect_edit(here->arr.items[1], 2, 10, 13);
+}
+#undef GIT_FMT
