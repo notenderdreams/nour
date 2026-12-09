@@ -47,6 +47,10 @@ static const SchemaField library_fields[] = {
 		Library, path, "string",
 		"A prebuilt .a, .so, .so.<version> or .dylib, used instead of building."
 	),
+	FIELD(
+		Library, from, "Git",
+		"The fetched repository its sources, includes and path are relative to."
+	),
 	FIELD(Library, sources, "string list", DOC_SOURCES " With none, the library is header-only."),
 	FIELD(Library, includes, "string list", DOC_INCLUDES),
 	FIELD(Library, mods, "Module list", DOC_MODS),
@@ -97,6 +101,11 @@ static const SchemaField profile_fields[] = {
 	),
 };
 
+static const SchemaField git_fields[] = {
+	FIELD(Git, url, "string", "Any url git can fetch. Set by github() or git()."),
+	FIELD(Git, rev, "string", "A tag, branch or full commit. Set by github() or git()."),
+};
+
 static const SchemaField project_fields[] = {
 	FIELD(Project, version, "string", "Project version. Defaults to \"0.1.0\"."),
 	FIELD(Project, cc, "string", "The C compiler. Defaults to \"cc\"."),
@@ -126,6 +135,10 @@ static const SchemaKind kinds[] = {
 	 "A step of shell, or of the program its #! line names, written as "
 	 "script(options) { body }. Options: needs, makes, only, after, in and env.",
 	 NULL, 0},
+	{"Git",
+	 "A git repository that Libraries build from with .from, written as "
+	 "github(\"owner/repo\", rev) or git(url, rev). Its commit is pinned in nour.lock.",
+	 git_fields, COUNT(git_fields)},
 	{"Project", "The project: its version, compiler, build directory, targets and tests.",
 	 project_fields, COUNT(project_fields)},
 };
