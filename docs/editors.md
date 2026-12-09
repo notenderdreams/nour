@@ -30,7 +30,7 @@ file. A file with no `project.nour` above it stands alone.
 Each editor needs two things: map `*.nour` to a language, and run `nour lsp`
 for it. `nour` must be on `PATH`, or give its absolute path.
 
-The Neovim snippet is tested (0.12). In Zed the server was seen to start.
+The Neovim snippet is tested (0.12). In Zed, completion, go to definition and hover were checked by hand.
 Helix and VS Code are untested; they follow each editor's documentation as of
 December 2026.
 
