@@ -205,6 +205,12 @@ static Result collect_target_sources(
 
 static const BuildEvents *build_events;
 static u32				  build_jobs;
+static const char		 *build_toolchain;
+
+void build_set_toolchain(const char *name)
+{
+	build_toolchain = (name && name[0]) ? name : NULL;
+}
 
 void build_set_jobs(u32 jobs)
 {
@@ -238,22 +244,42 @@ static void target_end(const char *target, const CachedObjects *objects, const c
 }
 
 typedef struct {
-	const Project *proj;
-	const char	  *cc;
-	const char	  *compiler_id;
-	const char	  *project_dir; // absolute
-	const char	  *profile; // never empty
-	const Profile *declared; // the manifest's profile of that name, or NULL
-	SystemLibs	  *system; // pkg-config's answers so far in this build
-	char		   out_dir[96]; // <build_dir>/<profile>, relative to project_dir
+	const Project	*proj;
+	const char		*cc;
+	const char		*compiler_id;
+	const char		*project_dir; // absolute
+	const char		*profile; // never empty
+	const Profile	*declared; // the manifest's profile of that name, or NULL
+	const char		*toolchain; // the name asked for, or NULL
+	const Toolchain *tc; // the manifest's toolchain of that name, or NULL
+	char key[96]; // `<toolchain>/<profile>`, or the profile alone: what outputs and caches nest by
+	SystemLibs *system; // pkg-config's answers so far in this build
+	char		out_dir[128]; // <build_dir>/<key>, relative to project_dir
 } BuildEnv;
+
+// Whether `cc` is a compiler that takes --target: clang, or one the user did not name.
+static bool takes_target_flag(const Toolchain *tc)
+{
+	return !tc->cc || strstr(path_basename(tc->cc), "clang");
+}
 
 static void build_env_init(
 	BuildEnv *env, const Project *proj, const char *project_dir, const char *profile,
 	const char *compiler_id
 ) {
 	env->proj = proj;
-	env->cc = (proj->cc && proj->cc[0]) ? proj->cc : "cc";
+	env->toolchain = build_toolchain;
+	env->tc = NULL;
+	for (Toolchain **it = proj->toolchains; env->toolchain && it && *it; ++it) {
+		if (strcmp((*it)->name, env->toolchain) == 0) {
+			env->tc = *it;
+		}
+	}
+	// A clang reaches other machines by --target; gcc does not accept it.
+	const char *fallback = (proj->cc && proj->cc[0])	? proj->cc :
+						   (env->tc && env->tc->target) ? "clang" :
+														  "cc";
+	env->cc = (env->tc && env->tc->cc) ? env->tc->cc : fallback;
 	env->compiler_id = compiler_id;
 	env->project_dir = project_dir;
 	env->profile = profile_name(profile);
@@ -265,8 +291,13 @@ static void build_env_init(
 			break;
 		}
 	}
-	// Outputs live under <build_dir>/<profile> so profiles never collide.
-	project_out_dir(env->out_dir, sizeof(env->out_dir), proj, env->profile);
+	if (env->toolchain) {
+		snprintf(env->key, sizeof(env->key), "%s/%s", env->toolchain, env->profile);
+	} else {
+		snprintf(env->key, sizeof(env->key), "%s", env->profile);
+	}
+	// Outputs live under <build_dir>/<key> so profiles and toolchains never collide.
+	project_out_dir(env->out_dir, sizeof(env->out_dir), proj, env->key);
 }
 
 static CacheScope cache_scope(const BuildEnv *env, CacheKind kind, const char *target)
@@ -275,7 +306,7 @@ static CacheScope cache_scope(const BuildEnv *env, CacheKind kind, const char *t
 		.cc			 = env->cc,
 		.compiler_id = env->compiler_id,
 		.project_dir = env->project_dir,
-		.profile	 = env->profile,
+		.profile	 = env->key,
 		.kind		 = kind,
 		.target		 = target,
 	};
@@ -344,6 +375,25 @@ static void append_profile_flags(Arena *a, const BuildEnv *env)
 	// NOUR_PROFILE_<NAME> macro in <nour/config.h>.
 }
 
+// The machine to build for, ahead of every other flag; a link carries the same flags.
+static void append_toolchain_flags(Arena *a, const BuildEnv *env)
+{
+	const Toolchain *tc = env->tc;
+	if (!tc) {
+		return;
+	}
+	if (tc->target && takes_target_flag(tc)) {
+		strbuf_printf(a, " --target=%s", sh_quote(a, tc->target));
+	}
+	if (tc->sysroot) {
+		const char *root = tc->sysroot[0] == '/' ?
+							   tc->sysroot :
+							   rnstr_path(a, env->project_dir, tc->sysroot, NULL);
+		strbuf_printf(a, " --sysroot=%s", sh_quote(a, root));
+	}
+	append_each(a, " %s", tc->cflags);
+}
+
 static const char *compile_flags(
 	Arena *a, const BuildEnv *env, const char *target, const CompileInputs *in,
 	const DepTransitive *trans, bool position_independent
@@ -351,6 +401,7 @@ static const char *compile_flags(
 	const char *project_dir = env->project_dir;
 
 	strbuf_open(a);
+	append_toolchain_flags(a, env);
 	append_each(a, " %s", in->cflags);
 	strbuf_printf(
 		a, " -I%s", sh_quote(a, config_include_dir(a, project_dir, env->profile, target))
@@ -742,13 +793,16 @@ static Result link_target(
 	for (const char **f = req->system_libs; f && *f; ++f) {
 		strbuf_printf(a, " %s", sh_quote(a, *f));
 	}
+	const char **tc_ldflags = env->tc ? env->tc->ldflags : NULL;
+	append_each(a, " %s", tc_ldflags);
 	const char **profile_ldflags = env->declared ? env->declared->ldflags : NULL;
 	append_each(a, " %s", profile_ldflags);
 	const char *args = strbuf_finish(a);
 
 	// Every ldflag, in command order, so files they name are hashed.
 	usize num_ldflags = count_strings(req->ldflags) + count_strings(req->system_libs) +
-						trans->num_ldflags + count_strings(profile_ldflags);
+						trans->num_ldflags + count_strings(tc_ldflags) +
+						count_strings(profile_ldflags);
 	const char **ldflags = arena_alloc(a, (num_ldflags ? num_ldflags : 1) * sizeof(*ldflags));
 	usize n = 0;
 	copy_words(ldflags, &n, req->ldflags);
@@ -756,6 +810,7 @@ static Result link_target(
 		ldflags[n++] = trans->ldflags[i];
 	}
 	copy_words(ldflags, &n, req->system_libs);
+	copy_words(ldflags, &n, tc_ldflags);
 	copy_words(ldflags, &n, profile_ldflags);
 
 	// Built libraries are keyed by their output link, prebuilt ones by their file.
@@ -1276,6 +1331,30 @@ static Result check_profile(Arena *a, const Project *proj, const BuildEnv *env)
 	return Err(ERR_UNKNOWN_PROFILE, env->profile, strbuf_finish(a));
 }
 
+// A toolchain that names a machine, and whose compiler exists, before anything compiles.
+static Result check_toolchain(Arena *a, const Project *proj, const BuildEnv *env)
+{
+	if (!env->toolchain) {
+		return Ok(NULL);
+	}
+	if (!env->tc) {
+		const char *names = "";
+		for (Toolchain **it = proj->toolchains; it && *it; ++it) {
+			names = rnstr_sprintf(a, "%s%s%s", names, names[0] ? ", " : "", (*it)->name);
+		}
+		return Err(ERR_TOOLCHAIN_UNKNOWN, env->toolchain, names[0] ? names : "none");
+	}
+	if (!env->tc->target && !env->tc->cc) {
+		return Err(ERR_TOOLCHAIN_INCOMPLETE, env->toolchain);
+	}
+	// The command may carry arguments: only its program is looked up.
+	const char *program = rnstr_sv_dup(a, sv_new(env->cc, strcspn(env->cc, " \t")));
+	if (!fs_find_program(a, program)) {
+		return Err(ERR_TOOLCHAIN_CC_NOT_FOUND, env->toolchain, program);
+	}
+	return Ok(NULL);
+}
+
 /* What every build shares: a checked profile, an absolute project directory, the
  * cache lock and the identified compiler. `abs_dir` holds the directory. */
 static Result begin_build(
@@ -1296,6 +1375,7 @@ static Result begin_build(
 
 	build_env_init(env, proj, abs_dir, profile, NULL);
 	Try(check_profile(a, proj, env));
+	Try(check_toolchain(a, proj, env));
 
 	// Held for the whole build so `nour gc` cannot run under it.
 	Try(cache_lock_build(abs_dir, lock));

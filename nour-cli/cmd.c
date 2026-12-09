@@ -29,16 +29,18 @@
 #include <time.h>
 #include <unistd.h>
 
-#define BUILD_FLAGS                                                                             \
-	{                                                                                           \
-		{"dir", 'C', FLAG_STR, .val.s = ".", "project directory", "<path>"},                    \
+// `run` has no --toolchain until it refuses a binary for another machine.
+#define BUILD_FLAGS_BASE                                                                        \
+	{"dir", 'C', FLAG_STR, .val.s = ".", "project directory", "<path>"},                        \
 		{"target", 't', FLAG_STR, .val.s = "", "specific build target", "<name>"},              \
 		{"profile", 'p', FLAG_STR, .val.s = "", "build profile (e.g. debug, release, staging)", \
 		 "<name>"},                                                                             \
 		{"release", 'r', FLAG_BOOL, .val.b = false, "shorthand for --profile release"},         \
-		{"jobs", 'j', FLAG_INT, .val.i = 0, "compiles at once (default: every CPU)", "<n>"},    \
-		FLAG_END,                                                                               \
-	}
+		{"jobs", 'j', FLAG_INT, .val.i = 0, "compiles at once (default: every CPU)", "<n>"},
+
+#define BUILD_FLAGS {BUILD_FLAGS_BASE FLAG_END}
+#define TOOLCHAIN_FLAG \
+	{"toolchain", NO_SHORT, FLAG_STR, .val.s = "", "build for a declared Toolchain", "<name>"},
 
 Command new_cmd = {
 	.name	= "new",
@@ -59,7 +61,7 @@ Command build_cmd = {
 	.alias	= "b",
 	.usage	= "Compile the project",
 	.action = cmd_build,
-	.flags	= BUILD_FLAGS,
+	.flags	= {BUILD_FLAGS_BASE TOOLCHAIN_FLAG FLAG_END},
 };
 
 Command run_cmd = {
@@ -394,6 +396,9 @@ static Result run_target_path(
 	return Ok(NULL);
 }
 
+// The --toolchain of this run, for the output directory it prints.
+static const char *selected_toolchain = "";
+
 /* Builds the project. With `out_bin`, also resolves the executable to run, held
  * in `a`. */
 static Result execute_project_build(
@@ -432,7 +437,12 @@ static Result execute_project_build(
 	ui_format_duration(duration, sizeof(duration), time_ms() - total_start);
 	ProgressTotals totals = progress_totals();
 	char out_dir[PATH_MAX];
-	project_out_dir(out_dir, sizeof(out_dir), proj, profile_name(profile));
+	char key[128];
+	snprintf(
+		key, sizeof(key), "%s%s%s", selected_toolchain, selected_toolchain[0] ? "/" : "",
+		profile_name(profile)
+	);
+	project_out_dir(out_dir, sizeof(out_dir), proj, key);
 	printf(
 		"\n%s%sBuilt in %s%s %s(%zu target%s, %zu compiled, %zu reused, %zu warnings)%s\n", th.bold,
 		th.emerald, duration, th.reset, th.dim, totals.targets, totals.targets == 1 ? "" : "s",
@@ -460,6 +470,8 @@ static Result apply_jobs(Context *ctx)
 Result cmd_build(Context *ctx)
 {
 	Try(apply_jobs(ctx));
+	selected_toolchain = flag(ctx, "toolchain", "");
+	build_set_toolchain(selected_toolchain);
 	const char *project_dir = flag(ctx, "dir", ".");
 	const char *target_name = flag(ctx, "target", "");
 	const char *profile = resolve_profile(ctx);
