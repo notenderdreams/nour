@@ -119,6 +119,8 @@ Command clean_cmd = {
 	.action = cmd_clean,
 	.flags	= {
 		 {"dir", 'C', FLAG_STR, .val.s = ".", "project directory", "<path>"},
+		 {"toolchain", NO_SHORT, FLAG_STR, .val.s = "", "remove only this Toolchain's builds",
+		  "<name>"},
 		 FLAG_END,
 	 },
 };
@@ -847,6 +849,34 @@ Result cmd_clean(Context *ctx)
 
 	arena_scratch(a, 4096);
 	usize failures = 0;
+
+	const char *toolchain = flag(ctx, "toolchain", "");
+	if (toolchain[0]) {
+		// A name goes into paths: one directory below build/, .nour/cache and .nour/config.
+		if (strchr(toolchain, '/') || !is_safe_rel_path(toolchain)) {
+			return Err(ERR_UNSAFE_PATH, toolchain, "--toolchain");
+		}
+		// The last build recorded its build directory on the first line of the list.
+		const char *build_dir = "build";
+		char *recorded = NULL;
+		Result listed_r =
+			fs_read_file(&a, rnstr_path(&a, project_dir, ".nour", "clean", NULL), &recorded);
+		result_free(&listed_r);
+		if (listed_r.ok) {
+			StrView first;
+			sv_split(sv_fromc(recorded), '\n', &first, &(StrView){0});
+			const char *dir = rnstr_sv_dup(&a, sv_trim(first));
+			build_dir = (dir[0] && is_safe_rel_path(dir)) ? dir : build_dir;
+		}
+		const char *DIRS[] = {build_dir, ".nour/cache", ".nour/config"};
+		for (usize i = 0; i < sizeof(DIRS) / sizeof(DIRS[0]); ++i) {
+			const char *path = rnstr_path(&a, project_dir, DIRS[i], toolchain, NULL);
+			if (fs_dir_exists(path)) {
+				remove_reported(path, &failures);
+			}
+		}
+		return failures ? Err(ERR_CLEAN_FAILED, failures) : Ok(NULL);
+	}
 
 	// The build directories the last build recorded.
 	char *listed = NULL;

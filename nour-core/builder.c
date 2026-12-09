@@ -20,12 +20,26 @@
 #include <string.h>
 #include <unistd.h>
 
-// Each target and profile gets its own generated header, so building one never
-// rewrites what another is compiling against.
+static const char *build_toolchain; // --toolchain of later builds, or NULL
+
+// What outputs, caches and generated files nest by: `<toolchain>/<profile>`, or
+// the profile alone for this machine.
+static void toolchain_key(char *dst, usize cap, const char *profile)
+{
+	snprintf(
+		dst, cap, "%s%s%s", build_toolchain ? build_toolchain : "", build_toolchain ? "/" : "",
+		profile_name(profile)
+	);
+}
+
+// Each target, profile and toolchain gets its own generated header and compile
+// entries, so building one never rewrites what another is compiling against.
 static const char *
 config_include_dir(Arena *a, const char *project_dir, const char *profile, const char *target)
 {
-	return rnstr_path(a, project_dir, ".nour", "config", profile_name(profile), target, NULL);
+	char key[96];
+	toolchain_key(key, sizeof(key), profile);
+	return rnstr_path(a, project_dir, ".nour", "config", key, target, NULL);
 }
 
 // For generated files that sources include or compile.
@@ -205,11 +219,14 @@ static Result collect_target_sources(
 
 static const BuildEvents *build_events;
 static u32				  build_jobs;
-static const char		 *build_toolchain;
-
-void build_set_toolchain(const char *name)
+void					  build_set_toolchain(const char *name)
 {
 	build_toolchain = (name && name[0]) ? name : NULL;
+}
+
+const char *build_get_toolchain(void)
+{
+	return build_toolchain;
 }
 
 void build_set_jobs(u32 jobs)
@@ -291,11 +308,7 @@ static void build_env_init(
 			break;
 		}
 	}
-	if (env->toolchain) {
-		snprintf(env->key, sizeof(env->key), "%s/%s", env->toolchain, env->profile);
-	} else {
-		snprintf(env->key, sizeof(env->key), "%s", env->profile);
-	}
+	toolchain_key(env->key, sizeof(env->key), env->profile);
 	// Outputs live under <build_dir>/<key> so profiles and toolchains never collide.
 	project_out_dir(env->out_dir, sizeof(env->out_dir), proj, env->key);
 }
@@ -375,6 +388,18 @@ static void append_profile_flags(Arena *a, const BuildEnv *env)
 	// NOUR_PROFILE_<NAME> macro in <nour/config.h>.
 }
 
+// The toolchain's sysroot as an absolute path, or NULL when it has none.
+static const char *toolchain_sysroot(Arena *a, const BuildEnv *env)
+{
+	if (!env->tc || !env->tc->sysroot) {
+		return NULL;
+	}
+	if (env->tc->sysroot[0] == '/') {
+		return env->tc->sysroot;
+	}
+	return rnstr_path(a, env->project_dir, env->tc->sysroot, NULL);
+}
+
 // The machine to build for, ahead of every other flag; a link carries the same flags.
 static void append_toolchain_flags(Arena *a, const BuildEnv *env)
 {
@@ -385,10 +410,8 @@ static void append_toolchain_flags(Arena *a, const BuildEnv *env)
 	if (tc->target && takes_target_flag(tc)) {
 		strbuf_printf(a, " --target=%s", sh_quote(a, tc->target));
 	}
-	if (tc->sysroot) {
-		const char *root = tc->sysroot[0] == '/' ?
-							   tc->sysroot :
-							   rnstr_path(a, env->project_dir, tc->sysroot, NULL);
+	const char *root = toolchain_sysroot(a, env);
+	if (root) {
 		strbuf_printf(a, " --sysroot=%s", sh_quote(a, root));
 	}
 	append_each(a, " %s", tc->cflags);
@@ -1456,7 +1479,11 @@ Result build_target(
 	CacheLock lock __attribute__((cleanup(cache_unlock))) = CACHE_LOCK_NONE;
 	BuildEnv env;
 	Try(begin_build(&a, proj, project_dir, profile, abs_dir, &lock, &env));
-	SystemLibs system = {.arena = &a, .work_dir = rnstr_path(&a, abs_dir, ".nour", NULL)};
+	SystemLibs system = {
+		.arena	  = &a,
+		.work_dir = rnstr_path(&a, abs_dir, ".nour", NULL),
+		.sysroot  = toolchain_sysroot(&a, &env),
+	};
 	env.system = &system;
 
 	DepPlan plan = {0};
@@ -1491,7 +1518,11 @@ Result build_tests(
 	CacheLock lock __attribute__((cleanup(cache_unlock))) = CACHE_LOCK_NONE;
 	BuildEnv env;
 	Try(begin_build(&a, proj, project_dir, profile, abs_dir, &lock, &env));
-	SystemLibs system = {.arena = &a, .work_dir = rnstr_path(&a, abs_dir, ".nour", NULL)};
+	SystemLibs system = {
+		.arena	  = &a,
+		.work_dir = rnstr_path(&a, abs_dir, ".nour", NULL),
+		.sysroot  = toolchain_sysroot(&a, &env),
+	};
 	env.system = &system;
 
 	usize num_tests = 0;

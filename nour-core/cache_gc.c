@@ -91,10 +91,10 @@ static Result remove_counted(const char *path, usize *removed)
 	return Ok(NULL);
 }
 
+static const char *const SUBDIRS[] = {"objects", "deps", "archives", "links", "shared"};
+
 static Result gc_target(Arena *a, const char *dir, usize *removed)
 {
-	static const char *const SUBDIRS[] = {"objects", "deps", "archives", "links", "shared"};
-
 	// None: nothing is known to be unused, so only temporaries are swept.
 	LiveList live = read_live(a, dir);
 
@@ -141,6 +141,38 @@ static Result sweep_temporaries(Arena *a, const char *dir, usize depth, usize *r
 	return Ok(NULL);
 }
 
+// Whether `dir` is one target's cache, as opposed to a folder of them.
+static bool is_target_cache(Arena *a, const char *dir)
+{
+	for (usize s = 0; s < sizeof(SUBDIRS) / sizeof(SUBDIRS[0]); ++s) {
+		if (fs_dir_exists(rnstr_path(a, dir, SUBDIRS[s], NULL))) {
+			return true;
+		}
+	}
+	return false;
+}
+
+/* The targets' caches below `dir`: <profile>/<target> for this machine and
+ * <toolchain>/<profile>/<target> for a toolchain, so one folder level may nest. */
+static Result gc_caches(Arena *a, const char *dir, usize depth, usize *removed)
+{
+	const char **names = NULL;
+	usize count = 0;
+	Try(fs_list_dir(a, dir, &names, &count));
+	for (usize i = 0; i < count; ++i) {
+		const char *path = rnstr_path(a, dir, names[i], NULL);
+		if (!fs_dir_exists(path)) {
+			continue;
+		}
+		if (is_target_cache(a, path)) {
+			Try(gc_target(a, path, removed));
+		} else if (depth > 0) {
+			Try(gc_caches(a, path, depth - 1, removed));
+		}
+	}
+	return Ok(NULL);
+}
+
 Result cache_gc(const char *project_dir, usize *out_removed)
 {
 	arena_scratch(a, 16 * 1024);
@@ -162,24 +194,10 @@ Result cache_gc(const char *project_dir, usize *out_removed)
 		(*out_removed)++;
 	}
 
-	// <profile>/<target>/nour holds the generated headers.
-	Try(sweep_temporaries(&a, rnstr_path(&a, dot_nour, "config", NULL), 3, out_removed));
+	// [<toolchain>/]<profile>/<target>/nour holds the generated headers.
+	Try(sweep_temporaries(&a, rnstr_path(&a, dot_nour, "config", NULL), 4, out_removed));
 
-	const char	*root = rnstr_path(&a, dot_nour, "cache", NULL);
-	const char **profiles = NULL;
-	usize num_profiles = 0;
-	Try(fs_list_dir(&a, root, &profiles, &num_profiles));
-	for (usize p = 0; p < num_profiles; ++p) {
-		const char	*profile_dir = rnstr_path(&a, root, profiles[p], NULL);
-		const char **targets = NULL;
-		usize num_targets = 0;
-		Try(fs_list_dir(&a, profile_dir, &targets, &num_targets));
-		for (usize t = 0; t < num_targets; ++t) {
-			const char *dir = rnstr_path(&a, profile_dir, targets[t], NULL);
-			if (fs_dir_exists(dir)) {
-				Try(gc_target(&a, dir, out_removed));
-			}
-		}
-	}
+	// A folder of profiles holds folders of targets; a toolchain adds one more level.
+	Try(gc_caches(&a, rnstr_path(&a, dot_nour, "cache", NULL), 2, out_removed));
 	return Ok(NULL);
 }

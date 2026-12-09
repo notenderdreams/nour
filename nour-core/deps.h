@@ -64,6 +64,7 @@ typedef struct {
 typedef struct {
 	Arena	   *arena;
 	const char *work_dir;
+	const char *sysroot; // absolute, or NULL: pkg-config answers from it
 	SystemLib  *items;
 	usize		count;
 	usize		cap;

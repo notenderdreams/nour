@@ -181,3 +181,217 @@ TEST(CliToolchain, a_toolchain_with_neither_target_nor_compiler_is_an_error)
 	ASSERT_NE(out.exit_code, 0);
 	ASSERT_STR_CONTAINS(out.stderr_str, "same");
 }
+
+/* ─── clean, {exe:}, Git, compile_commands.json, pkg-config ─── */
+
+static bool file_has(const char *dir, const char *relpath, const char *needle)
+{
+	arena_scratch(a, 4096);
+	char *text = NULL;
+	Result r = fs_read_file(&a, rnstr_path(&a, dir, relpath, NULL), &text);
+	result_free(&r);
+	return r.ok && strstr(text, needle);
+}
+
+TEST(CliToolchain, clean_with_a_toolchain_removes_only_its_directories)
+{
+	TMPDIR_AUTO(td);
+	write_pi_app(td.path, false);
+
+	CliOutput out;
+	ASSERT_TRUE(run_cli(td.path, "build", &out));
+	ASSERT_TRUE(run_cli(td.path, "build --toolchain pi", &out));
+	ASSERT_TRUE(run_cli(td.path, "clean --toolchain pi", &out));
+	ASSERT_EQ(out.exit_code, 0);
+
+	arena_scratch(a, 1024);
+	ASSERT_FALSE(fs_dir_exists(rnstr_path(&a, td.path, "build/pi", NULL)));
+	ASSERT_FALSE(fs_dir_exists(rnstr_path(&a, td.path, ".nour/cache/pi", NULL)));
+	ASSERT_TRUE(fs_file_exists(rnstr_path(&a, td.path, "build/debug/app", NULL)));
+	ASSERT_TRUE(fs_dir_exists(rnstr_path(&a, td.path, ".nour/cache/debug", NULL)));
+}
+
+TEST(CliToolchain, clean_naming_an_unsafe_toolchain_is_refused)
+{
+	TMPDIR_AUTO(td);
+	write_pi_app(td.path, false);
+
+	CliOutput out;
+	ASSERT_TRUE(run_cli(td.path, "clean --toolchain ../..", &out));
+	ASSERT_NE(out.exit_code, 0);
+}
+
+TEST(CliToolchain, an_exe_placeholder_builds_its_tool_without_the_toolchain)
+{
+	TMPDIR_AUTO(td);
+	LoggingCc w = logging_cc(td.path);
+	arena_scratch(a, 2048);
+	write_test_file(
+		td.path, "project.nour",
+		rnstr_sprintf(
+			&a,
+			"Toolchain pi = { .target = \"%s\", .cflags = { \"-DFROM_TOOLCHAIN\" } };\n"
+			"Action gen = script {\n\t{exe:tool} >> marker\n};\n"
+			"Executable tool = { .root = \"tool.c\" };\n"
+			"Executable app = { .root = \"main.c\", .before = { &gen } };\n"
+			"Project P = { .cc = \"%s\", .targets = { &app, &tool } };\n",
+			host_triple(&a), w.cc
+		)
+	);
+	write_test_file(
+		td.path, "tool.c", "#include <stdio.h>\nint main(void) { puts(\"made\"); return 0; }\n"
+	);
+	write_test_file(td.path, "main.c", "int main(void) { return 0; }\n");
+
+	CliOutput out;
+	ASSERT_TRUE(run_cli(td.path, "build -t app --toolchain pi", &out));
+	ASSERT_EQ(out.exit_code, 0);
+	ASSERT_TRUE(file_has(td.path, "marker", "made"));
+	ASSERT_TRUE(fs_file_exists(rnstr_path(&a, td.path, "build/debug/tool", NULL)));
+	ASSERT_FALSE(fs_file_exists(rnstr_path(&a, td.path, "build/pi/debug/tool", NULL)));
+	ASSERT_TRUE(fs_file_exists(rnstr_path(&a, td.path, "build/pi/debug/app", NULL)));
+}
+
+TEST(CliToolchain, a_second_toolchain_build_does_not_fetch_a_git_again)
+{
+	TMPDIR_AUTO(td);
+	LoggingCc w = logging_cc(td.path);
+	char url[700];
+	git_hello(td.path, 7, url, sizeof(url));
+	write_git_app(td.path, w.cc, url, "main");
+	arena_scratch(a, 1024);
+	FILE *f = fopen(rnstr_path(&a, td.path, "project.nour", NULL), "a");
+	ASSERT_NOT_NULL(f);
+	fprintf(f, "Toolchain pi = { .target = \"%s\" };\n", host_triple(&a));
+	fclose(f);
+
+	CliOutput out;
+	ASSERT_TRUE(run_cli(td.path, "build", &out));
+	ASSERT_EQ(out.exit_code, 0);
+	ASSERT_TRUE(run_cli(td.path, "build --toolchain pi", &out));
+	ASSERT_EQ(out.exit_code, 0);
+	ASSERT_NULL(strstr(out.stdout_str, "fetch hello"));
+}
+
+TEST(CliToolchain, compile_commands_carry_the_toolchains_flags_and_stay_apart)
+{
+	TMPDIR_AUTO(td);
+	write_pi_app(td.path, false);
+
+	CliOutput out;
+	ASSERT_TRUE(run_cli(td.path, "build --toolchain pi", &out));
+	ASSERT_EQ(out.exit_code, 0);
+	ASSERT_TRUE(file_has(td.path, "compile_commands.json", "-DFROM_TOOLCHAIN"));
+
+	ASSERT_TRUE(run_cli(td.path, "build", &out));
+	ASSERT_EQ(out.exit_code, 0);
+	ASSERT_FALSE(file_has(td.path, "compile_commands.json", "-DFROM_TOOLCHAIN"));
+	ASSERT_TRUE(
+		file_has(td.path, ".nour/config/pi/debug/app/compile_commands.json", "-DFROM_TOOLCHAIN")
+	);
+}
+
+// An app that names the system library `greet`, built for a toolchain with a sysroot.
+static FakePkgConfig write_sysroot_app(const char *dir)
+{
+	LoggingCc w = logging_cc(dir);
+	FakePkgConfig p = fake_pkg_config(dir);
+	fake_pkg_module(&p, "greet", "", "");
+	arena_scratch(a, 2048);
+	write_test_file(dir, "src/main.c", "int main(void) { return 0; }\n");
+	write_test_file(
+		dir, "project.nour",
+		rnstr_sprintf(
+			&a,
+			"Toolchain pi = { .target = \"aarch64-linux-gnu\", .sysroot = \"sysroots/pi\" };\n"
+			"Executable app = { .sources = { \"src/main.c\" }, .system = { \"greet\" } };\n"
+			"Project P = { .cc = \"%s\", .targets = { &app } };\n",
+			w.cc
+		)
+	);
+	return p;
+}
+
+TEST(CliToolchain, pkg_config_answers_from_the_sysroot)
+{
+	TMPDIR_AUTO(td);
+	FakePkgConfig p = write_sysroot_app(td.path);
+
+	CliOutput out;
+	ASSERT_TRUE(run_cli_pkg(td.path, p.path, "build --toolchain pi", &out));
+	arena_scratch(a, 1024);
+	ASSERT_TRUE(file_has(td.path, "pkg-config.log.env", "sysroots/pi|"));
+	ASSERT_TRUE(file_has(td.path, "pkg-config.log.env", "sysroots/pi/usr/lib/pkgconfig:"));
+	ASSERT_TRUE(file_has(td.path, "pkg-config.log.env", "sysroots/pi/usr/share/pkgconfig"));
+}
+
+TEST(CliToolchain, pkg_config_variables_the_user_set_are_kept)
+{
+	TMPDIR_AUTO(td);
+	FakePkgConfig p = write_sysroot_app(td.path);
+
+	setenv("PKG_CONFIG_SYSROOT_DIR", "/mine", 1);
+	setenv("PKG_CONFIG_LIBDIR", "/mine/pc", 1);
+	CliOutput out;
+	bool ran = run_cli_pkg(td.path, p.path, "build --toolchain pi", &out);
+	unsetenv("PKG_CONFIG_SYSROOT_DIR");
+	unsetenv("PKG_CONFIG_LIBDIR");
+	ASSERT_TRUE(ran);
+	ASSERT_TRUE(file_has(td.path, "pkg-config.log.env", "/mine|/mine/pc"));
+}
+
+TEST(CliToolchain, pkg_config_without_a_toolchain_gets_no_sysroot)
+{
+	TMPDIR_AUTO(td);
+	FakePkgConfig p = write_sysroot_app(td.path);
+
+	CliOutput out;
+	ASSERT_TRUE(run_cli_pkg(td.path, p.path, "build", &out));
+	ASSERT_TRUE(file_has(td.path, "pkg-config.log.env", "|\n"));
+}
+
+TEST(CliToolchain, gc_collects_a_toolchains_stale_entries_and_keeps_its_live_ones)
+{
+	TMPDIR_AUTO(td);
+	LoggingCc w = write_pi_app(td.path, false);
+
+	CliOutput out;
+	ASSERT_TRUE(run_cli(td.path, "build --toolchain pi", &out));
+	write_test_file(td.path, "src/main.c", "int main(void) { return 1; }\n");
+	ASSERT_TRUE(run_cli(td.path, "build --toolchain pi", &out));
+	ASSERT_EQ(out.exit_code, 0);
+
+	ASSERT_TRUE(run_cli(td.path, "gc", &out));
+	ASSERT_EQ(out.exit_code, 0);
+	ASSERT_STR_CONTAINS(out.stdout_str, "Removed");
+
+	remove(w.log);
+	ASSERT_TRUE(run_cli(td.path, "build --toolchain pi", &out));
+	ASSERT_EQ(out.exit_code, 0);
+	ASSERT_EQ(cc_calls(&w).compiles, 0);
+}
+
+TEST(CliToolchain, clean_finds_the_toolchain_under_a_custom_build_dir)
+{
+	TMPDIR_AUTO(td);
+	arena_scratch(a, 2048);
+	write_test_file(td.path, "src/main.c", "int main(void) { return 0; }\n");
+	write_test_file(
+		td.path, "project.nour",
+		rnstr_sprintf(
+			&a,
+			"Toolchain pi = { .target = \"%s\" };\n"
+			"Executable app = { .sources = { \"src/main.c\" } };\n"
+			"Project P = { .build_dir = \"out\", .targets = { &app } };\n",
+			host_triple(&a)
+		)
+	);
+
+	CliOutput out;
+	ASSERT_TRUE(run_cli(td.path, "build --toolchain pi", &out));
+	ASSERT_EQ(out.exit_code, 0);
+	ASSERT_TRUE(fs_file_exists(rnstr_path(&a, td.path, "out/pi/debug/app", NULL)));
+	ASSERT_TRUE(run_cli(td.path, "clean --toolchain pi", &out));
+	ASSERT_EQ(out.exit_code, 0);
+	ASSERT_FALSE(fs_dir_exists(rnstr_path(&a, td.path, "out/pi", NULL)));
+}

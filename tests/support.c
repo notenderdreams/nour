@@ -86,12 +86,13 @@ FakePkgConfig fake_pkg_config(const char *dir)
 		script, sizeof(script),
 		"#!/bin/sh\n"
 		"echo \"$*\" >> \"%s\"\n"
+		"echo \"$PKG_CONFIG_SYSROOT_DIR|$PKG_CONFIG_LIBDIR\" >> \"%s.env\"\n"
 		"mod=${2%%%% *}\n"
 		"f=\"%s/$mod.${1#--}\"\n"
 		"if [ -f \"$f\" ]; then cat \"$f\"; exit 0; fi\n"
 		"echo \"Package $mod was not found in the pkg-config search path.\" >&2\n"
 		"exit 1\n",
-		p.log, p.dir
+		p.log, p.log, p.dir
 	);
 	write_test_script(dir, "fake-pkg-config.sh", script);
 	return p;
