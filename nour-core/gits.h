@@ -1,0 +1,63 @@
+#pragma once
+
+#include "arena.h"
+#include "events.h"
+#include "nour.h"
+#include "types.h"
+
+// A Library's path fields as the manifest wrote them, before a build pointed them at its Git.
+typedef struct {
+	Library		*lib;
+	const char **sources;
+	const char **includes;
+	const char **public_includes;
+	const char	*path;
+} GitLibrary;
+
+// Zero-initialized by the caller; one GitPaths may gather several gits_prepare calls.
+typedef struct {
+	GitLibrary *items;
+	usize		count;
+	usize		cap;
+} GitPaths;
+
+/* Checks out each Git that a Library among `targets` builds from in
+ * <project_dir>/.nour/deps/<name>, at the commit nour.lock pins it to, then
+ * points those Libraries' relative paths into it. A Git with no lock line, or
+ * one for another url or rev, is fetched at its rev and its line rewritten.
+ * Lines of Gits `proj` no longer declares are dropped. A Library already in
+ * `paths` is left as it is. The new paths live in `a`: put the old ones back
+ * with gits_restore before `a` goes. */
+Result gits_prepare(
+	Arena *a, const Project *proj, const char *project_dir, Target **targets, usize count,
+	const BuildEvents *events, GitPaths *paths
+);
+void gits_restore(GitPaths *paths);
+
+/* Fetches every Git `proj` declares, or only the one named, at its rev again,
+ * and rewrites their nour.lock lines with the commits it found. */
+Result gits_update(
+	const Project *proj, const char *project_dir, const char *name, const BuildEvents *events
+);
+
+// One line of nour.lock: `<name> <url> <rev> <commit>`.
+typedef struct {
+	const char *name;
+	const char *url;
+	const char *rev;
+	const char *commit;
+} GitLockEntry;
+
+typedef struct {
+	GitLockEntry *items;
+	usize		  count;
+	usize		  cap;
+} GitLock;
+
+// Blank lines and lines starting with '#' are skipped.
+Result		  gits_lock_parse(Arena *a, const char *text, GitLock *out);
+GitLockEntry *gits_lock_find(const GitLock *lock, const char *name);
+// Adds `entry`, or replaces the one of its name.
+void gits_lock_set(Arena *a, GitLock *lock, const GitLockEntry *entry);
+// The file's text, sorted by name.
+const char *gits_lock_format(Arena *a, const GitLock *lock);

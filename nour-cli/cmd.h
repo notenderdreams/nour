@@ -10,6 +10,7 @@ Result cmd_gc(Context *ctx);
 Result cmd_test(Context *ctx);
 Result cmd_lsp(Context *ctx);
 Result cmd_actions(Context *ctx);
+Result cmd_update(Context *ctx);
 Result cmd_action(Context *ctx);
 
 extern Command new_cmd;
@@ -21,4 +22,5 @@ extern Command gc_cmd;
 extern Command test_cmd;
 extern Command lsp_cmd;
 extern Command actions_cmd;
+extern Command update_cmd;
 extern Command action_cmd; // `nour <name>`, for an action of the manifest

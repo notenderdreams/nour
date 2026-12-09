@@ -143,7 +143,7 @@ TEST(Preprocessor, simple_executable)
 		"};\n",
 		".kind = T_EXECUTABLE,", ".name = \"app\",", "(const char*[]){ \"src/main.c\" , NULL }",
 		".name = \"SimpleProj\",", "(void*[]){ &app , NULL }",
-		"Project *nour_get_project(void) { SimpleProj.profiles = nour_profiles; SimpleProj.actions = nour_actions; return &SimpleProj; }"
+		"Project *nour_get_project(void) { SimpleProj.profiles = nour_profiles; SimpleProj.actions = nour_actions; SimpleProj.gits = nour_gits; return &SimpleProj; }"
 	);
 }
 
@@ -467,7 +467,7 @@ TEST(Preprocessor, include_nested_modules)
 	ASSERT_TRUE(
 		strstr(
 			buf,
-			"Project *nour_get_project(void) { NestedProj.profiles = nour_profiles; NestedProj.actions = nour_actions; return &NestedProj; }"
+			"Project *nour_get_project(void) { NestedProj.profiles = nour_profiles; NestedProj.actions = nour_actions; NestedProj.gits = nour_gits; return &NestedProj; }"
 		) != NULL
 	);
 }
@@ -839,5 +839,18 @@ TEST(Preprocessor, malformed_script_headers_name_their_line)
 	expect_manifest_error(
 		"Project P = { };\nAction a = script {\n\ttrue\n",
 		"at line 2: script body has no closing line"
+	);
+}
+
+TEST(Preprocessor, git_is_named_found_and_declared_ahead)
+{
+	ASSERT_PREPROCESS(
+		"Library fmt_lib = { .from = &fmt };\n"
+		"Git fmt = github(\"fmtlib/fmt\", \"11.0.2\"); // pinned (see #12)\n"
+		"Git foo = { .url = \"file:///x\", .rev = \"main\" };\n"
+		"Project P = { };\n",
+		"extern Git fmt;\nextern Git foo;\n",
+		"Git fmt = {\n    .name = \"fmt\",\n    github(\"fmtlib/fmt\", \"11.0.2\"),\n};",
+		"static Git *nour_gits[] = { &fmt, &foo, NULL };", "P.gits = nour_gits;"
 	);
 }

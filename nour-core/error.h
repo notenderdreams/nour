@@ -94,6 +94,13 @@ typedef enum {
 	ERR_EXE_UNKNOWN,
 	ERR_EXE_CYCLE,
 	ERR_AFTER_NOTHING_BUILT,
+	ERR_GIT_NOT_FOUND,
+	ERR_GIT_INCOMPLETE,
+	ERR_GIT_FETCH,
+	ERR_GIT_LOCK_LINE,
+	ERR_GIT_UNKNOWN,
+	ERR_GIT_BAD_VALUE,
+	ERR_GIT_FROM_MODS,
 	ERR_MAX,
 } ErrorCode;
 
@@ -194,6 +201,13 @@ __attribute__((unused)) static const char *const messages[] = {
 	[ERR_EXE_CYCLE] = "{exe:} builds go round in a cycle: %s",
 	[ERR_AFTER_NOTHING_BUILT] =
 		"Library '%s' has .after, but Nour builds nothing for it (header-only or prebuilt)",
+	[ERR_GIT_NOT_FOUND] = "Git '%s': the 'git' program is not on PATH",
+	[ERR_GIT_INCOMPLETE] = "Git '%s' needs a url and a rev",
+	[ERR_GIT_FETCH] = "Git '%s': fetching '%s' at '%s' failed: %s",
+	[ERR_GIT_LOCK_LINE] = "nour.lock line %d: expected '<name> <url> <rev> <commit>'",
+	[ERR_GIT_UNKNOWN] = "no Git named '%s'; the manifest declares: %s",
+	[ERR_GIT_BAD_VALUE] = "Git '%s': %s '%s' must not contain whitespace or start with '-'",
+	[ERR_GIT_FROM_MODS] = "Library '%s': .mods cannot be used with .from",
 };
 
 #define error_messages messages

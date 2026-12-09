@@ -1,0 +1,439 @@
+#include "gits.h"
+#include "fs.h"
+#include "proc.h"
+#include "utils.h"
+
+#include <ctype.h>
+#include <stdlib.h>
+#include <string.h>
+
+static const char *deps_dir(Arena *a, const char *project_dir)
+{
+	return rnstr_path(a, project_dir, ".nour", "deps", NULL);
+}
+
+// The first non-empty line of `text`, or "" when it has none.
+static const char *first_line(Arena *a, const char *text)
+{
+	StrView rest = sv_fromc(text ? text : "");
+	while (!sv_empty(rest)) {
+		StrView line;
+		sv_split(rest, '\n', &line, &rest);
+		line = sv_trim(line);
+		if (!sv_empty(line)) {
+			return rnstr_sv_dup(a, line);
+		}
+	}
+	return "";
+}
+
+// Runs git with `argv`, its output written to `log`; the exit code in *out_code.
+static Result run_git(const char *const *argv, const char *log, i32 *out_code)
+{
+	ProcSpec spec = {.argv = argv, .out_path = log};
+	i32 pid = 0;
+	ProcExit exit = {0};
+	Try(proc_spawn(&spec, &pid));
+	Try(proc_wait(pid, &pid, &exit));
+	*out_code = exit.signaled ? 128 + exit.signal : exit.code;
+	return Ok(NULL);
+}
+
+// A url, rev or commit git cannot misread: no whitespace, which would split a
+// nour.lock line, and no leading '-', which git would take for an option.
+static bool plain_value(const char *s)
+{
+	if (s[0] == '-') {
+		return false;
+	}
+	for (; *s; ++s) {
+		if (isspace((unsigned char)*s)) {
+			return false;
+		}
+	}
+	return true;
+}
+
+// The commit a checkout is at, read from its detached HEAD without running git; NULL when none.
+static const char *checkout_commit(Arena *a, const char *dir)
+{
+	char *text = NULL;
+	Result r = fs_read_file(a, rnstr_path(a, dir, ".git", "HEAD", NULL), &text);
+	result_free(&r);
+	StrView head = sv_trim(sv_fromc(r.ok ? text : ""));
+	return sv_empty(head) || sv_starts(head, SV("ref:")) ? NULL : rnstr_sv_dup(a, head);
+}
+
+/* Fetches `what`, a rev or commit of `g`, into `dir` through a temporary
+ * directory, so a fetch that fails leaves the old checkout, or nothing, behind. */
+static Result fetch_into(
+	Arena *a, const char *git, const Git *g, const char *what, const char *dir,
+	const char **out_error
+) {
+	*out_error		= NULL;
+	const char *tmp = fs_temp_path(a, dir);
+	const char *log = rnstr_sprintf(a, "%s.log", tmp);
+	Result r = fs_remove_dir(tmp);
+	result_free(&r); // nothing left from an earlier run
+
+	const char *const steps[][12] = {
+		{git, "init", "-q", tmp, NULL},
+		{git, "-C", tmp, "fetch", "-q", "--depth", "1", g->url, what, NULL},
+		{git, "-C", tmp, "-c", "advice.detachedHead=false", "checkout", "-q", "--detach",
+		 "FETCH_HEAD", NULL},
+	};
+	i32 code = 0;
+	for (usize i = 0; i < sizeof(steps) / sizeof(steps[0]) && code == 0; ++i) {
+		Try(run_git(steps[i], log, &code));
+	}
+	char *output = NULL;
+	r = fs_read_file(a, log, &output);
+	result_free(&r); // git printed nothing
+	r = fs_remove_file(log);
+	result_free(&r);
+	if (code != 0) {
+		r = fs_remove_dir(tmp);
+		result_free(&r);
+		const char *why = first_line(a, output);
+		*out_error		= why[0] ? why : rnstr_sprintf(a, "git exited with status %d", code);
+		return Ok(NULL);
+	}
+	Try(fs_remove_dir(dir));
+	return fs_rename(tmp, dir);
+}
+
+/* Makes the checkout of `g` hold `want`, the locked commit, or its rev when
+ * nothing is locked. A checkout already at `want` is used with no network. */
+static Result fetch(
+	Arena *a, const char *project_dir, const Git *g, const char *want, const BuildEvents *events,
+	const char **out_commit
+) {
+	const char *dir = rnstr_path(a, deps_dir(a, project_dir), g->name, NULL);
+	const char *at = checkout_commit(a, dir);
+	if (want && at && strcmp(at, want) == 0) {
+		*out_commit = want;
+		return Ok(NULL);
+	}
+	if (!g->url || !g->url[0] || !g->rev || !g->rev[0]) {
+		return Err(ERR_GIT_INCOMPLETE, g->name);
+	}
+	if (!plain_value(g->url)) {
+		return Err(ERR_GIT_BAD_VALUE, g->name, "url", g->url);
+	}
+	if (!plain_value(g->rev)) {
+		return Err(ERR_GIT_BAD_VALUE, g->name, "rev", g->rev);
+	}
+	// Looked up before the fetch line is drawn, so a missing git leaves no line running.
+	const char *git = fs_find_program(a, "git");
+	if (!git) {
+		return Err(ERR_GIT_NOT_FOUND, g->name);
+	}
+	Try(fs_create_dir(deps_dir(a, project_dir)));
+
+	const char *label = rnstr_sprintf(a, "fetch %s", g->name);
+	if (events && events->action_begin) {
+		events->action_begin(label, false);
+	}
+	f64 start = time_ms();
+	const char *what = want ? want : g->rev;
+	const char *error = NULL;
+	Try(fetch_into(a, git, g, what, dir, &error));
+	*out_commit = error ? NULL : checkout_commit(a, dir);
+	if (!error && !*out_commit) {
+		error = "no commit was checked out";
+	}
+	ActionEnd end = {
+		.name	 = label,
+		.outcome = error ? ACTION_FAILED : ACTION_RAN,
+		.ms		 = time_ms() - start,
+	};
+	if (events && events->action_end) {
+		events->action_end(&end);
+	}
+	if (error) {
+		return Err(ERR_GIT_FETCH, g->name, g->url, what, error);
+	}
+	return Ok(NULL);
+}
+
+/* ─── nour.lock ─── */
+
+static const char LOCK_HEADER[] = "# Generated by nour. Do not edit.\n";
+
+static bool is_hex(const char *s)
+{
+	for (; *s; ++s) {
+		if (!isxdigit((unsigned char)*s)) {
+			return false;
+		}
+	}
+	return true;
+}
+
+Result gits_lock_parse(Arena *a, const char *text, GitLock *out)
+{
+	*out		= (GitLock){0};
+	i32 line_no = 0;
+	for (StrView rest = sv_fromc(text ? text : ""); !sv_empty(rest);) {
+		StrView line;
+		sv_split(rest, '\n', &line, &rest);
+		line_no++;
+		line = sv_trim(line);
+		if (sv_empty(line) || line.data[0] == '#') {
+			continue;
+		}
+		const char *words[5] = {0};
+		usize n = 0;
+		for (StrView w = line; !sv_empty(w = sv_trim(w));) {
+			usize len = 0;
+			while (len < w.len && w.data[len] != ' ' && w.data[len] != '\t') {
+				len++;
+			}
+			if (n < 5) {
+				words[n] = rnstr_sv_dup(a, sv_new(w.data, len));
+			}
+			n++;
+			w = sv_sub(w, len, w.len - len);
+		}
+		if (n != 4 || !is_hex(words[3])) {
+			return Err(ERR_GIT_LOCK_LINE, line_no);
+		}
+		gits_lock_set(a, out, &(GitLockEntry){words[0], words[1], words[2], words[3]});
+	}
+	return Ok(NULL);
+}
+
+GitLockEntry *gits_lock_find(const GitLock *lock, const char *name)
+{
+	for (usize i = 0; i < lock->count; ++i) {
+		if (strcmp(lock->items[i].name, name) == 0) {
+			return &lock->items[i];
+		}
+	}
+	return NULL;
+}
+
+void gits_lock_set(Arena *a, GitLock *lock, const GitLockEntry *entry)
+{
+	GitLockEntry *found = gits_lock_find(lock, entry->name);
+	if (found) {
+		*found = *entry;
+		return;
+	}
+	if (lock->count == lock->cap) {
+		lock->cap = lock->cap ? lock->cap * 2 : 8;
+		GitLockEntry *grown = arena_alloc(a, lock->cap * sizeof(*grown));
+		if (lock->count) {
+			memcpy(grown, lock->items, lock->count * sizeof(*grown));
+		}
+		lock->items = grown;
+	}
+	lock->items[lock->count++] = *entry;
+}
+
+static i32 by_name(const void *l, const void *r)
+{
+	return strcmp(((const GitLockEntry *)l)->name, ((const GitLockEntry *)r)->name);
+}
+
+const char *gits_lock_format(Arena *a, const GitLock *lock)
+{
+	GitLockEntry *sorted = arena_alloc(a, (lock->count ? lock->count : 1) * sizeof(*sorted));
+	if (lock->count) {
+		memcpy(sorted, lock->items, lock->count * sizeof(*sorted));
+		qsort(sorted, lock->count, sizeof(*sorted), by_name);
+	}
+	strbuf_open(a);
+	strbuf_append(a, LOCK_HEADER);
+	for (usize i = 0; i < lock->count; ++i) {
+		const GitLockEntry *e = &sorted[i];
+		strbuf_printf(a, "%s %s %s %s\n", e->name, e->url, e->rev, e->commit);
+	}
+	return strbuf_finish(a);
+}
+
+static bool declared(const Project *proj, const char *name)
+{
+	for (Git **g = proj->gits; g && *g; ++g) {
+		if (strcmp((*g)->name, name) == 0) {
+			return true;
+		}
+	}
+	return false;
+}
+
+/* Writes `lock` when it changed from `old`, without the lines of Gits the
+ * manifest no longer declares; with no line left, removes the file. */
+static Result
+write_lock(Arena *a, const Project *proj, const char *path, const char *old, GitLock *lock)
+{
+	usize kept = 0;
+	for (usize i = 0; i < lock->count; ++i) {
+		if (declared(proj, lock->items[i].name)) {
+			lock->items[kept++] = lock->items[i];
+		}
+	}
+	lock->count = kept;
+	if (!kept) {
+		return old[0] ? fs_remove_file(path) : Ok(NULL);
+	}
+	const char *text = gits_lock_format(a, lock);
+	return strcmp(text, old) == 0 ? Ok(NULL) : fs_write_file_atomic(a, path, text);
+}
+
+/* Locks the Gits fetched before `failed`, whose checkouts were already
+ * replaced, so the next build does not fetch them again; returns `failed`. */
+static Result keep_fetched(
+	Arena *a, const Project *proj, const char *path, const char *old, GitLock *lock, Result failed
+) {
+	Result r = write_lock(a, proj, path, old, lock);
+	result_free(&r); // the fetch error is the one to report
+	return failed;
+}
+
+// `paths` with each relative one under `base`; NULL stays NULL.
+static const char **rebase_all(Arena *a, const char *base, const char **paths)
+{
+	if (!paths) {
+		return NULL;
+	}
+	usize n = 0;
+	while (paths[n]) {
+		n++;
+	}
+	const char **out = arena_alloc(a, (n + 1) * sizeof(*out));
+	for (usize i = 0; i < n; ++i) {
+		out[i] = paths[i][0] == '/' ? paths[i] : rnstr_path(a, base, paths[i], NULL);
+	}
+	out[n] = NULL;
+	return out;
+}
+
+static bool rebased_already(const GitPaths *paths, const Library *lib)
+{
+	for (usize i = 0; i < paths->count; ++i) {
+		if (paths->items[i].lib == lib) {
+			return true;
+		}
+	}
+	return false;
+}
+
+static void remember(Arena *a, GitPaths *paths, Library *lib)
+{
+	if (paths->count == paths->cap) {
+		paths->cap = paths->cap ? paths->cap * 2 : 8;
+		GitLibrary *grown = arena_alloc(a, paths->cap * sizeof(*grown));
+		if (paths->count) {
+			memcpy(grown, paths->items, paths->count * sizeof(*grown));
+		}
+		paths->items = grown;
+	}
+	paths->items[paths->count++] = (GitLibrary){
+		.lib			 = lib,
+		.sources		 = lib->sources,
+		.includes		 = lib->includes,
+		.public_includes = lib->public_includes,
+		.path			 = lib->path,
+	};
+}
+
+Result gits_prepare(
+	Arena *a, const Project *proj, const char *project_dir, Target **targets, usize count,
+	const BuildEvents *events, GitPaths *paths
+) {
+	const char *lock_path = rnstr_path(a, project_dir, "nour.lock", NULL);
+	char *old = NULL;
+	Result read = fs_read_file(a, lock_path, &old);
+	result_free(&read); // no lock yet
+	old = read.ok ? old : "";
+	GitLock lock = {0};
+	Try(gits_lock_parse(a, old, &lock));
+
+	for (usize i = 0; i < count; ++i) {
+		Library *lib = targets[i]->kind == T_LIBRARY ? (Library *)targets[i] : NULL;
+		if (!lib || !lib->from || rebased_already(paths, lib)) {
+			continue;
+		}
+		if (lib->mods && lib->mods[0]) {
+			return Err(ERR_GIT_FROM_MODS, lib->name);
+		}
+		const Git *g = lib->from;
+		const GitLockEntry *entry = gits_lock_find(&lock, g->name);
+		// A lock line for another url or rev is stale: the manifest was edited.
+		bool current = entry && g->url && g->rev && strcmp(entry->url, g->url) == 0 &&
+					   strcmp(entry->rev, g->rev) == 0;
+		const char *commit = NULL;
+		Result r = fetch(a, project_dir, g, current ? entry->commit : NULL, events, &commit);
+		if (!r.ok) {
+			return keep_fetched(a, proj, lock_path, old, &lock, r);
+		}
+		gits_lock_set(a, &lock, &(GitLockEntry){g->name, g->url, g->rev, commit});
+
+		remember(a, paths, lib);
+		// Relative to the project, like every other path, so the rest of the build is unchanged.
+		const char *base = rnstr_path(a, ".nour", "deps", g->name, NULL);
+		lib->sources = rebase_all(a, base, lib->sources);
+		lib->includes = rebase_all(a, base, lib->includes);
+		lib->public_includes = rebase_all(a, base, lib->public_includes);
+		if (lib->path && lib->path[0] != '/') {
+			lib->path = rnstr_path(a, base, lib->path, NULL);
+		}
+	}
+	return write_lock(a, proj, lock_path, old, &lock);
+}
+
+// "a, b" for every Git `proj` declares, or "none".
+static const char *declared_names(Arena *a, const Project *proj)
+{
+	const char *names = "";
+	for (Git **g = proj->gits; g && *g; ++g) {
+		names = rnstr_sprintf(a, "%s%s%s", names, names[0] ? ", " : "", (*g)->name);
+	}
+	return names[0] ? names : "none";
+}
+
+Result gits_update(
+	const Project *proj, const char *project_dir, const char *name, const BuildEvents *events
+) {
+	arena_scratch(a, 4096);
+	bool found = !name;
+	for (Git **g = proj->gits; g && *g && !found; ++g) {
+		found = strcmp((*g)->name, name) == 0;
+	}
+	if (!found) {
+		return Err(ERR_GIT_UNKNOWN, name, declared_names(&a, proj));
+	}
+
+	const char *lock_path = rnstr_path(&a, project_dir, "nour.lock", NULL);
+	char *old = NULL;
+	Result read = fs_read_file(&a, lock_path, &old);
+	result_free(&read); // no lock yet
+	old = read.ok ? old : "";
+	GitLock lock = {0};
+	Try(gits_lock_parse(&a, old, &lock));
+	for (Git **g = proj->gits; g && *g; ++g) {
+		if (name && strcmp((*g)->name, name) != 0) {
+			continue;
+		}
+		const char *commit = NULL;
+		Result r = fetch(&a, project_dir, *g, NULL, events, &commit);
+		if (!r.ok) {
+			return keep_fetched(&a, proj, lock_path, old, &lock, r);
+		}
+		gits_lock_set(&a, &lock, &(GitLockEntry){(*g)->name, (*g)->url, (*g)->rev, commit});
+	}
+	return write_lock(&a, proj, lock_path, old, &lock);
+}
+
+void gits_restore(GitPaths *paths)
+{
+	for (usize i = 0; i < paths->count; ++i) {
+		GitLibrary *saved = &paths->items[i];
+		saved->lib->sources = saved->sources;
+		saved->lib->includes = saved->includes;
+		saved->lib->public_includes = saved->public_includes;
+		saved->lib->path = saved->path;
+	}
+	paths->count = 0;
+}

@@ -23,6 +23,20 @@ Library nstr_util = {
 	.public_includes = { "strutil" },
 };
 
+// cjson: fetched from GitHub; paths below are inside that repository.
+Git cjson = github("DaveGamble/cJSON", "v1.7.18");
+
+Library cjson_lib = {
+	.from            = &cjson,
+	.sources         = { "cJSON.c" },
+	.public_includes = { "." },
+};
+
+Executable json_demo = {
+	.root = "src/json_demo.c",
+	.deps = { &cjson_lib },
+};
+
 Executable sandbox_app = {
 	.root   = "src/main.c",
 	.deps   = { &mathlib, &nstr_util },
@@ -31,5 +45,5 @@ Executable sandbox_app = {
 
 Project SandboxProject = {
 	.version = "0.1.0",
-	.targets = { &geolib, &mathlib, &nstr_util, &sandbox_app },
+	.targets = { &geolib, &mathlib, &nstr_util, &sandbox_app, &cjson_lib, &json_demo },
 };
