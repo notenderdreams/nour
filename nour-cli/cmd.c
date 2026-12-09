@@ -11,6 +11,7 @@
 #include "parser.h"
 #include "str.h"
 #include "templates.h"
+#include "gits.h"
 #include "testrun.h"
 #include "theme.h"
 #include "ui.h"
@@ -128,6 +129,17 @@ Command actions_cmd = {
 		 {"dir", 'C', FLAG_STR, .val.s = ".", "project directory", "<path>"},
 		 FLAG_END,
 	 },
+};
+
+Command update_cmd = {
+	.name		 = "update",
+	.usage		 = "Move nour.lock to the newest commit of each Git, or of the one named",
+	.description = "Fetches each Git at its rev again and pins the commit found in nour.lock.",
+	.action		 = cmd_update,
+	.flags		 = {
+		  {"dir", 'C', FLAG_STR, .val.s = ".", "project directory", "<path>"},
+		  FLAG_END,
+	  },
 };
 
 Command action_cmd = {
@@ -744,6 +756,29 @@ Result cmd_actions(Context *ctx)
 		}
 		printf("\n");
 	}
+	return Ok(NULL);
+}
+
+Result cmd_update(Context *ctx)
+{
+	const char *project_dir = flag(ctx, "dir", ".");
+	const char *name = ctx->n_args > 0 ? ctx->args[0] : NULL;
+	if (ctx->n_args > 1) {
+		return Err("'nour update' takes at most one Git name");
+	}
+
+	arena_scratch(a, 4096);
+	ManifestTiming timing;
+	const char *so_path = NULL;
+	Try(prepare_manifest(&a, project_dir, &timing, &so_path));
+	Project *proj = Unwrap(load_manifest(so_path));
+	defer(unload_manifest);
+	if (!name && (!proj->gits || !proj->gits[0])) {
+		ui_info("No Gits declared");
+		return Ok(NULL);
+	}
+	Try(gits_update(proj, project_dir, name, progress_start()));
+	ui_info("nour.lock is up to date");
 	return Ok(NULL);
 }
 

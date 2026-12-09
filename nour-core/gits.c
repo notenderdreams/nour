@@ -334,6 +334,46 @@ Result gits_prepare(
 	return write_lock(a, proj, lock_path, old, &lock);
 }
 
+// "a, b" for every Git `proj` declares, or "none".
+static const char *declared_names(Arena *a, const Project *proj)
+{
+	const char *names = "";
+	for (Git **g = proj->gits; g && *g; ++g) {
+		names = rnstr_sprintf(a, "%s%s%s", names, names[0] ? ", " : "", (*g)->name);
+	}
+	return names[0] ? names : "none";
+}
+
+Result gits_update(
+	const Project *proj, const char *project_dir, const char *name, const BuildEvents *events
+) {
+	arena_scratch(a, 4096);
+	bool found = !name;
+	for (Git **g = proj->gits; g && *g && !found; ++g) {
+		found = strcmp((*g)->name, name) == 0;
+	}
+	if (!found) {
+		return Err(ERR_GIT_UNKNOWN, name, declared_names(&a, proj));
+	}
+
+	const char *lock_path = rnstr_path(&a, project_dir, "nour.lock", NULL);
+	char *old = NULL;
+	Result read = fs_read_file(&a, lock_path, &old);
+	result_free(&read); // no lock yet
+	old = read.ok ? old : "";
+	GitLock lock = {0};
+	Try(gits_lock_parse(&a, old, &lock));
+	for (Git **g = proj->gits; g && *g; ++g) {
+		if (name && strcmp((*g)->name, name) != 0) {
+			continue;
+		}
+		const char *commit = NULL;
+		Try(fetch(&a, project_dir, *g, NULL, events, &commit));
+		gits_lock_set(&a, &lock, &(GitLockEntry){(*g)->name, (*g)->url, (*g)->rev, commit});
+	}
+	return write_lock(&a, proj, lock_path, old, &lock);
+}
+
 void gits_restore(GitPaths *paths)
 {
 	for (usize i = 0; i < paths->count; ++i) {

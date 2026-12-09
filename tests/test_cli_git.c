@@ -267,3 +267,104 @@ TEST(CliGit, removing_a_git_drops_its_lock_line)
 	ASSERT_EQ(out.exit_code, 0);
 	ASSERT_NULL(strstr(lock_text(&a, td.path), "hello"));
 }
+
+TEST(CliGit, update_moves_the_lock_and_the_next_build_uses_it)
+{
+	TMPDIR_AUTO(td);
+	LoggingCc w = logging_cc(td.path);
+	char url[700];
+	git_hello(td.path, 7, url, sizeof(url));
+	write_git_app(td.path, w.cc, url, "main");
+
+	CliOutput out;
+	ASSERT_TRUE(run_cli(td.path, "build", &out));
+	ASSERT_EQ(out.exit_code, 0);
+	git_hello(td.path, 8, url, sizeof(url));
+	ASSERT_TRUE(run_cli(td.path, "update", &out));
+	ASSERT_EQ(out.exit_code, 0);
+	arena_scratch(a, 4096);
+	ASSERT_STR_CONTAINS(
+		lock_text(&a, td.path), rnstr_sprintf(&a, " main %s\n", remote_commit(&a, td.path, "main"))
+	);
+
+	ASSERT_TRUE(run_cli(td.path, "run", &out));
+	ASSERT_EQ(out.exit_code, 0);
+	ASSERT_STR_CONTAINS(out.stdout_str, "hello=8");
+}
+
+TEST(CliGit, update_with_a_name_moves_only_that_git)
+{
+	TMPDIR_AUTO(td);
+	LoggingCc w = logging_cc(td.path);
+	char url[700];
+	git_hello(td.path, 7, url, sizeof(url));
+	arena_scratch(a, 4096);
+	write_test_file(
+		td.path, "project.nour",
+		rnstr_sprintf(
+			&a,
+			"Git hello = git(\"%s\", \"main\");\n"
+			"Git other = git(\"%s\", \"main\");\n"
+			"Library code = {\n    .from = &hello,\n    .sources = { \"src/*.c\" },\n};\n"
+			"Library headers = {\n    .from = &other,\n    .public_includes = { \"include\" },\n};\n"
+			"Executable app = {\n    .root = \"main.c\",\n    .deps = { &headers, &code },\n};\n"
+			"Project P = {\n    .cc = \"%s\",\n    .targets = { &headers, &code, &app },\n};\n",
+			url, url, w.cc
+		)
+	);
+	write_test_file(
+		td.path, "main.c", "#include <hello.h>\nint main(void) { return hello() == 0; }\n"
+	);
+
+	CliOutput out;
+	ASSERT_TRUE(run_cli(td.path, "build", &out));
+	ASSERT_EQ(out.exit_code, 0);
+	const char *first = remote_commit(&a, td.path, "main");
+	git_hello(td.path, 8, url, sizeof(url));
+	ASSERT_TRUE(run_cli(td.path, "update hello", &out));
+	ASSERT_EQ(out.exit_code, 0);
+	const char *lock = lock_text(&a, td.path);
+	ASSERT_STR_CONTAINS(
+		lock, rnstr_sprintf(&a, "hello %s main %s\n", url, remote_commit(&a, td.path, "main"))
+	);
+	ASSERT_STR_CONTAINS(lock, rnstr_sprintf(&a, "other %s main %s\n", url, first));
+}
+
+TEST(CliGit, update_with_an_unknown_name_fails_naming_the_declared_gits)
+{
+	TMPDIR_AUTO(td);
+	LoggingCc w = logging_cc(td.path);
+	char url[700];
+	git_hello(td.path, 7, url, sizeof(url));
+	write_git_app(td.path, w.cc, url, "main");
+
+	CliOutput out;
+	ASSERT_TRUE(run_cli(td.path, "update nope", &out));
+	ASSERT_NE(out.exit_code, 0);
+	ASSERT_STR_CONTAINS(out.stderr_str, "'nope'");
+	ASSERT_STR_CONTAINS(out.stderr_str, "hello");
+}
+
+TEST(CliGit, clean_removes_checkouts_and_keeps_the_lock)
+{
+	TMPDIR_AUTO(td);
+	LoggingCc w = logging_cc(td.path);
+	char url[700];
+	git_hello(td.path, 7, url, sizeof(url));
+	write_git_app(td.path, w.cc, url, "main");
+
+	CliOutput out;
+	ASSERT_TRUE(run_cli(td.path, "build", &out));
+	ASSERT_EQ(out.exit_code, 0);
+	git_hello(td.path, 8, url, sizeof(url));
+	ASSERT_TRUE(run_cli(td.path, "clean", &out));
+	ASSERT_EQ(out.exit_code, 0);
+	arena_scratch(a, 4096);
+	ASSERT_FALSE(fs_dir_exists(rnstr_path(&a, td.path, ".nour/deps", NULL)));
+	ASSERT_STR_CONTAINS(lock_text(&a, td.path), "hello ");
+
+	ASSERT_TRUE(run_cli(td.path, "run", &out));
+	ASSERT_EQ(out.exit_code, 0);
+	ASSERT_STR_CONTAINS(out.stdout_str, "fetch hello");
+	ASSERT_STR_CONTAINS(out.stdout_str, "hello=7");
+}

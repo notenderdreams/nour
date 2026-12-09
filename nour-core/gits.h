@@ -34,6 +34,12 @@ Result gits_prepare(
 );
 void gits_restore(GitPaths *paths);
 
+/* Fetches every Git `proj` declares, or only the one named, at its rev again,
+ * and rewrites their nour.lock lines with the commits it found. */
+Result gits_update(
+	const Project *proj, const char *project_dir, const char *name, const BuildEvents *events
+);
+
 // One line of nour.lock: `<name> <url> <rev> <commit>`.
 typedef struct {
 	const char *name;
