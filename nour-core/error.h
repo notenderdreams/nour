@@ -97,6 +97,7 @@ typedef enum {
 	ERR_GIT_NOT_FOUND,
 	ERR_GIT_INCOMPLETE,
 	ERR_GIT_FETCH,
+	ERR_GIT_LOCK_LINE,
 	ERR_MAX,
 } ErrorCode;
 
@@ -200,6 +201,7 @@ __attribute__((unused)) static const char *const messages[] = {
 	[ERR_GIT_NOT_FOUND] = "Git '%s': the 'git' program is not on PATH",
 	[ERR_GIT_INCOMPLETE] = "Git '%s' needs a url and a rev",
 	[ERR_GIT_FETCH] = "Git '%s': fetching '%s' at '%s' failed: %s",
+	[ERR_GIT_LOCK_LINE] = "nour.lock line %d: expected '<name> <url> <rev> <commit>'",
 };
 
 #define error_messages messages

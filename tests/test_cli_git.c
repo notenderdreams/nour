@@ -137,3 +137,133 @@ TEST(CliGit, github_and_a_git_declared_below_its_library_compile)
 	ASSERT_TRUE(run_cli(td.path, "actions", &out));
 	ASSERT_EQ(out.exit_code, 0);
 }
+
+// The commit `ref` names in the test's remote, or "" when git cannot say.
+static const char *remote_commit(Arena *a, const char *dir, const char *ref)
+{
+	char cmd[1024];
+	snprintf(cmd, sizeof(cmd), "git -C '%s/remote/hello.git' rev-parse '%s'", dir, ref);
+	FILE *p = popen(cmd, "r");
+	char line[128] = "";
+	if (p) {
+		if (!fgets(line, sizeof(line), p)) {
+			line[0] = '\0';
+		}
+		pclose(p);
+	}
+	line[strcspn(line, "\n")] = '\0';
+	return rnstr_dup(a, line);
+}
+
+static const char *lock_text(Arena *a, const char *dir)
+{
+	char *text = NULL;
+	Result r = fs_read_file(a, rnstr_path(a, dir, "nour.lock", NULL), &text);
+	result_free(&r);
+	return r.ok ? text : "";
+}
+
+TEST(CliGit, the_first_build_writes_the_commit_to_the_lock)
+{
+	TMPDIR_AUTO(td);
+	LoggingCc w = logging_cc(td.path);
+	char url[700];
+	git_hello(td.path, 7, url, sizeof(url));
+	write_git_app(td.path, w.cc, url, "main");
+
+	CliOutput out;
+	ASSERT_TRUE(run_cli(td.path, "build", &out));
+	ASSERT_EQ(out.exit_code, 0);
+	arena_scratch(a, 4096);
+	const char *line =
+		rnstr_sprintf(&a, "hello %s main %s\n", url, remote_commit(&a, td.path, "main"));
+	ASSERT_STR_CONTAINS(lock_text(&a, td.path), line);
+}
+
+TEST(CliGit, with_the_checkout_at_the_locked_commit_no_remote_is_needed)
+{
+	TMPDIR_AUTO(td);
+	LoggingCc w = logging_cc(td.path);
+	char url[700];
+	git_hello(td.path, 7, url, sizeof(url));
+	write_git_app(td.path, w.cc, url, "main");
+
+	CliOutput out;
+	ASSERT_TRUE(run_cli(td.path, "build", &out));
+	ASSERT_EQ(out.exit_code, 0);
+	ASSERT_TRUE(run_sh("rm -rf '%s/remote'", td.path));
+	ASSERT_TRUE(run_cli(td.path, "run", &out));
+	ASSERT_EQ(out.exit_code, 0);
+	ASSERT_STR_CONTAINS(out.stdout_str, "hello=7");
+}
+
+TEST(CliGit, a_new_commit_on_the_branch_is_not_used_until_the_lock_moves)
+{
+	TMPDIR_AUTO(td);
+	LoggingCc w = logging_cc(td.path);
+	char url[700];
+	git_hello(td.path, 7, url, sizeof(url));
+	write_git_app(td.path, w.cc, url, "main");
+
+	CliOutput out;
+	ASSERT_TRUE(run_cli(td.path, "build", &out));
+	ASSERT_EQ(out.exit_code, 0);
+	git_hello(td.path, 8, url, sizeof(url));
+	// Without a checkout, the fetch must go by the lock, not the branch.
+	ASSERT_TRUE(run_sh("rm -rf '%s/.nour/deps'", td.path));
+	ASSERT_TRUE(run_cli(td.path, "run", &out));
+	ASSERT_EQ(out.exit_code, 0);
+	ASSERT_STR_CONTAINS(out.stdout_str, "fetch hello");
+	ASSERT_STR_CONTAINS(out.stdout_str, "hello=7");
+}
+
+TEST(CliGit, changing_the_rev_fetches_it_and_rewrites_the_lock)
+{
+	TMPDIR_AUTO(td);
+	LoggingCc w = logging_cc(td.path);
+	char url[700];
+	git_hello(td.path, 7, url, sizeof(url));
+	git_hello(td.path, 8, url, sizeof(url));
+	write_git_app(td.path, w.cc, url, "v7");
+
+	CliOutput out;
+	ASSERT_TRUE(run_cli(td.path, "run", &out));
+	ASSERT_EQ(out.exit_code, 0);
+	ASSERT_STR_CONTAINS(out.stdout_str, "hello=7");
+
+	write_git_app(td.path, w.cc, url, "v8");
+	ASSERT_TRUE(run_cli(td.path, "run", &out));
+	ASSERT_EQ(out.exit_code, 0);
+	ASSERT_STR_CONTAINS(out.stdout_str, "hello=8");
+	arena_scratch(a, 4096);
+	const char *lock = lock_text(&a, td.path);
+	ASSERT_STR_CONTAINS(lock, rnstr_sprintf(&a, " v8 %s\n", remote_commit(&a, td.path, "v8")));
+	ASSERT_NULL(strstr(lock, " v7 "));
+}
+
+TEST(CliGit, removing_a_git_drops_its_lock_line)
+{
+	TMPDIR_AUTO(td);
+	LoggingCc w = logging_cc(td.path);
+	char url[700];
+	git_hello(td.path, 7, url, sizeof(url));
+	write_git_app(td.path, w.cc, url, "main");
+
+	CliOutput out;
+	ASSERT_TRUE(run_cli(td.path, "build", &out));
+	ASSERT_EQ(out.exit_code, 0);
+	arena_scratch(a, 4096);
+	write_test_file(
+		td.path, "project.nour",
+		rnstr_sprintf(
+			&a,
+			"Executable app = {\n    .root = \"main.c\",\n};\n"
+			"Project P = {\n    .cc = \"%s\",\n    .targets = { &app },\n};\n",
+			w.cc
+		)
+	);
+	write_test_file(td.path, "main.c", "int main(void) { return 0; }\n");
+	ASSERT_TRUE(run_cli(td.path, "build", &out));
+	ASSERT_EQ(out.exit_code, 0);
+	ASSERT_NULL(strstr(lock_text(&a, td.path), "hello"));
+}

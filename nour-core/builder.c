@@ -1382,7 +1382,7 @@ Result build_target(
 	DepPlan plan = {0};
 	Try(deps_resolve(proj, target_name, &a, &plan));
 	GitPaths gits __attribute__((cleanup(gits_restore))) = {0};
-	Try(gits_prepare(&a, env.project_dir, plan.targets, plan.count, build_events, &gits));
+	Try(gits_prepare(&a, proj, env.project_dir, plan.targets, plan.count, build_events, &gits));
 	ActionQueue actions = {0};
 	Try(run_before_actions(&a, &env, plan.targets, plan.count, &actions));
 	Try(check_prebuilt(&env, plan.targets, plan.count));
@@ -1430,7 +1430,9 @@ Result build_tests(
 		DepPlan *plan = &plans[num_selected];
 		*plan		  = (DepPlan){0};
 		Try(deps_resolve_test(proj, test, &a, plan));
-		Try(gits_prepare(&a, env.project_dir, plan->targets, plan->count, build_events, &gits));
+		Try(
+			gits_prepare(&a, proj, env.project_dir, plan->targets, plan->count, build_events, &gits)
+		);
 		Try(check_prebuilt(&env, plan->targets, plan->count));
 		Try(resolve_system(&env, plan->targets, plan->count));
 		tests[num_selected++] = (Target *)test;
