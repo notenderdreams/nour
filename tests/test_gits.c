@@ -36,3 +36,12 @@ TEST(GitLock, a_line_without_four_words_is_an_error_naming_its_line)
 		gits_lock_parse(&a, "fmt https://x/fmt.git 11.0.2 bbbb\nbroken line\n", &lock), "line 2"
 	);
 }
+
+TEST(GitLock, a_commit_that_is_not_hex_is_an_error)
+{
+	arena_scratch(a, 4096);
+	GitLock lock = {0};
+	ASSERT_RESULT_ERR_CONTAINS(
+		gits_lock_parse(&a, "fmt https://x/fmt.git v1 --upload-pack=x\n", &lock), "line 1"
+	);
+}

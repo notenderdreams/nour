@@ -100,6 +100,80 @@ TEST(CliGit, a_bad_url_fails_before_any_compile_naming_the_git)
 	ASSERT_FALSE(fs_dir_exists(rnstr_path(&a, td.path, ".nour/deps/hello", NULL)));
 }
 
+TEST(CliGit, a_url_with_a_space_or_a_rev_like_an_option_is_rejected)
+{
+	TMPDIR_AUTO(td);
+	LoggingCc w = logging_cc(td.path);
+	char url[700];
+	git_hello(td.path, 7, url, sizeof(url));
+
+	CliOutput out;
+	write_git_app(td.path, w.cc, "file:///my repos/hello.git", "main");
+	ASSERT_TRUE(run_cli(td.path, "build", &out));
+	ASSERT_NE(out.exit_code, 0);
+	ASSERT_STR_CONTAINS(out.stderr_str, "url 'file:///my repos/hello.git' must not");
+
+	write_git_app(td.path, w.cc, url, "--upload-pack=touch");
+	ASSERT_TRUE(run_cli(td.path, "build", &out));
+	ASSERT_NE(out.exit_code, 0);
+	ASSERT_STR_CONTAINS(out.stderr_str, "rev '--upload-pack=touch' must not");
+	ASSERT_EQ(cc_calls(&w).compiles, 0);
+}
+
+TEST(CliGit, mods_on_a_library_from_a_git_is_an_error)
+{
+	TMPDIR_AUTO(td);
+	LoggingCc w = logging_cc(td.path);
+	char url[700];
+	git_hello(td.path, 7, url, sizeof(url));
+	arena_scratch(a, 4096);
+	write_test_file(
+		td.path, "project.nour",
+		rnstr_sprintf(
+			&a,
+			"Git hello = git(\"%s\", \"main\");\n"
+			"Module extra = {\n    .sources = { \"src/*.c\" },\n};\n"
+			"Library hello_lib = {\n    .from = &hello,\n    .mods = { &extra },\n};\n"
+			"Project P = {\n    .cc = \"%s\",\n    .targets = { &hello_lib },\n};\n",
+			url, w.cc
+		)
+	);
+
+	CliOutput out;
+	ASSERT_TRUE(run_cli(td.path, "build", &out));
+	ASSERT_NE(out.exit_code, 0);
+	ASSERT_STR_CONTAINS(out.stderr_str, "Library 'hello_lib': .mods cannot be used with .from");
+}
+
+TEST(CliGit, a_failed_fetch_still_locks_the_gits_fetched_before_it)
+{
+	TMPDIR_AUTO(td);
+	LoggingCc w = logging_cc(td.path);
+	char url[700];
+	git_hello(td.path, 7, url, sizeof(url));
+	arena_scratch(a, 4096);
+	write_test_file(
+		td.path, "project.nour",
+		rnstr_sprintf(
+			&a,
+			"Git good = git(\"%s\", \"main\");\n"
+			"Git bad = git(\"file://%s/remote/nope.git\", \"main\");\n"
+			"Library good_lib = {\n    .from = &good,\n    .sources = { \"src/*.c\" },\n};\n"
+			"Library bad_lib = {\n    .from = &bad,\n    .sources = { \"src/*.c\" },\n};\n"
+			"Project P = {\n    .cc = \"%s\",\n    .targets = { &good_lib, &bad_lib },\n};\n",
+			url, td.path, w.cc
+		)
+	);
+
+	CliOutput out;
+	ASSERT_TRUE(run_cli(td.path, "build", &out));
+	ASSERT_NE(out.exit_code, 0);
+	char *lock = NULL;
+	ASSERT_RESULT_OK(fs_read_file(&a, rnstr_path(&a, td.path, "nour.lock", NULL), &lock));
+	ASSERT_STR_CONTAINS(lock, "good ");
+	ASSERT_NULL(strstr(lock, "bad "));
+}
+
 TEST(CliGit, a_typo_in_from_is_a_manifest_error)
 {
 	TMPDIR_AUTO(td);

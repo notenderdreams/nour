@@ -202,8 +202,29 @@ static const char *brace_git_line(Arena *a, const char *line)
 		return line;
 	}
 	StrView value = sv_trim(sv_fromc(eq + 1));
-	const char *close = strrchr(line, ')');
-	if (sv_empty(value) || value.data[0] == '{' || !close || close < value.data) {
+	if (sv_empty(value) || value.data[0] == '{') {
+		return line;
+	}
+	// The `)` closing the call, not one in a string or a trailing comment.
+	const char *close = NULL;
+	i32 depth = 0;
+	bool in_str = false;
+	for (const char *p = value.data; *p && !close; ++p) {
+		if (in_str) {
+			if (*p == '\\' && p[1]) {
+				p++;
+			} else if (*p == '"') {
+				in_str = false;
+			}
+		} else if (*p == '"') {
+			in_str = true;
+		} else if (*p == '(') {
+			depth++;
+		} else if (*p == ')' && --depth == 0) {
+			close = p;
+		}
+	}
+	if (!close) {
 		return line;
 	}
 	return rnstr_sprintf(

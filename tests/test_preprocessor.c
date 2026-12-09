@@ -846,7 +846,7 @@ TEST(Preprocessor, git_is_named_found_and_declared_ahead)
 {
 	ASSERT_PREPROCESS(
 		"Library fmt_lib = { .from = &fmt };\n"
-		"Git fmt = github(\"fmtlib/fmt\", \"11.0.2\"); // pinned\n"
+		"Git fmt = github(\"fmtlib/fmt\", \"11.0.2\"); // pinned (see #12)\n"
 		"Git foo = { .url = \"file:///x\", .rev = \"main\" };\n"
 		"Project P = { };\n",
 		"extern Git fmt;\nextern Git foo;\n",

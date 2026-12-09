@@ -24,7 +24,9 @@ Executable app = {
 };
 ```
 
-- The second argument is a tag, branch or commit.
+- The second argument is a tag, branch or full 40-character commit. An
+  abbreviated commit cannot be fetched.
+- The url and rev may not contain whitespace or start with `-`.
 - `.sources`, `.includes`, `.public_includes` and `.path` of a Library with
   `.from` are relative to the repository. Absolute paths stay as written.
 - Several Libraries may build from one Git. It is fetched once.
@@ -59,6 +61,12 @@ that changed.
 
 - Archive URLs with checksums.
 - Including a fetched repository's own `.nour` manifest.
-- `.from` on Executable, Test or Module.
+- `.from` on Executable, Test or Module, and `.mods` on a Library with `.from`
+  (an error).
+- Locked commits are fetched by hash, which a server must allow. GitHub,
+  GitLab and any server speaking git's protocol v2 do; an old or dumb-HTTP
+  server may not.
+- `nour update` and a build in the same project at once can both replace a
+  checkout.
 - A `.from` Library declared in an included `.nour` file in a subdirectory: the
   preprocessor rewrites its paths to that subdirectory first.
