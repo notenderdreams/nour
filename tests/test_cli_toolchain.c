@@ -821,6 +821,23 @@ static LoggingCc write_system_app(const char *dir, const char *triple)
 	return w;
 }
 
+// Runs the CLI with a fake `pkg-config` that knows `greet` first on PATH. Unlike
+// run_cli_pkg this leaves PKG_CONFIG unset, so Nour still sees nothing chosen.
+static bool run_cli_path_pkg(const char *dir, const char *args, CliOutput *out)
+{
+	FakePkgConfig p = fake_pkg_config(dir);
+	fake_pkg_module(&p, "greet", "", "");
+	arena_scratch(a, 8192);
+	write_test_script(
+		dir, "bin/pkg-config", rnstr_sprintf(&a, "#!/bin/sh\nexec \"%s\" \"$@\"\n", p.path)
+	);
+	const char *path = rnstr_dup(&a, getenv("PATH"));
+	setenv("PATH", rnstr_sprintf(&a, "%s/bin:%s", dir, path), 1);
+	bool ran = run_cli(dir, args, out);
+	setenv("PATH", path, 1);
+	return ran;
+}
+
 TEST(CliToolchain, a_system_library_without_a_sysroot_stops_a_cross_build)
 {
 	TMPDIR_AUTO(td);
@@ -854,11 +871,10 @@ TEST(CliToolchain, a_cross_build_trusts_a_pkg_config_libdir_the_user_chose)
 
 	setenv("PKG_CONFIG_LIBDIR", td.path, 1);
 	CliOutput out;
-	bool ran = run_cli(td.path, "build --toolchain t", &out);
+	bool ran = run_cli_path_pkg(td.path, "build --toolchain t", &out);
 	unsetenv("PKG_CONFIG_LIBDIR");
 	ASSERT_TRUE(ran);
-	// pkg-config is asked, and answers for that directory: it holds no greet.
-	ASSERT_NULL(strstr(out.stderr_str, "another machine"));
+	ASSERT_EQ(out.exit_code, 0);
 }
 
 TEST(CliToolchain, a_toolchain_for_this_machine_may_use_its_system_libraries)
@@ -868,6 +884,43 @@ TEST(CliToolchain, a_toolchain_for_this_machine_may_use_its_system_libraries)
 	write_system_app(td.path, host_triple(&a));
 
 	CliOutput out;
-	ASSERT_TRUE(run_cli(td.path, "build --toolchain t", &out));
+	ASSERT_TRUE(run_cli_path_pkg(td.path, "build --toolchain t", &out));
+	ASSERT_EQ(out.exit_code, 0);
+}
+
+TEST(CliToolchain, a_cross_build_with_a_sysroot_may_use_system_libraries)
+{
+	TMPDIR_AUTO(td);
+	write_sysroot_app(td.path);
+
+	CliOutput out;
+	ASSERT_TRUE(run_cli_path_pkg(td.path, "build --toolchain pi", &out));
 	ASSERT_NULL(strstr(out.stderr_str, "another machine"));
+	ASSERT_TRUE(file_has(td.path, "pkg-config.log.env", "sysroots/pi|"));
+}
+
+TEST(CliToolchain, a_compiler_only_cross_toolchain_stops_on_a_system_library)
+{
+	TMPDIR_AUTO(td);
+	write_test_file(td.path, "src/main.c", "int main(void) { return 0; }\n");
+	write_test_script(
+		td.path, "foreign-cc.sh",
+		"#!/bin/sh\n[ \"$1\" = -dumpmachine ] && echo wasm32-unknown-wasi\nexit 0\n"
+	);
+	arena_scratch(a, 2048);
+	write_test_file(
+		td.path, "project.nour",
+		rnstr_sprintf(
+			&a,
+			"Toolchain far = { .cc = \"%s/foreign-cc.sh\" };\n"
+			"Executable app = { .sources = { \"src/main.c\" }, .system = { \"greet\" } };\n"
+			"Project P = { .targets = { &app } };\n",
+			td.path
+		)
+	);
+
+	CliOutput out;
+	ASSERT_TRUE(run_cli_path_pkg(td.path, "build --toolchain far", &out));
+	ASSERT_NE(out.exit_code, 0);
+	ASSERT_STR_CONTAINS(out.stderr_str, "Toolchain 'far' builds for another machine");
 }
