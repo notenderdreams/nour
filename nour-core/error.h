@@ -108,6 +108,7 @@ typedef enum {
 	ERR_TOOLCHAIN_WINDOWS_SHARED,
 	ERR_CLEAN_PROFILE,
 	ERR_TOOLCHAIN_HOST_LIBS,
+	ERR_TOOLCHAIN_CC_NO_TARGET,
 	ERR_GIT_FROM_MODS,
 	ERR_MAX,
 } ErrorCode;
@@ -226,6 +227,10 @@ __attribute__((unused)) static const char *const messages[] = {
 		"target '%s' needs system library '%s', but Toolchain '%s' builds for another machine and "
 		"has no sysroot: set .sysroot, or point PKG_CONFIG or PKG_CONFIG_LIBDIR at the target's "
 		"libraries",
+	[ERR_TOOLCHAIN_CC_NO_TARGET] =
+		"Toolchain '%s' sets no .cc, and the Project's compiler '%s' does not accept --target: "
+		"set the Toolchain's .cc to clang "
+		"or to the target's own compiler",
 	[ERR_CLEAN_PROFILE] = "'%s' holds a profile's builds, not a Toolchain's: nothing removed",
 	[ERR_TOOLCHAIN_WINDOWS_SHARED] =
 		"Library '%s': Toolchain '%s' builds for Windows, which has no shared libraries in Nour",

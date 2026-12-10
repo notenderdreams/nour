@@ -1535,6 +1535,25 @@ static bool tool_exists(Arena *a, const char *command, const char **program)
 								   fs_find_program(a, *program) != NULL;
 }
 
+/* Whether `cc` turns down --target, as gcc does. Read from what it says: with
+ * --version, gcc complains and still succeeds. */
+static bool rejects_target_flag(Arena *a, const char *cc, const char *target)
+{
+	const char *command =
+		rnstr_sprintf(a, "%s --version --target=%s 2>&1 >/dev/null", cc, sh_quote(a, target));
+	FILE *p = popen(command, "r");
+	if (!p) {
+		return false;
+	}
+	bool rejected = false;
+	char line[512];
+	while (fgets(line, sizeof(line), p)) {
+		rejected = rejected || strstr(line, "--target");
+	}
+	pclose(p);
+	return rejected;
+}
+
 // A toolchain that names a machine, and whose compiler exists, before anything compiles.
 static Result check_toolchain(Arena *a, const Project *proj, const BuildEnv *env)
 {
@@ -1557,6 +1576,10 @@ static Result check_toolchain(Arena *a, const Project *proj, const BuildEnv *env
 	}
 	if (!tool_exists(a, env->cc, &program)) {
 		return Err(ERR_TOOLCHAIN_CC_NOT_FOUND, env->toolchain, program);
+	}
+	// With no .cc of its own, the Project's compiler is handed --target.
+	if (env->tc->target && !env->tc->cc && rejects_target_flag(a, env->cc, env->tc->target)) {
+		return Err(ERR_TOOLCHAIN_CC_NO_TARGET, env->toolchain, env->cc);
 	}
 	return Ok(NULL);
 }

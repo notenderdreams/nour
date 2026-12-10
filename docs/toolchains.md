@@ -43,7 +43,8 @@ it may be declared anywhere, including in an included file.
 `--target=<target>` is passed to the compiler unless `.cc` names one that is
 not clang (by its name or its `--version`), since a gcc cross compiler already
 knows its target. So name a gcc cross compiler in the Toolchain, not in the
-Project's `.cc`: gcc rejects `--target`. `--sysroot` is passed to either.
+Project's `.cc`: gcc rejects `--target`, and `nour` stops before compiling.
+`--sysroot` is passed to either.
 
 ## Linux targets from a Mac
 

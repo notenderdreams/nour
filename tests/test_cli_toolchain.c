@@ -924,3 +924,95 @@ TEST(CliToolchain, a_compiler_only_cross_toolchain_stops_on_a_system_library)
 	ASSERT_NE(out.exit_code, 0);
 	ASSERT_STR_CONTAINS(out.stderr_str, "Toolchain 'far' builds for another machine");
 }
+
+/* ─── a Project compiler that rejects --target ─── */
+
+// An app whose Project compiler answers --target the way gcc does, even with
+// --version: an error, and success. `toolchain` is the body of Toolchain `t`.
+static void write_gcc_app(const char *dir, const char *toolchain)
+{
+	write_test_script(
+		dir, "fake-gcc.sh",
+		"#!/bin/sh\n"
+		"[ \"$*\" = --version ] && { echo 'gcc (fake) 1.0'; exit 0; }\n"
+		"for a in \"$@\"; do case $a in --target=*)\n"
+		"  echo \"gcc: error: unrecognized command-line option '$a'\" >&2\n"
+		"  [ \"$1\" = --version ] && exit 0; exit 1 ;;\n"
+		"esac; done\n"
+		"exec cc \"$@\"\n"
+	);
+	arena_scratch(a, 2048);
+	write_test_file(dir, "src/main.c", "int main(void) { return 0; }\n");
+	write_test_file(
+		dir, "project.nour",
+		rnstr_sprintf(
+			&a,
+			"Toolchain t = { %s };\n"
+			"Executable app = { .sources = { \"src/main.c\" } };\n"
+			"Project P = { .cc = \"%s/fake-gcc.sh\", .targets = { &app } };\n",
+			toolchain, dir
+		)
+	);
+}
+
+TEST(CliToolchain, a_project_compiler_that_rejects_target_stops_with_what_to_set)
+{
+	TMPDIR_AUTO(td);
+	write_gcc_app(td.path, ".target = \"aarch64-linux-gnu\"");
+
+	CliOutput out;
+	ASSERT_TRUE(run_cli(td.path, "build --toolchain t", &out));
+	ASSERT_NE(out.exit_code, 0);
+	ASSERT_STR_CONTAINS(out.stderr_str, "fake-gcc.sh' does not accept --target");
+	ASSERT_STR_CONTAINS(out.stderr_str, "Toolchain's .cc");
+	ASSERT_NULL(strstr(out.stderr_str, "unrecognized"));
+}
+
+TEST(CliToolchain, a_compiler_in_the_toolchain_replaces_one_that_rejects_target)
+{
+	TMPDIR_AUTO(td);
+	LoggingCc w = logging_cc(td.path);
+	arena_scratch(a, 2048);
+	write_gcc_app(td.path, rnstr_sprintf(&a, ".cc = \"%s\"", w.cc));
+
+	CliOutput out;
+	ASSERT_TRUE(run_cli(td.path, "build --toolchain t", &out));
+	ASSERT_EQ(out.exit_code, 0);
+}
+
+// A cross gcc named in the Toolchain knows its machine and is never handed --target.
+TEST(CliToolchain, a_gcc_named_in_the_toolchain_is_not_stopped)
+{
+	TMPDIR_AUTO(td);
+	arena_scratch(a, 2048);
+	write_gcc_app(
+		td.path,
+		rnstr_sprintf(&a, ".cc = \"%s/fake-gcc.sh\", .target = \"aarch64-linux-gnu\"", td.path)
+	);
+
+	CliOutput out;
+	ASSERT_TRUE(run_cli(td.path, "build --toolchain t", &out));
+	ASSERT_EQ(out.exit_code, 0);
+}
+
+// gcc is the real one on Linux; on a Mac it is clang under that name.
+#if defined(__linux__)
+TEST(CliToolchain, real_gcc_with_a_target_only_toolchain_stops_with_what_to_set)
+{
+	TMPDIR_AUTO(td);
+	write_test_file(td.path, "src/main.c", "int main(void) { return 0; }\n");
+	write_test_file(
+		td.path, "project.nour",
+		"Toolchain t = { .target = \"aarch64-linux-gnu\" };\n"
+		"Executable app = { .sources = { \"src/main.c\" } };\n"
+		"Project P = { .cc = \"gcc\", .targets = { &app } };\n"
+	);
+
+	CliOutput out;
+	ASSERT_TRUE(run_cli(td.path, "build --toolchain t", &out));
+	ASSERT_NE(out.exit_code, 0);
+	ASSERT_STR_CONTAINS(out.stderr_str, "'gcc' does not accept --target");
+}
+#else
+TEST_SKIP(CliToolchain, real_gcc_with_a_target_only_toolchain_stops_with_what_to_set, "needs gcc");
+#endif
