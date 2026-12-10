@@ -66,6 +66,8 @@ LoggingCc logging_cc(const char *dir)
 		script, sizeof(script),
 		"#!/bin/sh\n"
 		"if [ \"$1\" = --version ]; then cat \"%s/ccver\"; exit 0; fi\n"
+		// It stands for no particular machine, so asking is not logged either.
+		"[ \"$1\" = -dumpmachine ] && exit 0\n"
 		"echo \"$*\" >> \"%s\"\n"
 		"[ -n \"$NOUR_TEST_SLEEP\" ] && sleep \"$NOUR_TEST_SLEEP\"\n"
 		// A toolchain's --target is for the log only: the host's cc may be gcc,
