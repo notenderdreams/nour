@@ -45,9 +45,35 @@ not clang (by its name or its `--version`), since a gcc cross compiler already
 knows its target. So name a gcc cross compiler in the Toolchain, not in the
 Project's `.cc`: gcc rejects `--target`. `--sysroot` is passed to either.
 
-Set `.ar` when the target's object format differs from this machine's. Apple's
-`ar` accepts Linux objects but writes an empty symbol index, so on a Mac use
-`llvm-ar` or the cross toolchain's own `ar`.
+## Linux targets from a Mac
+
+Apple's linker cannot produce Linux programs, and Apple's `ar` accepts Linux
+objects but writes an empty symbol index. So the `pi` example above needs
+LLVM's linker and archiver on `PATH`:
+
+```c
+Toolchain pi = {
+	.target  = "aarch64-linux-gnu",
+	.sysroot = "sysroots/pi",
+	.ar      = "llvm-ar",
+	.ldflags = { "-fuse-ld=lld" },
+};
+```
+
+`zig` brings its own linker and Linux headers, so it needs no sysroot:
+
+```c
+Toolchain pi = {
+	.cc     = "zig cc",
+	.ar     = "zig ar",
+	.target = "aarch64-linux-gnu",
+};
+```
+
+`zig cc --version`, which Nour runs to identify the compiler, leaves an empty
+`a.o` in the directory `nour` runs in.
+
+## Flags
 
 Flags are passed as written. A path inside one, such as the linker script above,
 is read from the directory `nour` runs in.
@@ -77,7 +103,8 @@ nour build --toolchain windows   →  build/windows/debug/app.exe
 ```
 
 Each Toolchain has its own outputs and cache, so switching back and forth
-recompiles nothing. Git dependencies are shared. Do not name a Toolchain after a
+recompiles nothing. Files under `build/` are links into `.nour/cache`: copy them
+to another machine with `cp -L` or `rsync -L`. Git dependencies are shared. Do not name a Toolchain after a
 profile: they share folders. `nour clean --toolchain` refuses a name that holds
 a profile's builds. A tracked action runs again when the Toolchain changes.
 
