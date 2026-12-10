@@ -1942,3 +1942,50 @@ TEST(CLI, a_project_folder_with_glob_characters_finds_its_sources)
 	ASSERT_TRUE(run_cli(rnstr_path(&a, td.path, "app [old]", NULL), "build", &out));
 	ASSERT_EQ(out.exit_code, 0);
 }
+
+TEST(CLI, every_argument_after_the_dashes_reaches_the_program)
+{
+	TMPDIR_AUTO(td);
+	write_test_file(
+		td.path, "main.c",
+		"#include <stdio.h>\nint main(int argc, char **argv) {\n"
+		"    printf(\"args=%d last=%s\\n\", argc - 1, argv[argc - 1]);\n    return 0;\n}\n"
+	);
+	write_test_file(
+		td.path, "project.nour",
+		"Executable app = { .root = \"main.c\" };\nProject P = { .targets = { &app } };\n"
+	);
+
+	arena_scratch(a, 4096);
+	strbuf_open(&a);
+	strbuf_append(&a, "run --");
+	for (i32 i = 1; i <= 70; ++i) {
+		strbuf_printf(&a, " a%d", i);
+	}
+	const char *args = strbuf_finish(&a);
+
+	CliOutput out;
+	ASSERT_TRUE(run_cli(td.path, args, &out));
+	ASSERT_EQ(out.exit_code, 0);
+	ASSERT_STR_CONTAINS(out.stdout_str, "args=70 last=a70");
+}
+
+TEST(CLI, two_static_libraries_with_one_file_name_are_an_error)
+{
+	TMPDIR_AUTO(td);
+	write_test_file(td.path, "a.c", "int a(void) { return 0; }\n");
+	write_test_file(td.path, "b.c", "int b(void) { return 0; }\n");
+	write_test_file(td.path, "main.c", "int main(void) { return 0; }\n");
+	write_test_file(
+		td.path, "project.nour",
+		"Library foo = { .sources = { \"a.c\" } };\n"
+		"Library libfoo = { .sources = { \"b.c\" } };\n"
+		"Executable app = { .root = \"main.c\", .deps = { &foo, &libfoo } };\n"
+		"Project P = { .targets = { &foo, &libfoo, &app } };\n"
+	);
+
+	CliOutput out;
+	ASSERT_TRUE(run_cli(td.path, "build", &out));
+	ASSERT_NE(out.exit_code, 0);
+	ASSERT_STR_CONTAINS(out.stderr_str, "both put 'libfoo.a'");
+}

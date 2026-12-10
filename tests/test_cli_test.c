@@ -245,3 +245,19 @@ TEST(CLITest, a_failure_after_the_cases_passed_exits_1)
 	ASSERT_STR_CONTAINS(out.stdout_str, "✗ 1 test: 1 passed, 0 failed");
 	ASSERT_STR_CONTAINS(out.stdout_str, "1 test program failed outside its tests");
 }
+
+TEST(CLITest, naming_a_test_ignores_another_tests_missing_data)
+{
+	TMPDIR_AUTO(td);
+	write_test_file(td.path, "t.c", "#include <nour/test.h>\nTEST(a, b) { }\n");
+	write_test_file(
+		td.path, "project.nour",
+		"Test unit = { .sources = { \"t.c\" } };\n"
+		"Test other = { .sources = { \"t.c\" }, .data = \"missing\" };\n"
+		"Project P = { .tests = { &unit, &other } };\n"
+	);
+
+	CliOutput out;
+	ASSERT_TRUE(run_cli(td.path, "test unit", &out));
+	ASSERT_EQ(out.exit_code, 0);
+}
