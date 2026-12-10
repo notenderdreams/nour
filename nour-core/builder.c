@@ -1296,6 +1296,23 @@ static Result run_before_actions(
 	return action_queue_run(queue, &opts);
 }
 
+// The note that `target` was built with its after actions left out, as for a Test.
+static const char *owed_path(Arena *a, const BuildEnv *env, const char *target)
+{
+	return rnstr_path(a, env->project_dir, ".nour", "owed", env->key, target, NULL);
+}
+
+static Result owe_after_actions(Arena *a, const BuildEnv *env, const Target *t)
+{
+	Action **before, **after;
+	target_hooks(t, &before, &after);
+	if (!after || !*after) {
+		return Ok(NULL);
+	}
+	Try(fs_create_dir(rnstr_path(a, env->project_dir, ".nour", "owed", env->key, NULL)));
+	return fs_write_file(owed_path(a, env, t->name), "");
+}
+
 /* A target's after actions. When its artifact was kept rather than `built`, only
  * those with `needs:` or `makes:`, which skip themselves while up to date. */
 static Result
@@ -1304,6 +1321,8 @@ run_after_actions(Arena *a, const BuildEnv *env, const Target *t, bool built, Ac
 	Action **before, **after;
 	target_hooks(t, &before, &after);
 	ActionScope scope = action_scope(a, env, t, true);
+	const char *owed = owed_path(a, env, t->name);
+	built = built || fs_file_exists(owed);
 	for (; after && *after; ++after) {
 		if (built || action_is_tracked(*after)) {
 			Try(action_queue_push(a, queue, *after, &scope));
@@ -1316,6 +1335,9 @@ run_after_actions(Arena *a, const BuildEnv *env, const Target *t, bool built, Ac
 		 * as built, so the hooks that did not finish run again. */
 		Result removed = fs_remove_file(scope.out);
 		result_free(&removed); // the hook's error is the one to report
+	}
+	if (r.ok && fs_file_exists(owed)) {
+		Try(fs_remove_file(owed));
 	}
 	return r;
 }
@@ -1692,6 +1714,8 @@ static Result finish_targets(
 		}
 		if (actions) {
 			Try(run_after_actions(a, env, pt->target, built, actions));
+		} else if (built) {
+			Try(owe_after_actions(a, env, pt->target));
 		}
 	}
 	return Ok(NULL);

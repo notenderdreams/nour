@@ -1037,3 +1037,84 @@ TEST(Actions, env_value_that_changes_with_the_profile_reruns_a_tracked_action)
 	ASSERT_EQ(out.exit_code, 0);
 	ASSERT_STR_EQ(marker(&a, td.path), "debug\nrelease\n");
 }
+
+TEST(Actions, tracked_after_action_runs_again_for_another_profile)
+{
+	TMPDIR_AUTO(td);
+	write_test_file(td.path, "main.c", "int main(void) { return 0; }\n");
+	write_test_file(td.path, "asset.txt", "a\n");
+	write_test_file(
+		td.path, "project.nour",
+		"Executable app = {\n\t.root = \"main.c\",\n"
+		"\t.after = { script(needs: \"asset.txt\") { cp asset.txt \"$NOUR_OUT_DIR\"/ } },\n};\n"
+		"Project P = {\n\t.targets = { &app },\n};\n"
+	);
+
+	CliOutput out;
+	ASSERT_TRUE(run_cli(td.path, "build", &out));
+	ASSERT_EQ(out.exit_code, 0);
+	ASSERT_TRUE(run_cli(td.path, "build --release", &out));
+	ASSERT_EQ(out.exit_code, 0);
+	arena_scratch(a);
+	ASSERT_TRUE(fs_file_exists(rnstr_path(&a, td.path, "build/release/asset.txt", NULL)));
+}
+
+TEST(Actions, after_actions_left_out_by_a_test_build_run_on_the_next_build)
+{
+	TMPDIR_AUTO(td);
+	write_test_file(td.path, "main.c", "int main(void) { return 0; }\n");
+	write_test_file(td.path, "v.c", "int v(void) { return 1; }\n");
+	write_test_file(td.path, "t.c", "#include <nour/test.h>\nTEST(a, b) { }\n");
+	write_test_file(
+		td.path, "project.nour",
+		"Library vl = {\n\t.sources = { \"v.c\" },\n"
+		"\t.after = { script { echo ran >> marker } },\n};\n"
+		"Executable app = {\n\t.root = \"main.c\",\n\t.deps = { &vl },\n};\n"
+		"Test unit = {\n\t.sources = { \"t.c\" },\n\t.deps = { &vl },\n};\n"
+		"Project P = {\n\t.targets = { &vl, &app },\n\t.tests = { &unit },\n};\n"
+	);
+
+	CliOutput out;
+	ASSERT_TRUE(run_cli(td.path, "build", &out));
+	ASSERT_EQ(out.exit_code, 0);
+	write_test_file(td.path, "v.c", "int v(void) { return 2; }\n");
+	ASSERT_TRUE(run_cli(td.path, "test", &out));
+	ASSERT_EQ(out.exit_code, 0);
+	arena_scratch(a);
+	ASSERT_STR_EQ(marker(&a, td.path), "ran\n"); // not during the tests
+	ASSERT_TRUE(run_cli(td.path, "build", &out));
+	ASSERT_EQ(out.exit_code, 0);
+	ASSERT_STR_EQ(marker(&a, td.path), "ran\nran\n");
+	// And once only.
+	ASSERT_TRUE(run_cli(td.path, "build", &out));
+	ASSERT_STR_EQ(marker(&a, td.path), "ran\nran\n");
+}
+
+TEST(Actions, a_placeholder_stays_quoted_after_quotes_comments_and_heredocs)
+{
+	TMPDIR_AUTO(td);
+	write_test_file(td.path, "main.c", "int main(void) { return 0; }\n");
+	write_test_file(
+		td.path, "project.nour",
+		"Executable app = {\n\t.root = \"main.c\",\n"
+		"\t.after = { script {\n"
+		"\t\tprintf '[%s]\n' {out} > marker\n" // a quote that closes on the next line
+		"\t\t# it's a comment\n"
+		"\t\techo {out} >> marker\n"
+		"cat <<'EOF' >> marker\n"
+		"it's a heredoc\n"
+		"EOF\n"
+		"\t\techo {out} >> marker\n"
+		"\t} },\n};\n"
+		"Project P = {\n\t.build_dir = \"my  build\",\n\t.targets = { &app },\n};\n"
+	);
+
+	CliOutput out;
+	ASSERT_TRUE(run_cli(td.path, "build", &out));
+	ASSERT_EQ(out.exit_code, 0);
+	arena_scratch(a);
+	const char *app = rnstr_path(&a, real_dir(&a, td.path), "my  build", "debug", "app", NULL);
+	ASSERT_STR_EQ(
+		marker(&a, td.path), rnstr_sprintf(&a, "[%s]\n%s\nit's a heredoc\n%s\n", app, app, app)
+	);
+}
