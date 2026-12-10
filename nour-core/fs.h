@@ -5,6 +5,15 @@
 
 #include <time.h>
 
+// Where the process was before fs_enter_dir.
+typedef struct {
+	char path[4096];
+} FsHome;
+
+// Makes `dir` the working directory until fs_leave_dir(home).
+Result fs_enter_dir(const char *dir, FsHome *home);
+void   fs_leave_dir(FsHome *home);
+
 bool fs_file_exists(const char *path);
 bool fs_dir_exists(const char *path);
 // A regular file we may run.

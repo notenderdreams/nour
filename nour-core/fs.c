@@ -57,6 +57,24 @@ bool fs_dir_exists(const char *path)
 	return (stat(path, &st) == 0 && S_ISDIR(st.st_mode));
 }
 
+Result fs_enter_dir(const char *dir, FsHome *home)
+{
+	if (!getcwd(home->path, sizeof(home->path))) {
+		home->path[0] = '\0'; // nowhere to return to
+	}
+	if (chdir(dir) != 0) {
+		return Err(ERR_FILE_NOT_FOUND, dir);
+	}
+	return Ok(NULL);
+}
+
+void fs_leave_dir(FsHome *home)
+{
+	if (home->path[0] && chdir(home->path) != 0) {
+		home->path[0] = '\0'; // it was removed meanwhile: stay
+	}
+}
+
 Result fs_create_dir(const char *path)
 {
 	if (fs_dir_exists(path))

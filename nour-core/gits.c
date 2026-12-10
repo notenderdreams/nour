@@ -302,6 +302,17 @@ static Result keep_fetched(
 	return failed;
 }
 
+/* `path` under `base`, unless it is absolute or there already: a build inside a
+ * build, as for {exe:}, meets the same library again. */
+static const char *rebase(Arena *a, const char *base, const char *path)
+{
+	usize n = strlen(base);
+	if (path[0] == '/' || (strncmp(path, base, n) == 0 && path[n] == '/')) {
+		return path;
+	}
+	return rnstr_path(a, base, path, NULL);
+}
+
 // `paths` with each relative one under `base`; NULL stays NULL.
 static const char **rebase_all(Arena *a, const char *base, const char **paths)
 {
@@ -314,7 +325,7 @@ static const char **rebase_all(Arena *a, const char *base, const char **paths)
 	}
 	const char **out = arena_alloc(a, (n + 1) * sizeof(*out));
 	for (usize i = 0; i < n; ++i) {
-		out[i] = paths[i][0] == '/' ? paths[i] : rnstr_path(a, base, paths[i], NULL);
+		out[i] = rebase(a, base, paths[i]);
 	}
 	out[n] = NULL;
 	return out;
@@ -387,8 +398,8 @@ Result gits_prepare(
 		lib->sources = rebase_all(a, base, lib->sources);
 		lib->includes = rebase_all(a, base, lib->includes);
 		lib->public_includes = rebase_all(a, base, lib->public_includes);
-		if (lib->path && lib->path[0] != '/') {
-			lib->path = rnstr_path(a, base, lib->path, NULL);
+		if (lib->path) {
+			lib->path = rebase(a, base, lib->path);
 		}
 	}
 	return write_lock(a, proj, lock_path, old, &lock);
