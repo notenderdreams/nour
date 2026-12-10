@@ -177,6 +177,16 @@ struct CompileJob {
 
 /* Finds the stored object for `src`. On a miss `job->cmd` is set and the caller
  * compiles it; `out` is filled only on a hit. */
+// ` -std=...` when `scope` sets a standard and `src` is a C source, else nothing.
+const char *cache_standard_flag(Arena *a, const CacheScope *scope, const char *src)
+{
+	const char *ext = strrchr(src, '.');
+	if (!scope->std || !scope->std[0] || !ext || strcmp(ext, ".c") != 0) {
+		return "";
+	}
+	return rnstr_sprintf(a, " -std=%s", sh_quote(a, scope->std));
+}
+
 static Result find_object(
 	Arena *a, const CacheScope *scope, const StoreDirs *store, const char *flags, const char *src,
 	usize slot, ObjectEntry *out, CompileJob *job
@@ -188,6 +198,11 @@ static Result find_object(
 	hasher_feed_str(&base, "compiler", scope->compiler_id);
 	hasher_feed_str(&base, "profile", scope->profile);
 	hasher_feed_str(&base, "flags", flags);
+	// Fed only when set, so a project without one keeps its cache.
+	const char *standard = cache_standard_flag(a, scope, src);
+	if (standard[0]) {
+		hasher_feed_str(&base, "standard", standard);
+	}
 	hasher_feed_str(&base, "source-path", project_relative(scope, src));
 	Try(hasher_feed_path(&base, "source", src));
 
@@ -234,8 +249,8 @@ static Result find_object(
 		.tmp_depfile	= tmp_depfile,
 		.tmp_output		= tmp_output,
 		.cmd			= rnstr_sprintf(
-			   a, "%s -c %s -o %s -MMD -MF %s %s", scope->cc, sh_quote(a, src),
-			   sh_quote(a, tmp_object), sh_quote(a, tmp_depfile), flags
+			   a, "%s -c %s -o %s -MMD -MF %s%s %s", scope->cc, sh_quote(a, src),
+			   sh_quote(a, tmp_object), sh_quote(a, tmp_depfile), standard, flags
 		   ),
 		.scope = scope,
 		.store = store,

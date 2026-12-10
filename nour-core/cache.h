@@ -17,12 +17,17 @@ typedef enum {
 typedef struct {
 	const char *cc; // compiler command as configured
 	const char *ar; // archiver command; NULL for `ar`
+	const char *std; // what C sources are compiled as; NULL for the compiler's own
 	const char *compiler_id; // from cache_compiler_id
 	const char *project_dir; // absolute
 	const char *profile;
 	CacheKind	kind;
 	const char *target;
 } CacheScope;
+
+// The flag `src` is compiled with for the scope's standard, with its leading space, or "".
+// It goes before the other flags, so a -std= among them wins.
+const char *cache_standard_flag(Arena *a, const CacheScope *scope, const char *src);
 
 // Hash of the compiler command and its `--version` output.
 Result cache_compiler_id(Arena *a, const char *cc, const char **out_id);

@@ -1058,8 +1058,8 @@ typedef struct {
 static const PublicField executable_public[] = {
 	PF(Executable, root),	 PF(Executable, sources), PF(Executable, includes),
 	PF(Executable, defines), PF(Executable, mods),	  PF(Executable, cflags),
-	PF(Executable, ldflags), PF(Executable, system),  PF(Executable, deps),
-	PF(Executable, before),	 PF(Executable, after),
+	PF(Executable, std),	 PF(Executable, ldflags), PF(Executable, system),
+	PF(Executable, deps),	 PF(Executable, before),  PF(Executable, after),
 };
 static const PublicField library_public[] = {
 	PF(Library, from),
@@ -1071,6 +1071,7 @@ static const PublicField library_public[] = {
 	PF(Library, public_includes),
 	PF(Library, defines),
 	PF(Library, public_defines),
+	PF(Library, std),
 	PF(Library, cflags),
 	PF(Library, ldflags),
 	PF(Library, system),
@@ -1084,8 +1085,8 @@ static const PublicField module_public[] = {
 	PF(Module, mods),
 };
 static const PublicField test_public[] = {
-	PF(Test, sources), PF(Test, includes), PF(Test, defines), PF(Test, mods), PF(Test, cflags),
-	PF(Test, ldflags), PF(Test, system),   PF(Test, deps),	  PF(Test, data),
+	PF(Test, sources), PF(Test, includes), PF(Test, defines), PF(Test, mods), PF(Test, std),
+	PF(Test, cflags),  PF(Test, ldflags),  PF(Test, system),  PF(Test, deps), PF(Test, data),
 };
 static const PublicField profile_public[] = {
 	PF(Profile, cflags),
@@ -1102,7 +1103,7 @@ static const PublicField toolchain_public[] = {
 };
 static const PublicField project_public[] = {
 	PF(Project, version), PF(Project, cc),	  PF(Project, build_dir),
-	PF(Project, targets), PF(Project, tests),
+	PF(Project, targets), PF(Project, tests), PF(Project, std),
 };
 
 typedef struct {

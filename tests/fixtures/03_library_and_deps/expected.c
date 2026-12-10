@@ -45,6 +45,7 @@ struct Executable {
 	const char **includes;
 	const char **defines;
 	Module	   **mods;
+	const char	*std; // of its C sources, such as "c11"
 	const char **cflags;
 	const char **ldflags;
 	const char **system; // pkg-config modules, such as "zlib >= 1.2"
@@ -65,6 +66,7 @@ struct Library {
 	const char **public_includes;
 	const char **defines;
 	const char **public_defines;
+	const char	*std; // of its C sources, such as "c11"
 	const char **cflags;
 	const char **ldflags;
 	const char **system; // pkg-config modules, such as "zlib >= 1.2"
@@ -81,6 +83,7 @@ struct Test {
 	const char **includes;
 	const char **defines;
 	Module	   **mods;
+	const char	*std; // of its C sources, such as "c11"
 	const char **cflags;
 	const char **ldflags;
 	const char **system; // pkg-config modules, such as "zlib >= 1.2"
@@ -141,6 +144,7 @@ struct Project {
 	const char *name;
 	const char *version;
 	const char *cc;
+	const char *std; // of C sources, for targets that set none
 	const char *build_dir;
 	void	  **targets;
 	void	  **tests;

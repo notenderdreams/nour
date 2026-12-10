@@ -11,6 +11,7 @@
 #define DOC_INCLUDES "Include directories for this target's own sources."
 #define DOC_DEFINES	 "Preprocessor definitions, such as \"NAME\" or \"NAME=value\"."
 #define DOC_MODS	 "Modules whose sources and includes are compiled in."
+#define DOC_STANDARD "The C standard of its .c sources, such as \"c11\". Defaults to the Project's."
 #define DOC_CFLAGS	 "Extra compiler flags."
 #define DOC_LDFLAGS	 "Extra linker flags."
 #define DOC_SYSTEM	 "pkg-config modules, such as \"zlib >= 1.2\"."
@@ -33,6 +34,7 @@ static const SchemaField executable_fields[] = {
 	FIELD(Executable, includes, "string list", DOC_INCLUDES),
 	FIELD(Executable, defines, "string list", DOC_DEFINES),
 	FIELD(Executable, mods, "Module list", DOC_MODS),
+	FIELD(Executable, std, "string", DOC_STANDARD),
 	FIELD(Executable, cflags, "string list", DOC_CFLAGS),
 	FIELD(Executable, ldflags, "string list", DOC_LDFLAGS),
 	FIELD(Executable, system, "string list", DOC_SYSTEM),
@@ -63,6 +65,7 @@ static const SchemaField library_fields[] = {
 		Library, public_defines, "string list",
 		"Definitions also given to targets that depend on this library."
 	),
+	FIELD(Library, std, "string", DOC_STANDARD),
 	FIELD(Library, cflags, "string list", DOC_CFLAGS),
 	FIELD(Library, ldflags, "string list", DOC_LDFLAGS),
 	FIELD(Library, system, "string list", DOC_SYSTEM),
@@ -79,6 +82,7 @@ static const SchemaField test_fields[] = {
 	FIELD(Test, includes, "string list", DOC_INCLUDES),
 	FIELD(Test, defines, "string list", DOC_DEFINES),
 	FIELD(Test, mods, "Module list", "Modules compiled into every binary of this test."),
+	FIELD(Test, std, "string", DOC_STANDARD),
 	FIELD(Test, cflags, "string list", DOC_CFLAGS),
 	FIELD(Test, ldflags, "string list", DOC_LDFLAGS),
 	FIELD(Test, system, "string list", DOC_SYSTEM),
@@ -127,6 +131,9 @@ static const SchemaField toolchain_fields[] = {
 static const SchemaField project_fields[] = {
 	FIELD(Project, version, "string", "Project version. Defaults to \"0.1.0\"."),
 	FIELD(Project, cc, "string", "The C compiler. Defaults to \"cc\"."),
+	FIELD(
+		Project, std, "string", "The C standard for every target that sets none, such as \"c11\"."
+	),
 	FIELD(
 		Project, build_dir, "string",
 		"Where outputs go, under <build_dir>/<profile>. Defaults to \"build\"."
