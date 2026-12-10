@@ -159,6 +159,19 @@ Command action_cmd = {
 	  },
 };
 
+// Writes a scaffold file, unless something of the user's is already there.
+static Result scaffold_file(const char *path, const char *content, bool *kept)
+{
+	*kept = fs_file_exists(path);
+	if (*kept) {
+		ui_kept(path);
+		return Ok(NULL);
+	}
+	Try(fs_write_file(path, content));
+	ui_created(path);
+	return Ok(NULL);
+}
+
 static Result scaffold_project(const char *name, const char *base_dir)
 {
 	arena_scratch(a, 4096);
@@ -168,19 +181,23 @@ static Result scaffold_project(const char *name, const char *base_dir)
 	const char *main_file = rnstr_sprintf(&a, "%s/src/main.c", base_dir);
 	const char *gitignore_file = rnstr_sprintf(&a, "%s/.gitignore", base_dir);
 
+	bool had_src = fs_dir_exists(src_dir);
 	Try(fs_create_dir(src_dir));
-	ui_created(src_dir);
+	if (!had_src) {
+		ui_created(src_dir);
+	}
 
-	const char *manifest = rnstr_sprintf(&a, MANIFEST_TEMPLATE, name, name, name);
-	Try(fs_write_file(nour_file, manifest));
-	ui_created(nour_file);
-
-	const char *main_src = rnstr_sprintf(&a, MAIN_TEMPLATE, name);
-	Try(fs_write_file(main_file, main_src));
-	ui_created(main_file);
-
-	Try(fs_write_file(gitignore_file, GITIGNORE_TEMPLATE));
-	ui_created(gitignore_file);
+	bool kept = false;
+	Try(scaffold_file(nour_file, rnstr_sprintf(&a, MANIFEST_TEMPLATE, name, name, name), &kept));
+	Try(scaffold_file(main_file, rnstr_sprintf(&a, MAIN_TEMPLATE, name), &kept));
+	Try(scaffold_file(gitignore_file, GITIGNORE_TEMPLATE, &kept));
+	if (kept) {
+		char *ignored = NULL;
+		Try(fs_read_file(&a, gitignore_file, &ignored));
+		if (!strstr(ignored, ".nour")) {
+			printf("  %s has no entry for Nour: add .nour/ and build/ to it\n", gitignore_file);
+		}
+	}
 
 	return Ok(NULL);
 }
@@ -666,7 +683,7 @@ static void print_summary(const TestSummary *s, f64 ms)
 	usize total = s->passed + s->failed + s->skipped + s->crashed + s->not_run;
 	char duration[32];
 	ui_format_duration(duration, sizeof(duration), ms);
-	bool ok = !s->failed && !s->crashed;
+	bool ok = !s->failed && !s->crashed && !s->broken;
 	printf(
 		"\n  %s%s %zu test%s:%s %zu passed, %zu failed, %zu skipped", ok ? th.green : th.red,
 		ok ? "✓" : "✗", total, total == 1 ? "" : "s", th.reset, s->passed, s->failed, s->skipped
@@ -676,6 +693,11 @@ static void print_summary(const TestSummary *s, f64 ms)
 	}
 	if (s->not_run) {
 		printf(", %zu not run", s->not_run);
+	}
+	if (s->broken) {
+		printf(
+			", %zu test program%s failed outside its tests", s->broken, s->broken == 1 ? "" : "s"
+		);
 	}
 	printf("   %s%s%s\n", th.gray, duration, th.reset);
 }
@@ -743,7 +765,7 @@ Result cmd_test(Context *ctx)
 		ctx->exit_code = 1;
 		return Err("no test matched '%s'", opts.filter);
 	}
-	ctx->exit_code = (s.failed || s.crashed) ? 1 : 0;
+	ctx->exit_code = (s.failed || s.crashed || s.broken) ? 1 : 0;
 	return Ok(NULL);
 }
 

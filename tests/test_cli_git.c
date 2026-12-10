@@ -442,3 +442,35 @@ TEST(CliGit, clean_removes_checkouts_and_keeps_the_lock)
 	ASSERT_STR_CONTAINS(out.stdout_str, "fetch hello");
 	ASSERT_STR_CONTAINS(out.stdout_str, "hello=7");
 }
+
+TEST(CliGit, a_fetch_leaves_the_repository_in_git_dir_alone)
+{
+	TMPDIR_AUTO(td);
+	LoggingCc w = logging_cc(td.path);
+	char url[700];
+	git_hello(td.path, 7, url, sizeof(url));
+	write_git_app(td.path, w.cc, url, "main");
+	// A repository of the user's, named as git names it to its own hooks.
+	arena_scratch(a, 8192);
+	const char *mine = rnstr_path(&a, td.path, "mine", NULL);
+	const char *make_mine = rnstr_sprintf(
+		&a,
+		"git init -q -b main %s && "
+		"git -C %s -c user.name=t -c user.email=t@t commit -q --allow-empty -m mine",
+		sh_quote(&a, mine), sh_quote(&a, mine)
+	);
+	ASSERT_EQ(system(make_mine), 0);
+
+	setenv("GIT_DIR", rnstr_path(&a, mine, ".git", NULL), 1);
+	CliOutput out;
+	bool ran = run_cli(td.path, "build", &out);
+	unsetenv("GIT_DIR");
+	ASSERT_TRUE(ran);
+	EXPECT_EQ(out.exit_code, 0);
+
+	const char *unmoved = rnstr_sprintf(
+		&a, "test \"$(git -C %s log -1 --format=%%s%%d)\" = 'mine (HEAD -> main)'",
+		sh_quote(&a, mine)
+	);
+	ASSERT_EQ(system(unmoved), 0);
+}

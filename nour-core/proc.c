@@ -19,6 +19,9 @@ static void exec_child(const ProcSpec *spec)
 	if (spec->cwd && chdir(spec->cwd) != 0) {
 		_exit(127);
 	}
+	for (const char *const *u = spec->unset; u && *u; ++u) {
+		unsetenv(*u);
+	}
 	for (const char *const *e = spec->env; e && *e; ++e) {
 		const char *eq = strchr(*e, '=');
 		if (eq) {

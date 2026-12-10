@@ -6,6 +6,7 @@ void ui_header(const char *version);
 // Status Badges
 PRINTF_FMT(2, 3) void ui_status(const char *verb, const char *fmt, ...);
 void ui_created(const char *path);
+void ui_kept(const char *path);
 void ui_running(const char *cmd);
 PRINTF_FMT(1, 2) void ui_success(const char *fmt, ...);
 

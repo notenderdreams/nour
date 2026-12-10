@@ -267,6 +267,7 @@ static void count(TestSummary *s)
 	for (usize i = 0; i < s->num_files; ++i) {
 		const FileResult *file = &s->files[i];
 		// It died before naming its cases: the file is the crash.
+		usize before = s->failed + s->crashed;
 		s->crashed += file->status == FILE_CRASHED && !file->num_cases;
 		for (usize c = 0; c < file->num_cases; ++c) {
 			switch (file->cases[c].status) {
@@ -287,6 +288,9 @@ static void count(TestSummary *s)
 				break;
 			}
 		}
+		// A failure no case carries must still fail the run.
+		bool bad = file->status == FILE_FAILED || file->status == FILE_CRASHED;
+		s->broken += bad && s->failed + s->crashed == before;
 	}
 }
 
