@@ -611,6 +611,7 @@ TEST(CliToolchain, a_linux_target_names_shared_libraries_so_and_gives_them_a_son
 			&a,
 			"#!/bin/sh\n"
 			"[ \"$1\" = --version ] && { echo fakecc; exit 0; }\n"
+			"[ \"$1\" = -dumpmachine ] && { echo x86_64-linux-gnu; exit 0; }\n"
 			"echo \"$*\" >> \"%s\"\n"
 			"exec cc $(echo \"$*\" | sed 's/-Xlinker -soname -Xlinker [^ ]*//')\n",
 			elf.log
@@ -935,6 +936,7 @@ static void write_gcc_app(const char *dir, const char *toolchain)
 		dir, "fake-gcc.sh",
 		"#!/bin/sh\n"
 		"[ \"$*\" = --version ] && { echo 'gcc (fake) 1.0'; exit 0; }\n"
+		"[ \"$*\" = -dumpmachine ] && { echo aarch64-linux-gnu; exit 0; }\n"
 		"for a in \"$@\"; do case $a in --target=*)\n"
 		"  echo \"gcc: error: unrecognized command-line option '$a'\" >&2\n"
 		"  [ \"$1\" = --version ] && exit 0; exit 1 ;;\n"
@@ -1016,3 +1018,90 @@ TEST(CliToolchain, real_gcc_with_a_target_only_toolchain_stops_with_what_to_set)
 #else
 TEST_SKIP(CliToolchain, real_gcc_with_a_target_only_toolchain_stops_with_what_to_set, "needs gcc");
 #endif
+
+/* ─── a Toolchain compiler for the wrong machine ─── */
+
+// Builds an app with Toolchain `t` for `target`, whose compiler introduces itself
+// as `version` and says it builds for `machine`. It really compiles for this one.
+static bool build_with_machine(
+	const char *dir, const char *version, const char *machine, const char *target, CliOutput *out
+) {
+	arena_scratch(a, 4096);
+	write_test_script(
+		dir, "machine-cc.sh",
+		rnstr_sprintf(
+			&a,
+			"#!/bin/sh\n"
+			"[ \"$*\" = --version ] && { echo '%s'; exit 0; }\n"
+			"[ \"$*\" = -dumpmachine ] && { echo '%s'; exit 0; }\n"
+			"for a in \"$@\"; do shift; case $a in --target=*) ;; *) set -- \"$@\" \"$a\" ;; esac; done\n"
+			"exec cc \"$@\"\n",
+			version, machine
+		)
+	);
+	write_test_file(dir, "src/main.c", "int main(void) { return 0; }\n");
+	write_test_file(
+		dir, "project.nour",
+		rnstr_sprintf(
+			&a,
+			"Toolchain t = { .cc = \"%s/machine-cc.sh\", .target = \"%s\" };\n"
+			"Executable app = { .sources = { \"src/main.c\" } };\n"
+			"Project P = { .targets = { &app } };\n",
+			dir, target
+		)
+	);
+	return run_cli(dir, "build --toolchain t", out);
+}
+
+TEST(CliToolchain, a_compiler_for_another_cpu_than_the_target_stops_the_build)
+{
+	TMPDIR_AUTO(td);
+	CliOutput out;
+	ASSERT_TRUE(
+		build_with_machine(td.path, "gcc 1.0", "x86_64-linux-gnu", "aarch64-linux-gnu", &out)
+	);
+	ASSERT_NE(out.exit_code, 0);
+	ASSERT_STR_CONTAINS(out.stderr_str, "targets 'aarch64-linux-gnu'");
+	ASSERT_STR_CONTAINS(out.stderr_str, "builds for 'x86_64-linux-gnu'");
+}
+
+TEST(CliToolchain, a_compiler_for_another_os_than_the_target_stops_the_build)
+{
+	TMPDIR_AUTO(td);
+	CliOutput out;
+	ASSERT_TRUE(
+		build_with_machine(td.path, "gcc 1.0", "x86_64-linux-gnu", "x86_64-w64-mingw32", &out)
+	);
+	ASSERT_NE(out.exit_code, 0);
+	ASSERT_STR_CONTAINS(out.stderr_str, "builds for 'x86_64-linux-gnu'");
+}
+
+TEST(CliToolchain, a_compiler_for_a_variant_of_the_target_is_not_stopped)
+{
+	// {what the compiler reports, .target}: the same machine spelled differently,
+	// or one the compiler reaches with a flag such as -m32 or -march.
+	static const char *const pairs[][2] = {
+		{"aarch64-none-linux-gnu", "aarch64-linux-gnu"},
+		{"arm-linux-gnueabihf", "armv7-linux-gnueabihf"},
+		{"riscv64-unknown-elf", "riscv32-unknown-elf"},
+		{"x86_64-linux-gnu", "i686-linux-gnu"},
+		{"aarch64-linux-gnu", "aarch64-none-elf"},
+		{"", "aarch64-linux-gnu"}, // cannot say
+	};
+	for (usize i = 0; i < sizeof(pairs) / sizeof(pairs[0]); ++i) {
+		TMPDIR_AUTO(td);
+		CliOutput out;
+		ASSERT_TRUE(build_with_machine(td.path, "gcc 1.0", pairs[i][0], pairs[i][1], &out));
+		EXPECT_EQ(out.exit_code, 0);
+	}
+}
+
+TEST(CliToolchain, a_clang_is_not_asked_what_it_builds_for)
+{
+	TMPDIR_AUTO(td);
+	CliOutput out;
+	ASSERT_TRUE(build_with_machine(
+		td.path, "clang version 1.0", "x86_64-linux-gnu", "aarch64-linux-gnu", &out
+	));
+	ASSERT_EQ(out.exit_code, 0);
+}

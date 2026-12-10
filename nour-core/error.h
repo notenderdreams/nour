@@ -109,6 +109,7 @@ typedef enum {
 	ERR_CLEAN_PROFILE,
 	ERR_TOOLCHAIN_HOST_LIBS,
 	ERR_TOOLCHAIN_CC_NO_TARGET,
+	ERR_TOOLCHAIN_CC_WRONG_MACHINE,
 	ERR_GIT_FROM_MODS,
 	ERR_MAX,
 } ErrorCode;
@@ -231,6 +232,10 @@ __attribute__((unused)) static const char *const messages[] = {
 		"Toolchain '%s' sets no .cc, and the Project's compiler '%s' does not accept --target: "
 		"set the Toolchain's .cc to clang "
 		"or to the target's own compiler",
+	[ERR_TOOLCHAIN_CC_WRONG_MACHINE] =
+		"Toolchain '%s' targets '%s', but its compiler '%s' builds for '%s': "
+		"set .cc to a compiler "
+		"for that target, or to clang",
 	[ERR_CLEAN_PROFILE] = "'%s' holds a profile's builds, not a Toolchain's: nothing removed",
 	[ERR_TOOLCHAIN_WINDOWS_SHARED] =
 		"Library '%s': Toolchain '%s' builds for Windows, which has no shared libraries in Nour",

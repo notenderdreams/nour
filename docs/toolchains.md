@@ -46,6 +46,11 @@ knows its target. So name a gcc cross compiler in the Toolchain, not in the
 Project's `.cc`: gcc rejects `--target`, and `nour` stops before compiling.
 `--sysroot` is passed to either.
 
+A compiler that is not passed `--target` is asked what it builds for
+(`-dumpmachine`). If that is plainly another CPU or OS than `.target`, `nour`
+stops before compiling. Variants one compiler reaches with a flag, such as `-m32`
+or `-march=rv32imac`, are not told apart.
+
 ## Linux targets from a Mac
 
 Apple's linker cannot produce Linux programs, and Apple's `ar` accepts Linux

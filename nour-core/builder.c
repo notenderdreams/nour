@@ -306,6 +306,35 @@ static const char *triple_cpu(Arena *a, const char *triple)
 	return strcmp(cpu, "arm64") == 0 ? "aarch64" : cpu;
 }
 
+// CPUs one compiler can often switch between with a flag, such as -m32 or -march.
+static const char *cpu_family(Arena *a, const char *triple)
+{
+	const char *cpu = triple_cpu(a, triple);
+	if (strcmp(cpu, "x86_64") == 0 ||
+		(strlen(cpu) == 4 && cpu[0] == 'i' && strcmp(cpu + 2, "86") == 0)) {
+		return "x86";
+	}
+	static const char *const families[] = {"arm", "riscv", "mips", "powerpc"};
+	for (usize i = 0; i < sizeof(families) / sizeof(families[0]); ++i) {
+		if (strncmp(cpu, families[i], strlen(families[i])) == 0) {
+			return families[i];
+		}
+	}
+	return strncmp(cpu, "thumb", 5) == 0 ? "arm" : cpu;
+}
+
+// Whether two triples are plainly different machines, however each is spelled.
+static bool other_machine(Arena *a, const char *x, const char *y)
+{
+	if (strcmp(cpu_family(a, x), cpu_family(a, y)) != 0) {
+		return true;
+	}
+	// Bare metal and the like are left alone: a hosted compiler may build for them.
+	TargetOs xos = triple_os(x);
+	TargetOs yos = triple_os(y);
+	return xos != OS_OTHER && yos != OS_OTHER && xos != yos;
+}
+
 static TargetOs host_os(void)
 {
 #if defined(__APPLE__)
@@ -1576,6 +1605,14 @@ static Result check_toolchain(Arena *a, const Project *proj, const BuildEnv *env
 	}
 	if (!tool_exists(a, env->cc, &program)) {
 		return Err(ERR_TOOLCHAIN_CC_NOT_FOUND, env->toolchain, program);
+	}
+	// A compiler not handed --target builds for its own machine, whatever .target says.
+	const char *machine = NULL;
+	if (env->tc->target && env->tc->cc && !takes_target_flag(env->tc) &&
+		compiler_triple(a, env->cc, &machine) && other_machine(a, machine, env->tc->target)) {
+		return Err(
+			ERR_TOOLCHAIN_CC_WRONG_MACHINE, env->toolchain, env->tc->target, env->cc, machine
+		);
 	}
 	// With no .cc of its own, the Project's compiler is handed --target.
 	if (env->tc->target && !env->tc->cc && rejects_target_flag(a, env->cc, env->tc->target)) {
