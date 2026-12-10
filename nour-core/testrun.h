@@ -49,6 +49,7 @@ typedef struct {
 	FileResult *files;
 	usize		num_files;
 	usize		passed, failed, skipped, crashed, not_run;
+	usize		broken; // programs that failed outside every case, such as at exit
 } TestSummary;
 
 typedef struct {

@@ -223,3 +223,25 @@ TEST(CLITest, library_of_two_tests_is_built_once_and_a_second_run_compiles_nothi
 	ASSERT_EQ(c.compiles, 0);
 	ASSERT_EQ(c.links, 0);
 }
+
+TEST(CLITest, a_failure_after_the_cases_passed_exits_1)
+{
+	TMPDIR_AUTO(td);
+	// Like a leak checker: every case passes, then the program fails on exit.
+	write_test_file(
+		td.path, "t.c",
+		"#include <nour/test.h>\n#include <stdlib.h>\n#include <unistd.h>\n"
+		"static void die(void) { _exit(5); }\n"
+		"TEST(a, passes) { atexit(die); }\n"
+	);
+	write_test_file(
+		td.path, "project.nour",
+		"Test unit = { .sources = { \"t.c\" } };\nProject P = { .tests = { &unit } };\n"
+	);
+
+	CliOutput out;
+	ASSERT_TRUE(run_cli(td.path, "test", &out));
+	ASSERT_EQ(out.exit_code, 1);
+	ASSERT_STR_CONTAINS(out.stdout_str, "✗ 1 test: 1 passed, 0 failed");
+	ASSERT_STR_CONTAINS(out.stdout_str, "1 test program failed outside its tests");
+}

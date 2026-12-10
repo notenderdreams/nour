@@ -27,6 +27,11 @@ void ui_created(const char *path)
 	printf("  %s%sCreated%s %s\n", th.bold, th.emerald, th.reset, path);
 }
 
+void ui_kept(const char *path)
+{
+	printf("  %s%sKept%s %s\n", th.bold, th.lavender, th.reset, path);
+}
+
 void ui_running(const char *cmd)
 {
 	printf("  %s%sRunning%s %s%s%s\n", th.bold, th.lavender, th.reset, th.dim, cmd, th.reset);

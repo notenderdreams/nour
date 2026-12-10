@@ -30,7 +30,18 @@ static const char *first_line(Arena *a, const char *text)
 // Runs git with `argv`, its output written to `log`; the exit code in *out_code.
 static Result run_git(const char *const *argv, const char *log, i32 *out_code)
 {
-	ProcSpec spec = {.argv = argv, .out_path = log};
+	/* A git hook exports these to name its own repository. They override -C, so a
+	 * fetch would check the dependency out over the user's HEAD. */
+	static const char *const repository[] = {
+		"GIT_DIR",
+		"GIT_WORK_TREE",
+		"GIT_INDEX_FILE",
+		"GIT_OBJECT_DIRECTORY",
+		"GIT_COMMON_DIR",
+		"GIT_NAMESPACE",
+		NULL,
+	};
+	ProcSpec spec = {.argv = argv, .out_path = log, .unset = repository};
 	i32 pid = 0;
 	ProcExit exit = {0};
 	Try(proc_spawn(&spec, &pid));

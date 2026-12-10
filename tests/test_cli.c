@@ -1854,3 +1854,24 @@ TEST(CLI, prebuilt_library_path_in_an_included_file_is_relative_to_it)
 	ASSERT_EQ(out.exit_code, 0);
 	ASSERT_STR_CONTAINS(out.stdout_str, "hello=7");
 }
+
+TEST(CLI, init_keeps_the_files_already_there)
+{
+	TMPDIR_AUTO(td);
+	write_test_file(td.path, "src/main.c", "int main(void) { return 7; }\n");
+	write_test_file(td.path, ".gitignore", "secrets.txt\n");
+
+	CliOutput out;
+	ASSERT_TRUE(run_cli(td.path, "init demo", &out));
+	ASSERT_EQ(out.exit_code, 0);
+	ASSERT_STR_CONTAINS(out.stdout_str, "Kept");
+	ASSERT_STR_CONTAINS(out.stdout_str, "add .nour/ and build/ to it");
+
+	arena_scratch(a, 4096);
+	char *text = NULL;
+	ASSERT_RESULT_OK(fs_read_file(&a, rnstr_path(&a, td.path, "src/main.c", NULL), &text));
+	ASSERT_STR_EQ(text, "int main(void) { return 7; }\n");
+	ASSERT_RESULT_OK(fs_read_file(&a, rnstr_path(&a, td.path, ".gitignore", NULL), &text));
+	ASSERT_STR_EQ(text, "secrets.txt\n");
+	ASSERT_TRUE(fs_file_exists(rnstr_path(&a, td.path, "project.nour", NULL)));
+}
