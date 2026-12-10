@@ -570,8 +570,24 @@ static Result pkg_config(
 	argv[n + 2] = NULL;
 
 	Try(fs_create_dir(libs->work_dir));
+	// A sysroot makes pkg-config answer from the target's copies, unless the
+	// user pointed it somewhere already.
+	const char *env[3] = {NULL, NULL, NULL};
+	if (libs->sysroot) {
+		usize k = 0;
+		if (!getenv("PKG_CONFIG_SYSROOT_DIR")) {
+			env[k++] = rnstr_sprintf(a, "PKG_CONFIG_SYSROOT_DIR=%s", libs->sysroot);
+		}
+		if (!getenv("PKG_CONFIG_LIBDIR")) {
+			env[k++] = rnstr_sprintf(
+				a, "PKG_CONFIG_LIBDIR=%s/usr/lib/pkgconfig:%s/usr/share/pkgconfig", libs->sysroot,
+				libs->sysroot
+			);
+		}
+	}
 	ProcSpec spec = {
 		.argv	  = argv,
+		.env	  = env[0] ? env : NULL,
 		.out_path = fs_temp_path(a, rnstr_path(a, libs->work_dir, "pkg-config.out", NULL)),
 		.err_path = fs_temp_path(a, rnstr_path(a, libs->work_dir, "pkg-config.err", NULL)),
 	};

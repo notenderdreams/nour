@@ -43,6 +43,17 @@ void write_test_script(const char *dir, const char *relpath, const char *content
 		abort();
 }
 
+LoggingCc logging_ar(const char *dir)
+{
+	LoggingCc w;
+	snprintf(w.cc, sizeof(w.cc), "%s/logar.sh", dir);
+	snprintf(w.log, sizeof(w.log), "%s/ar.log", dir);
+	char script[1200];
+	snprintf(script, sizeof(script), "#!/bin/sh\necho \"$*\" >> \"%s\"\nexec ar \"$@\"\n", w.log);
+	write_test_script(dir, "logar.sh", script);
+	return w;
+}
+
 LoggingCc logging_cc(const char *dir)
 {
 	LoggingCc w;
@@ -57,6 +68,13 @@ LoggingCc logging_cc(const char *dir)
 		"if [ \"$1\" = --version ]; then cat \"%s/ccver\"; exit 0; fi\n"
 		"echo \"$*\" >> \"%s\"\n"
 		"[ -n \"$NOUR_TEST_SLEEP\" ] && sleep \"$NOUR_TEST_SLEEP\"\n"
+		// A toolchain's --target is for the log only: the host's cc may be gcc,
+		// which rejects it.
+		"n=$#\n"
+		"while [ $n -gt 0 ]; do\n"
+		"  a=$1; shift; n=$((n-1))\n"
+		"  case $a in --target=*) ;; *) set -- \"$@\" \"$a\" ;; esac\n"
+		"done\n"
 		"cc \"$@\" || exit 1\n"
 		// Hooks for failure tests, active only while the variables are set.
 		"case \" $* \" in *\" -c \"*)\n"
@@ -86,12 +104,13 @@ FakePkgConfig fake_pkg_config(const char *dir)
 		script, sizeof(script),
 		"#!/bin/sh\n"
 		"echo \"$*\" >> \"%s\"\n"
+		"echo \"$PKG_CONFIG_SYSROOT_DIR|$PKG_CONFIG_LIBDIR\" >> \"%s.env\"\n"
 		"mod=${2%%%% *}\n"
 		"f=\"%s/$mod.${1#--}\"\n"
 		"if [ -f \"$f\" ]; then cat \"$f\"; exit 0; fi\n"
 		"echo \"Package $mod was not found in the pkg-config search path.\" >&2\n"
 		"exit 1\n",
-		p.log, p.dir
+		p.log, p.log, p.dir
 	);
 	write_test_script(dir, "fake-pkg-config.sh", script);
 	return p;

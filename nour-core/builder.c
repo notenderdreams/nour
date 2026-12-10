@@ -20,12 +20,26 @@
 #include <string.h>
 #include <unistd.h>
 
-// Each target and profile gets its own generated header, so building one never
-// rewrites what another is compiling against.
+static const char *build_toolchain; // --toolchain of later builds, or NULL
+
+// What outputs, caches and generated files nest by: `<toolchain>/<profile>`, or
+// the profile alone for this machine.
+static void toolchain_key(char *dst, usize cap, const char *profile)
+{
+	snprintf(
+		dst, cap, "%s%s%s", build_toolchain ? build_toolchain : "", build_toolchain ? "/" : "",
+		profile_name(profile)
+	);
+}
+
+// Each target, profile and toolchain gets its own generated header and compile
+// entries, so building one never rewrites what another is compiling against.
 static const char *
 config_include_dir(Arena *a, const char *project_dir, const char *profile, const char *target)
 {
-	return rnstr_path(a, project_dir, ".nour", "config", profile_name(profile), target, NULL);
+	char key[96];
+	toolchain_key(key, sizeof(key), profile);
+	return rnstr_path(a, project_dir, ".nour", "config", key, target, NULL);
 }
 
 // For generated files that sources include or compile.
@@ -205,6 +219,15 @@ static Result collect_target_sources(
 
 static const BuildEvents *build_events;
 static u32				  build_jobs;
+void					  build_set_toolchain(const char *name)
+{
+	build_toolchain = (name && name[0]) ? name : NULL;
+}
+
+const char *build_get_toolchain(void)
+{
+	return build_toolchain;
+}
 
 void build_set_jobs(u32 jobs)
 {
@@ -237,23 +260,117 @@ static void target_end(const char *target, const CachedObjects *objects, const c
 	}
 }
 
+// The operating system a build is for, which decides names and link flags.
+typedef enum { OS_OTHER, OS_LINUX, OS_MACOS, OS_WINDOWS } TargetOs;
+
+static TargetOs triple_os(const char *triple)
+{
+	if (strstr(triple, "android")) {
+		return OS_OTHER; // bionic, not this machine's libc
+	}
+	if (strstr(triple, "linux")) {
+		return OS_LINUX;
+	}
+	if (strstr(triple, "darwin") || strstr(triple, "macos")) {
+		return OS_MACOS;
+	}
+	if (strstr(triple, "windows") || strstr(triple, "mingw") || strstr(triple, "win32")) {
+		return OS_WINDOWS;
+	}
+	return OS_OTHER; // bare metal, wasm: nothing here runs it
+}
+
+// The machine a compiler builds for, by asking it; false when it cannot say.
+static bool compiler_triple(Arena *a, const char *cc, const char **out)
+{
+	FILE *p = popen(rnstr_sprintf(a, "%s -dumpmachine 2>/dev/null", cc), "r");
+	char line[128] = "";
+	if (p) {
+		if (!fgets(line, sizeof(line), p)) {
+			line[0] = '\0';
+		}
+		pclose(p);
+	}
+	line[strcspn(line, "\n")] = '\0';
+	*out					  = line[0] ? rnstr_dup(a, line) : NULL;
+	return *out != NULL;
+}
+
+static TargetOs host_os(void)
+{
+#if defined(__APPLE__)
+	return OS_MACOS;
+#elif defined(__linux__)
+	return OS_LINUX;
+#else
+	return OS_OTHER;
+#endif
+}
+
 typedef struct {
-	const Project *proj;
-	const char	  *cc;
-	const char	  *compiler_id;
-	const char	  *project_dir; // absolute
-	const char	  *profile; // never empty
-	const Profile *declared; // the manifest's profile of that name, or NULL
-	SystemLibs	  *system; // pkg-config's answers so far in this build
-	char		   out_dir[96]; // <build_dir>/<profile>, relative to project_dir
+	const Project	*proj;
+	const char		*cc;
+	const char		*ar; // the toolchain's archiver, or NULL for `ar`
+	TargetOs		 os; // what the toolchain targets; this machine without one
+	const char		*compiler_id;
+	const char		*project_dir; // absolute
+	const char		*profile; // never empty
+	const Profile	*declared; // the manifest's profile of that name, or NULL
+	const char		*toolchain; // the name asked for, or NULL
+	const Toolchain *tc; // the manifest's toolchain of that name, or NULL
+	char key[96]; // `<toolchain>/<profile>`, or the profile alone: what outputs and caches nest by
+	SystemLibs *system; // pkg-config's answers so far in this build
+	char		out_dir[128]; // <build_dir>/<key>, relative to project_dir
 } BuildEnv;
+
+// Whether the toolchain's compiler takes --target: one the user did not name, or a
+// clang, which may go by another name, such as `cc` on macOS or `zig cc`.
+static bool takes_target_flag(const Toolchain *tc)
+{
+	if (!tc->cc || strstr(path_basename(tc->cc), "clang")) {
+		return true;
+	}
+	arena_scratch(a, 512);
+	FILE *p = popen(rnstr_sprintf(&a, "%s --version 2>/dev/null", tc->cc), "r");
+	if (!p) {
+		return false;
+	}
+	bool clang = false;
+	char line[256];
+	while (fgets(line, sizeof(line), p)) {
+		clang = clang || strstr(line, "clang");
+	}
+	pclose(p);
+	return clang;
+}
 
 static void build_env_init(
 	BuildEnv *env, const Project *proj, const char *project_dir, const char *profile,
 	const char *compiler_id
 ) {
 	env->proj = proj;
-	env->cc = (proj->cc && proj->cc[0]) ? proj->cc : "cc";
+	env->toolchain = build_toolchain;
+	env->tc = NULL;
+	for (Toolchain **it = proj->toolchains; env->toolchain && it && *it; ++it) {
+		if (strcmp((*it)->name, env->toolchain) == 0) {
+			env->tc = *it;
+		}
+	}
+	// A clang reaches other machines by --target; gcc does not accept it.
+	const char *fallback = (proj->cc && proj->cc[0])	? proj->cc :
+						   (env->tc && env->tc->target) ? "clang" :
+														  "cc";
+	env->cc = (env->tc && env->tc->cc) ? env->tc->cc : fallback;
+	env->ar = env->tc ? env->tc->ar : NULL;
+	env->os = host_os();
+	if (env->tc) {
+		// A compiler alone, such as a gcc cross compiler, knows its own machine.
+		arena_scratch(a, 512);
+		const char *triple = env->tc->target;
+		if (triple || (env->tc->cc && compiler_triple(&a, env->tc->cc, &triple))) {
+			env->os = triple_os(triple);
+		}
+	}
 	env->compiler_id = compiler_id;
 	env->project_dir = project_dir;
 	env->profile = profile_name(profile);
@@ -265,17 +382,19 @@ static void build_env_init(
 			break;
 		}
 	}
-	// Outputs live under <build_dir>/<profile> so profiles never collide.
-	project_out_dir(env->out_dir, sizeof(env->out_dir), proj, env->profile);
+	toolchain_key(env->key, sizeof(env->key), env->profile);
+	// Outputs live under <build_dir>/<key> so profiles and toolchains never collide.
+	project_out_dir(env->out_dir, sizeof(env->out_dir), proj, env->key);
 }
 
 static CacheScope cache_scope(const BuildEnv *env, CacheKind kind, const char *target)
 {
 	return (CacheScope){
 		.cc			 = env->cc,
+		.ar			 = env->ar,
 		.compiler_id = env->compiler_id,
 		.project_dir = env->project_dir,
-		.profile	 = env->profile,
+		.profile	 = env->key,
 		.kind		 = kind,
 		.target		 = target,
 	};
@@ -344,6 +463,35 @@ static void append_profile_flags(Arena *a, const BuildEnv *env)
 	// NOUR_PROFILE_<NAME> macro in <nour/config.h>.
 }
 
+// The toolchain's sysroot as an absolute path, or NULL when it has none.
+static const char *toolchain_sysroot(Arena *a, const BuildEnv *env)
+{
+	if (!env->tc || !env->tc->sysroot) {
+		return NULL;
+	}
+	if (env->tc->sysroot[0] == '/') {
+		return env->tc->sysroot;
+	}
+	return rnstr_path(a, env->project_dir, env->tc->sysroot, NULL);
+}
+
+// The machine to build for, ahead of every other flag; a link carries the same flags.
+static void append_toolchain_flags(Arena *a, const BuildEnv *env)
+{
+	const Toolchain *tc = env->tc;
+	if (!tc) {
+		return;
+	}
+	if (tc->target && takes_target_flag(tc)) {
+		strbuf_printf(a, " --target=%s", sh_quote(a, tc->target));
+	}
+	const char *root = toolchain_sysroot(a, env);
+	if (root) {
+		strbuf_printf(a, " --sysroot=%s", sh_quote(a, root));
+	}
+	append_each(a, " %s", tc->cflags);
+}
+
 static const char *compile_flags(
 	Arena *a, const BuildEnv *env, const char *target, const CompileInputs *in,
 	const DepTransitive *trans, bool position_independent
@@ -351,6 +499,7 @@ static const char *compile_flags(
 	const char *project_dir = env->project_dir;
 
 	strbuf_open(a);
+	append_toolchain_flags(a, env);
 	append_each(a, " %s", in->cflags);
 	strbuf_printf(
 		a, " -I%s", sh_quote(a, config_include_dir(a, project_dir, env->profile, target))
@@ -467,7 +616,7 @@ static const char *prebuilt_file(Arena *a, const BuildEnv *env, const Library *l
 	return l->path[0] == '/' ? l->path : rnstr_path(a, env->project_dir, l->path, NULL);
 }
 
-static const char *lib_file_name(Arena *a, const Library *l);
+static const char *lib_file_name(Arena *a, const BuildEnv *env, const Library *l);
 
 /* The name a prebuilt shared library is copied under: the one the loader looks
  * for. That is its soname, or the rest of an @rpath/ install name. An absolute
@@ -512,7 +661,7 @@ static Result check_output_names(const BuildEnv *env, Target *const *targets, us
 		if (deps_lib_link(lib) != LIB_LINK_SHARED) {
 			continue;
 		}
-		const char *name = lib_file_name(&a, lib);
+		const char *name = lib_file_name(&a, env, lib);
 		if (lib->path) {
 			Try(prebuilt_copy_name(&a, env, lib, &name));
 		}
@@ -523,6 +672,18 @@ static Result check_output_names(const BuildEnv *env, Target *const *targets, us
 		}
 		names[num] = name;
 		owner[num++] = lib;
+	}
+	return Ok(NULL);
+}
+
+// Windows toolchains build executables and static libraries, not .dll files.
+static Result check_target_os(const BuildEnv *env, Target *const *targets, usize count)
+{
+	for (usize i = 0; env->toolchain && env->os == OS_WINDOWS && i < count; ++i) {
+		const Library *lib = (const Library *)targets[i];
+		if (targets[i]->kind == T_LIBRARY && lib->type == SHARED && !lib->path) {
+			return Err(ERR_TOOLCHAIN_WINDOWS_SHARED, lib->name, env->toolchain);
+		}
 	}
 	return Ok(NULL);
 }
@@ -658,16 +819,26 @@ static const char *lib_archive_prefix(const char *name)
 	return (strncmp(name, "lib", 3) == 0) ? "" : "lib";
 }
 
-static const char *lib_file_name(Arena *a, const Library *l)
+/* The host keeps its own names; a toolchain names shared libraries as its
+ * target OS does. */
+static const char *lib_file_name(Arena *a, const BuildEnv *env, const Library *l)
 {
-	return rnstr_sprintf(
-		a, "%s%s%s", lib_archive_prefix(l->name), l->name, (l->type == STATIC) ? ".a" : ".so"
-	);
+	const char *ext = ".a";
+	if (l->type != STATIC) {
+		ext = (env->toolchain && env->os == OS_MACOS) ? ".dylib" : ".so";
+	}
+	return rnstr_sprintf(a, "%s%s%s", lib_archive_prefix(l->name), l->name, ext);
+}
+
+// An executable's file name: Windows programs end in .exe.
+static const char *exe_file_name(Arena *a, const BuildEnv *env, const char *name)
+{
+	return (env->toolchain && env->os == OS_WINDOWS) ? rnstr_sprintf(a, "%s.exe", name) : name;
 }
 
 static const char *lib_out_path(Arena *a, const BuildEnv *env, const Library *l)
 {
-	return rnstr_path(a, env->project_dir, env->out_dir, lib_file_name(a, l), NULL);
+	return rnstr_path(a, env->project_dir, env->out_dir, lib_file_name(a, env, l), NULL);
 }
 
 // A prebuilt static library is linked from where it is.
@@ -692,16 +863,17 @@ static Result append_dep_linkargs(Arena *a, const BuildEnv *env, const DepTransi
 			if (l->path) {
 				const char *name;
 				Try(prebuilt_copy_name(a, env, l, &name));
-#ifdef __APPLE__
-				// The program records the install name, wherever the file was linked from.
-				strbuf_printf(
-					a, " %s", sh_quote(a, rnstr_path(a, env->project_dir, env->out_dir, name, NULL))
-				);
-#else
-				/* By name, since -l finds no .so.<version>: by path, a library
-				 * without a soname would be recorded under that absolute path. */
-				strbuf_printf(a, " %s", sh_quote(a, rnstr_sprintf(a, "-l:%s", name)));
-#endif
+				if (env->os == OS_MACOS) {
+					// The program records the install name, wherever the file was linked from.
+					strbuf_printf(
+						a, " %s",
+						sh_quote(a, rnstr_path(a, env->project_dir, env->out_dir, name, NULL))
+					);
+				} else {
+					/* By name, since -l finds no .so.<version>: by path, a library
+					 * without a soname would be recorded under that absolute path. */
+					strbuf_printf(a, " %s", sh_quote(a, rnstr_sprintf(a, "-l:%s", name)));
+				}
 				continue;
 			}
 			const char *name = l->name;
@@ -742,13 +914,16 @@ static Result link_target(
 	for (const char **f = req->system_libs; f && *f; ++f) {
 		strbuf_printf(a, " %s", sh_quote(a, *f));
 	}
+	const char **tc_ldflags = env->tc ? env->tc->ldflags : NULL;
+	append_each(a, " %s", tc_ldflags);
 	const char **profile_ldflags = env->declared ? env->declared->ldflags : NULL;
 	append_each(a, " %s", profile_ldflags);
 	const char *args = strbuf_finish(a);
 
 	// Every ldflag, in command order, so files they name are hashed.
 	usize num_ldflags = count_strings(req->ldflags) + count_strings(req->system_libs) +
-						trans->num_ldflags + count_strings(profile_ldflags);
+						trans->num_ldflags + count_strings(tc_ldflags) +
+						count_strings(profile_ldflags);
 	const char **ldflags = arena_alloc(a, (num_ldflags ? num_ldflags : 1) * sizeof(*ldflags));
 	usize n = 0;
 	copy_words(ldflags, &n, req->ldflags);
@@ -756,6 +931,7 @@ static Result link_target(
 		ldflags[n++] = trans->ldflags[i];
 	}
 	copy_words(ldflags, &n, req->system_libs);
+	copy_words(ldflags, &n, tc_ldflags);
 	copy_words(ldflags, &n, profile_ldflags);
 
 	// Built libraries are keyed by their output link, prebuilt ones by their file.
@@ -879,16 +1055,21 @@ static Result plan_library(
 static Result finish_library(Arena *a, const BuildEnv *env, PlannedTarget *pt, bool *out_built)
 {
 	const Library *lib = (const Library *)pt->target;
-	const char *out_name = lib_file_name(a, lib);
+	const char *out_name = lib_file_name(a, env, lib);
 	if (lib->type == SHARED) {
 		const char *driver_args = "-shared";
-#ifdef __APPLE__
-		// The install name defaults to the -o path, which is a temporary one.
-		driver_args = rnstr_sprintf(
-			a, "-shared -Xlinker -install_name -Xlinker %s",
-			sh_quote(a, rnstr_path(a, env->project_dir, env->out_dir, out_name, NULL))
-		);
-#endif
+		if (env->toolchain && env->os == OS_LINUX) {
+			// Without a soname a linker such as zig's records the path it linked from,
+			// which does not exist on the target.
+			driver_args = rnstr_sprintf(a, "-shared -Xlinker -soname -Xlinker %s", out_name);
+		}
+		if (env->os == OS_MACOS) {
+			// The install name defaults to the -o path, which is a temporary one.
+			driver_args = rnstr_sprintf(
+				a, "-shared -Xlinker -install_name -Xlinker %s",
+				sh_quote(a, rnstr_path(a, env->project_dir, env->out_dir, out_name, NULL))
+			);
+		}
 		LinkRequest req = {
 			.kind		 = LINK_SHARED,
 			.out_name	 = out_name,
@@ -965,7 +1146,7 @@ static Result finish_executable(Arena *a, const BuildEnv *env, PlannedTarget *pt
 	const Executable *exe = (const Executable *)pt->target;
 	LinkRequest req = {
 			  .kind		   = LINK_EXECUTABLE,
-			  .out_name	   = exe->name,
+			  .out_name	   = exe_file_name(a, env, exe->name),
 			  .driver_args = "",
 			  .flags	   = pt->flags,
 			  .ldflags	   = exe->ldflags,
@@ -992,7 +1173,7 @@ static void target_hooks(const Target *t, Action ***before, Action ***after)
 static const char *target_artifact(Arena *a, const BuildEnv *env, const Target *t)
 {
 	if (t->kind == T_EXECUTABLE) {
-		return rnstr_path(a, env->project_dir, env->out_dir, t->name, NULL);
+		return rnstr_path(a, env->project_dir, env->out_dir, exe_file_name(a, env, t->name), NULL);
 	}
 	const Library *lib = (const Library *)t;
 	if (t->kind != T_LIBRARY || lib->path || deps_header_only(lib)) {
@@ -1276,6 +1457,86 @@ static Result check_profile(Arena *a, const Project *proj, const BuildEnv *env)
 	return Err(ERR_UNKNOWN_PROFILE, env->profile, strbuf_finish(a));
 }
 
+// The CPU of a triple, or of this machine, by one name each.
+static const char *triple_cpu(Arena *a, const char *triple)
+{
+	const char *cpu = rnstr_sv_dup(a, sv_new(triple, strcspn(triple, "-")));
+	if (strcmp(cpu, "amd64") == 0) {
+		return "x86_64";
+	}
+	return strcmp(cpu, "arm64") == 0 ? "aarch64" : cpu;
+}
+
+Result build_check_runnable(const Project *proj)
+{
+	const Toolchain *tc = NULL;
+	for (Toolchain **it = proj->toolchains; build_toolchain && it && *it; ++it) {
+		if (strcmp((*it)->name, build_toolchain) == 0) {
+			tc = *it;
+		}
+	}
+	// Unknown names fail in the build.
+	if (!tc) {
+		return Ok(NULL);
+	}
+	arena_scratch(a, 1024);
+	// A compiler alone, such as a gcc cross compiler, knows its own machine.
+	const char *triple = tc->target;
+	if (!triple) {
+		const char *cc = tc->cc ? tc->cc : (proj->cc && proj->cc[0]) ? proj->cc : "cc";
+		compiler_triple(&a, cc, &triple);
+	}
+	if (!triple) {
+		return Ok(NULL); // cannot tell: assume it builds for this machine
+	}
+#if defined(__x86_64__)
+	const char *host_cpu = "x86_64";
+#elif defined(__aarch64__)
+	const char *host_cpu = "aarch64";
+#else
+	const char *host_cpu = "";
+#endif
+	if (strcmp(triple_cpu(&a, triple), host_cpu) == 0 && triple_os(triple) == host_os()) {
+		return Ok(NULL);
+	}
+	return Err(ERR_TOOLCHAIN_NOT_RUNNABLE, tc->name, triple);
+}
+
+// Whether the program a command starts with exists: the command may carry arguments.
+static bool tool_exists(Arena *a, const char *command, const char **program)
+{
+	*program = rnstr_sv_dup(a, sv_new(command, strcspn(command, " \t")));
+	// A path is taken as given; fs_find_program does not check that it is there.
+	return strchr(*program, '/') ? fs_is_executable(*program) :
+								   fs_find_program(a, *program) != NULL;
+}
+
+// A toolchain that names a machine, and whose compiler exists, before anything compiles.
+static Result check_toolchain(Arena *a, const Project *proj, const BuildEnv *env)
+{
+	if (!env->toolchain) {
+		return Ok(NULL);
+	}
+	if (!env->tc) {
+		const char *names = "";
+		for (Toolchain **it = proj->toolchains; it && *it; ++it) {
+			names = rnstr_sprintf(a, "%s%s%s", names, names[0] ? ", " : "", (*it)->name);
+		}
+		return Err(ERR_TOOLCHAIN_UNKNOWN, env->toolchain, names[0] ? names : "none");
+	}
+	if (!env->tc->target && !env->tc->cc) {
+		return Err(ERR_TOOLCHAIN_INCOMPLETE, env->toolchain);
+	}
+	const char *program = NULL;
+	if (env->tc->ar && !tool_exists(a, env->tc->ar, &program)) {
+		return Err(ERR_TOOLCHAIN_AR_NOT_FOUND, env->toolchain, program);
+	}
+	if (!tool_exists(a, env->cc, &program)) {
+		return Err(ERR_TOOLCHAIN_CC_NOT_FOUND, env->toolchain, program);
+	}
+	return Ok(NULL);
+}
+
 /* What every build shares: a checked profile, an absolute project directory, the
  * cache lock and the identified compiler. `abs_dir` holds the directory. */
 static Result begin_build(
@@ -1296,6 +1557,7 @@ static Result begin_build(
 
 	build_env_init(env, proj, abs_dir, profile, NULL);
 	Try(check_profile(a, proj, env));
+	Try(check_toolchain(a, proj, env));
 
 	// Held for the whole build so `nour gc` cannot run under it.
 	Try(cache_lock_build(abs_dir, lock));
@@ -1376,7 +1638,11 @@ Result build_target(
 	CacheLock lock __attribute__((cleanup(cache_unlock))) = CACHE_LOCK_NONE;
 	BuildEnv env;
 	Try(begin_build(&a, proj, project_dir, profile, abs_dir, &lock, &env));
-	SystemLibs system = {.arena = &a, .work_dir = rnstr_path(&a, abs_dir, ".nour", NULL)};
+	SystemLibs system = {
+		.arena	  = &a,
+		.work_dir = rnstr_path(&a, abs_dir, ".nour", NULL),
+		.sysroot  = toolchain_sysroot(&a, &env),
+	};
 	env.system = &system;
 
 	DepPlan plan = {0};
@@ -1386,6 +1652,7 @@ Result build_target(
 	ActionQueue actions = {0};
 	Try(run_before_actions(&a, &env, plan.targets, plan.count, &actions));
 	Try(check_prebuilt(&env, plan.targets, plan.count));
+	Try(check_target_os(&env, plan.targets, plan.count));
 	Try(resolve_system(&env, plan.targets, plan.count));
 
 	// Every compile first, from one pool; then archives and links in plan order,
@@ -1411,7 +1678,11 @@ Result build_tests(
 	CacheLock lock __attribute__((cleanup(cache_unlock))) = CACHE_LOCK_NONE;
 	BuildEnv env;
 	Try(begin_build(&a, proj, project_dir, profile, abs_dir, &lock, &env));
-	SystemLibs system = {.arena = &a, .work_dir = rnstr_path(&a, abs_dir, ".nour", NULL)};
+	SystemLibs system = {
+		.arena	  = &a,
+		.work_dir = rnstr_path(&a, abs_dir, ".nour", NULL),
+		.sysroot  = toolchain_sysroot(&a, &env),
+	};
 	env.system = &system;
 
 	usize num_tests = 0;
@@ -1434,6 +1705,7 @@ Result build_tests(
 			gits_prepare(&a, proj, env.project_dir, plan->targets, plan->count, build_events, &gits)
 		);
 		Try(check_prebuilt(&env, plan->targets, plan->count));
+		Try(check_target_os(&env, plan->targets, plan->count));
 		Try(resolve_system(&env, plan->targets, plan->count));
 		tests[num_selected++] = (Target *)test;
 		Try(resolve_system(&env, &tests[num_selected - 1], 1));

@@ -143,7 +143,7 @@ TEST(Preprocessor, simple_executable)
 		"};\n",
 		".kind = T_EXECUTABLE,", ".name = \"app\",", "(const char*[]){ \"src/main.c\" , NULL }",
 		".name = \"SimpleProj\",", "(void*[]){ &app , NULL }",
-		"Project *nour_get_project(void) { SimpleProj.profiles = nour_profiles; SimpleProj.actions = nour_actions; SimpleProj.gits = nour_gits; return &SimpleProj; }"
+		"Project *nour_get_project(void) { SimpleProj.profiles = nour_profiles; SimpleProj.actions = nour_actions; SimpleProj.gits = nour_gits; SimpleProj.toolchains = nour_toolchains; return &SimpleProj; }"
 	);
 }
 
@@ -467,7 +467,7 @@ TEST(Preprocessor, include_nested_modules)
 	ASSERT_TRUE(
 		strstr(
 			buf,
-			"Project *nour_get_project(void) { NestedProj.profiles = nour_profiles; NestedProj.actions = nour_actions; NestedProj.gits = nour_gits; return &NestedProj; }"
+			"Project *nour_get_project(void) { NestedProj.profiles = nour_profiles; NestedProj.actions = nour_actions; NestedProj.gits = nour_gits; NestedProj.toolchains = nour_toolchains; return &NestedProj; }"
 		) != NULL
 	);
 }
@@ -852,5 +852,18 @@ TEST(Preprocessor, git_is_named_found_and_declared_ahead)
 		"extern Git fmt;\nextern Git foo;\n",
 		"Git fmt = {\n    .name = \"fmt\",\n    github(\"fmtlib/fmt\", \"11.0.2\"),\n};",
 		"static Git *nour_gits[] = { &fmt, &foo, NULL };", "P.gits = nour_gits;"
+	);
+}
+
+TEST(Preprocessor, toolchain_is_named_found_and_declared_ahead)
+{
+	ASSERT_PREPROCESS(
+		"Executable app = { .sources = { \"a.c\" } };\n"
+		"Toolchain pi = { .target = \"aarch64-linux-gnu\" };\n"
+		"Project P = { };\n"
+		"Toolchain win = { .cc = \"mingw-gcc\" };\n",
+		"extern Toolchain pi;\nextern Toolchain win;\n", "Toolchain pi = {\n    .name = \"pi\",",
+		"static Toolchain *nour_toolchains[] = { &pi, &win, NULL };",
+		"P.toolchains = nour_toolchains;"
 	);
 }

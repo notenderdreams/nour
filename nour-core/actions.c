@@ -104,7 +104,11 @@ static Result build_exe(const ActionScope *scope, const char *name)
 	}
 	ExeBuild self = {.name = name, .next = exe_builds};
 	exe_builds = &self;
+	// Its output runs on this machine during the build, whatever is being built for.
+	const char *toolchain = build_get_toolchain();
+	build_set_toolchain(NULL);
 	Result r = build_target(scope->proj, scope->project_dir, name, scope->profile);
+	build_set_toolchain(toolchain);
 	exe_builds = self.next;
 	return r;
 }
@@ -182,7 +186,10 @@ static Result put_exe_path(
 		return Err(ERR_EXE_UNKNOWN, action_label(action), exe);
 	}
 	Try(build_exe(scope, exe));
-	const char *path = rnstr_path(&tmp, scope->out_dir, exe, NULL);
+	// Built for this machine, so it lives in the host's directory, not the toolchain's.
+	char host_dir[PATH_MAX];
+	project_out_dir(host_dir, sizeof(host_dir), scope->proj, scope->profile);
+	const char *path = rnstr_path(&tmp, scope->project_dir, host_dir, exe, NULL);
 	put_value(a, path, quoting);
 	return Ok(NULL);
 }
@@ -425,6 +432,10 @@ static Result action_stamp(
 	feed_list(&h, "makes", action->makes);
 	hasher_feed_str(&h, "in", action->in ? action->in : "");
 	feed_list(&h, "env", env); // filled in: `{profile}` in one makes it rerun per profile
+	// What it reads may be another machine's build. Unset, host stamps stay as they were.
+	if (build_get_toolchain()) {
+		hasher_feed_str(&h, "toolchain", build_get_toolchain());
+	}
 	PathList files = {0};
 	Try(expand_needs(a, action, scope->project_dir, &files));
 	for (usize i = 0; i < files.count; ++i) {

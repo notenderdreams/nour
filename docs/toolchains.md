@@ -1,0 +1,141 @@
+# Toolchains
+
+A `Toolchain` names a machine to build for. `nour build --toolchain <name>`
+builds the project for it. Without `--toolchain`, nothing changes.
+
+The requirements are in `.scratch/toolchains/spec.md` (local, gitignored).
+
+## Declaring one
+
+```c
+Toolchain pi = {
+	.target  = "aarch64-linux-gnu",
+	.sysroot = "sysroots/pi",
+};
+
+Toolchain windows = {
+	.cc     = "x86_64-w64-mingw32-gcc",
+	.ar     = "x86_64-w64-mingw32-ar",
+	.target = "x86_64-w64-mingw32",
+};
+
+Toolchain stm32 = {
+	.cc      = "arm-none-eabi-gcc",
+	.ar      = "arm-none-eabi-ar",
+	.target  = "arm-none-eabi",
+	.cflags  = { "-mcpu=cortex-m4", "-mthumb", "-ffreestanding" },
+	.ldflags = { "-T", "board/stm32.ld", "-nostartfiles" },
+};
+```
+
+A Toolchain needs a `.target` or a `.cc`. It is not listed in the Project, and
+it may be declared anywhere, including in an included file.
+
+| Field | Meaning |
+| --- | --- |
+| `.target` | The machine, as a triple. |
+| `.cc` | The compiler. Without it: the Project's `.cc`, else `clang` when `.target` is set, else `cc`. |
+| `.ar` | The archiver for static libraries. Defaults to `ar`. |
+| `.sysroot` | The target system's headers and libraries. Relative to the project, or absolute. |
+| `.cflags` | Flags for every compile and link, ahead of each target's own. |
+| `.ldflags` | Flags for every link. |
+
+`--target=<target>` is passed to the compiler unless `.cc` names one that is
+not clang (by its name or its `--version`), since a gcc cross compiler already
+knows its target. So name a gcc cross compiler in the Toolchain, not in the
+Project's `.cc`: gcc rejects `--target`. `--sysroot` is passed to either.
+
+## Linux targets from a Mac
+
+Apple's linker cannot produce Linux programs, and Apple's `ar` accepts Linux
+objects but writes an empty symbol index. So the `pi` example above needs
+LLVM's linker and archiver on `PATH`:
+
+```c
+Toolchain pi = {
+	.target  = "aarch64-linux-gnu",
+	.sysroot = "sysroots/pi",
+	.ar      = "llvm-ar",
+	.ldflags = { "-fuse-ld=lld" },
+};
+```
+
+`zig` brings its own linker and Linux headers, so it needs no sysroot:
+
+```c
+Toolchain pi = {
+	.cc     = "zig cc",
+	.ar     = "zig ar",
+	.target = "aarch64-linux-gnu",
+};
+```
+
+`zig cc --version`, which Nour runs to identify the compiler, leaves an empty
+`a.o` in the directory `nour` runs in.
+
+## Flags
+
+Flags are passed as written. A path inside one, such as the linker script above,
+is read from the directory `nour` runs in.
+
+## Commands
+
+| Command | What it does |
+| --- | --- |
+| `nour build --toolchain pi` | Builds for `pi`. Combines with `--profile` and `--release`. |
+| `nour run --toolchain pi` | Builds and runs, only when `pi` is for this OS and CPU. |
+| `nour test --toolchain pi` | The same for tests. |
+| `nour clean --toolchain pi` | Removes only the outputs and caches of `pi`. |
+
+For another OS or CPU, `run` and `test` stop before compiling. Emulation such as
+Rosetta is not assumed. A Toolchain with only `.cc` is judged by what
+`<cc> -dumpmachine` prints.
+
+An unknown name fails and lists the declared Toolchains. A compiler or archiver
+that is not on `PATH` fails before anything compiles.
+
+## Where things go
+
+```
+nour build                       →  build/debug/app
+nour build --toolchain pi        →  build/pi/debug/app
+nour build --toolchain windows   →  build/windows/debug/app.exe
+```
+
+Each Toolchain has its own outputs and cache, so switching back and forth
+recompiles nothing. Files under `build/` are links into `.nour/cache`: copy them
+to another machine with `cp -L` or `rsync -L`. Git dependencies are shared. Do not name a Toolchain after a
+profile: they share folders. `nour clean --toolchain` refuses a name that holds
+a profile's builds. A tracked action runs again when the Toolchain changes.
+
+`compile_commands.json` describes the last build, so after a toolchain build an
+editor sees the target's flags and headers.
+
+## Names and libraries
+
+Under `--toolchain`, names follow the target, not the machine you build on:
+
+| Target | Executable | Shared library |
+| --- | --- | --- |
+| Linux | `app` | `libx.so`, found through an `$ORIGIN` rpath |
+| macOS | `app` | `libx.dylib`, with an install name |
+| Windows | `app.exe` | not supported: a `SHARED` Library is an error |
+
+## System libraries
+
+With a `.sysroot`, pkg-config is asked about `.system` libraries with
+`PKG_CONFIG_SYSROOT_DIR=<sysroot>` and
+`PKG_CONFIG_LIBDIR=<sysroot>/usr/lib/pkgconfig:<sysroot>/usr/share/pkgconfig`.
+Either variable that you set yourself is kept.
+
+Without a `.sysroot`, pkg-config answers for this machine. Do not use `.system`
+libraries in such a cross build unless you point pkg-config at the target's.
+
+A multiarch sysroot keeps `.pc` files in `usr/lib/<triple>/pkgconfig`: set
+`PKG_CONFIG_LIBDIR` yourself for it. A `PKG_CONFIG_PATH` in your environment is
+still searched, so unset it if it points at host libraries.
+
+## Actions
+
+`{exe:name}` builds its Executable for this machine, into `build/<profile>/`,
+because it runs during the build.

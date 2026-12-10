@@ -38,6 +38,7 @@ typedef struct {
 	const char				*profiles; // `&a, &b, ` for every Profile declared so far
 	const char				*actions; // `&a, &b, ` for every Action declared so far
 	const char				*gits; // `&a, &b, ` for every Git declared so far
+	const char				*toolchains; // `&a, &b, ` for every Toolchain declared so far
 	ActionRef				*after_refs;
 	usize					 after_ref_count;
 	usize					 after_ref_cap;
@@ -89,11 +90,13 @@ static void attach_entrypoint(FILE *out, const Preprocessor *pp)
 	fprintf(out, "static Profile *nour_profiles[] = { %sNULL };\n", pp->profiles);
 	fprintf(out, "static Action *nour_actions[] = { %sNULL };\n", pp->actions);
 	fprintf(out, "static Git *nour_gits[] = { %sNULL };\n", pp->gits);
+	fprintf(out, "static Toolchain *nour_toolchains[] = { %sNULL };\n", pp->toolchains);
 	fprintf(
 		out,
 		"Project *nour_get_project(void) { %s.profiles = nour_profiles; "
-		"%s.actions = nour_actions; %s.gits = nour_gits; return &%s; }\n",
-		pp->project_name, pp->project_name, pp->project_name, pp->project_name
+		"%s.actions = nour_actions; %s.gits = nour_gits; %s.toolchains = nour_toolchains; "
+		"return &%s; }\n",
+		pp->project_name, pp->project_name, pp->project_name, pp->project_name, pp->project_name
 	);
 }
 
@@ -113,6 +116,7 @@ static void declare_actions(FILE *out, const Preprocessor *pp)
 {
 	declare_all(out, "Action", pp->actions);
 	declare_all(out, "Git", pp->gits);
+	declare_all(out, "Toolchain", pp->toolchains);
 }
 
 /* Every write to the body goes through here, so the line the compiler assigns
@@ -190,7 +194,8 @@ static bool is_declaration_start(StrView sv)
 	return sv_starts(sv, SV("Executable ")) || sv_starts(sv, SV("Library ")) ||
 		   sv_starts(sv, SV("Test ")) || sv_starts(sv, SV("Module ")) ||
 		   sv_starts(sv, SV("Project ")) || sv_starts(sv, SV("Profile ")) ||
-		   sv_starts(sv, SV("Action ")) || sv_starts(sv, SV("Git "));
+		   sv_starts(sv, SV("Action ")) || sv_starts(sv, SV("Git ")) ||
+		   sv_starts(sv, SV("Toolchain "));
 }
 
 /* `Git x = git("url", "rev");` as the braced declaration the rest of the
@@ -1054,6 +1059,8 @@ handle_declaration(Preprocessor *pp, const Source *src, const char *line, u32 li
 		type = SV("Action");
 	} else if (sv_starts(sv, SV("Git "))) {
 		type = SV("Git");
+	} else if (sv_starts(sv, SV("Toolchain "))) {
+		type = SV("Toolchain");
 	} else if (sv_starts(sv, SV("Project "))) {
 		type = SV("Project");
 	} else {
@@ -1098,6 +1105,8 @@ handle_declaration(Preprocessor *pp, const Source *src, const char *line, u32 li
 		pp->actions = rnstr_sprintf(pp->a, "%s&%s, ", pp->actions, name);
 	} else if (sv_eq(type, SV("Git"))) {
 		pp->gits = rnstr_sprintf(pp->a, "%s&%s, ", pp->gits, name);
+	} else if (sv_eq(type, SV("Toolchain"))) {
+		pp->toolchains = rnstr_sprintf(pp->a, "%s&%s, ", pp->toolchains, name);
 	}
 	return true;
 }
@@ -1415,6 +1424,7 @@ preprocess_into(FILE *out, const char *source_name, const char *text, const Prep
 		.profiles	   = "",
 		.actions	   = "",
 		.gits		   = "",
+		.toolchains	   = "",
 		.at_line_start = true,
 		.opt		   = opt
 	};

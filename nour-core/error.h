@@ -100,6 +100,13 @@ typedef enum {
 	ERR_GIT_LOCK_LINE,
 	ERR_GIT_UNKNOWN,
 	ERR_GIT_BAD_VALUE,
+	ERR_TOOLCHAIN_UNKNOWN,
+	ERR_TOOLCHAIN_INCOMPLETE,
+	ERR_TOOLCHAIN_CC_NOT_FOUND,
+	ERR_TOOLCHAIN_NOT_RUNNABLE,
+	ERR_TOOLCHAIN_AR_NOT_FOUND,
+	ERR_TOOLCHAIN_WINDOWS_SHARED,
+	ERR_CLEAN_PROFILE,
 	ERR_GIT_FROM_MODS,
 	ERR_MAX,
 } ErrorCode;
@@ -207,6 +214,16 @@ __attribute__((unused)) static const char *const messages[] = {
 	[ERR_GIT_LOCK_LINE] = "nour.lock line %d: expected '<name> <url> <rev> <commit>'",
 	[ERR_GIT_UNKNOWN] = "no Git named '%s'; the manifest declares: %s",
 	[ERR_GIT_BAD_VALUE] = "Git '%s': %s '%s' must not contain whitespace or start with '-'",
+	[ERR_TOOLCHAIN_UNKNOWN] = "no Toolchain named '%s'; the manifest declares: %s",
+	[ERR_TOOLCHAIN_INCOMPLETE] =
+		"Toolchain '%s' needs a target or a cc: it would build for this machine",
+	[ERR_TOOLCHAIN_CC_NOT_FOUND] = "Toolchain '%s': the compiler '%s' is not on PATH",
+	[ERR_TOOLCHAIN_NOT_RUNNABLE] =
+		"Toolchain '%s' builds for '%s', which this machine cannot run; use 'nour build'",
+	[ERR_TOOLCHAIN_AR_NOT_FOUND] = "Toolchain '%s': the archiver '%s' is not on PATH",
+	[ERR_CLEAN_PROFILE] = "'%s' holds a profile's builds, not a Toolchain's: nothing removed",
+	[ERR_TOOLCHAIN_WINDOWS_SHARED] =
+		"Library '%s': Toolchain '%s' builds for Windows, which has no shared libraries in Nour",
 	[ERR_GIT_FROM_MODS] = "Library '%s': .mods cannot be used with .from",
 };
 

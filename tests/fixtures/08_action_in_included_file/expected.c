@@ -12,6 +12,7 @@ typedef struct Test		  Test;
 typedef struct Profile	  Profile;
 typedef struct Action	  Action;
 typedef struct Git		  Git;
+typedef struct Toolchain  Toolchain;
 
 typedef enum {
 	T_EXECUTABLE,
@@ -123,6 +124,19 @@ struct Git {
 #define github(repo, rev_) .url = "https://github.com/" repo ".git", .rev = (rev_)
 #define git(url_, rev_)	   .url = (url_), .rev = (rev_)
 
+/* The machine to build for, chosen with --toolchain. `target` is a clang triple;
+ * a gcc cross compiler named by `cc` already knows its own. `sysroot` is
+ * relative to the project. At least one of `target` and `cc` is required. */
+struct Toolchain {
+	const char	*name;
+	const char	*cc;
+	const char	*ar;
+	const char	*target;
+	const char	*sysroot;
+	const char **cflags;
+	const char **ldflags;
+};
+
 struct Project {
 	const char *name;
 	const char *version;
@@ -133,6 +147,7 @@ struct Project {
 	Profile	  **profiles; // set by Nour to every Profile declared
 	Action	  **actions; // set by Nour to every Action declared
 	Git		  **gits; // set by Nour to every Git declared
+	Toolchain **toolchains; // set by Nour to every Toolchain declared
 };
 extern Action docs;
 extern Action publish;
@@ -183,4 +198,5 @@ Project Included = {
 static Profile *nour_profiles[] = { NULL };
 static Action *nour_actions[] = { &docs, &publish, NULL };
 static Git *nour_gits[] = { NULL };
-Project *nour_get_project(void) { Included.profiles = nour_profiles; Included.actions = nour_actions; Included.gits = nour_gits; return &Included; }
+static Toolchain *nour_toolchains[] = { NULL };
+Project *nour_get_project(void) { Included.profiles = nour_profiles; Included.actions = nour_actions; Included.gits = nour_gits; Included.toolchains = nour_toolchains; return &Included; }

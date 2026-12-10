@@ -133,6 +133,7 @@ static const struct {
 	{"Action with needs and makes", "Action",
 	 "Action $1 = script(\n\tneeds: \"$2\",\n\tmakes: \"$3\"\n) {\n\t$0\n};"},
 	{"Git", "Git", "Git $1 = github(\"$2\", \"$3\");$0"},
+	{"Toolchain", "Toolchain", "Toolchain $1 = {\n\t.target = \"$2\",\n\t.sysroot = \"$3\",$0\n};"},
 	{"Project", "Project", "Project $1 = {\n\t.version = \"$2\",\n\t.targets = { &$3 },$0\n};"},
 };
 
