@@ -1058,6 +1058,11 @@ static Result finish_library(Arena *a, const BuildEnv *env, PlannedTarget *pt, b
 	const char *out_name = lib_file_name(a, env, lib);
 	if (lib->type == SHARED) {
 		const char *driver_args = "-shared";
+		if (env->toolchain && env->os == OS_LINUX) {
+			// Without a soname a linker such as zig's records the path it linked from,
+			// which does not exist on the target.
+			driver_args = rnstr_sprintf(a, "-shared -Xlinker -soname -Xlinker %s", out_name);
+		}
 		if (env->os == OS_MACOS) {
 			// The install name defaults to the -o path, which is a temporary one.
 			driver_args = rnstr_sprintf(

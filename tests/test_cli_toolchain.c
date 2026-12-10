@@ -596,19 +596,35 @@ TEST(CliToolchain, a_shared_library_for_windows_is_an_error_before_any_compile)
 	ASSERT_EQ(cc_calls(&w).compiles, 0);
 }
 
-TEST(CliToolchain, a_linux_target_names_shared_libraries_so_with_no_install_name)
+TEST(CliToolchain, a_linux_target_names_shared_libraries_so_and_gives_them_a_soname)
 {
 	TMPDIR_AUTO(td);
-	LoggingCc w = logging_cc(td.path);
-	arena_scratch(a, 2048);
-	write_lib_app(td.path, "SHARED", fields_for(&a, &w, "x86_64-linux-gnu"));
+	// Logs like an ELF compiler, then drops -soname, which a Mac's linker rejects.
+	arena_scratch(a, 4096);
+	LoggingCc elf;
+	snprintf(elf.cc, sizeof(elf.cc), "%s/elf-cc.sh", td.path);
+	snprintf(elf.log, sizeof(elf.log), "%s/elf.log", td.path);
+	write_test_script(
+		td.path, "elf-cc.sh",
+		rnstr_sprintf(
+			&a,
+			"#!/bin/sh\n"
+			"[ \"$1\" = --version ] && { echo fakecc; exit 0; }\n"
+			"echo \"$*\" >> \"%s\"\n"
+			"exec cc $(echo \"$*\" | sed 's/-Xlinker -soname -Xlinker [^ ]*//')\n",
+			elf.log
+		)
+	);
+	write_lib_app(td.path, "SHARED", fields_for(&a, &elf, "x86_64-linux-gnu"));
 
 	CliOutput out;
 	ASSERT_TRUE(run_cli(td.path, "build --toolchain t", &out));
 	ASSERT_EQ(out.exit_code, 0);
 	ASSERT_TRUE(fs_file_exists(rnstr_path(&a, td.path, "build/t/debug/libplug.so", NULL)));
-	ASSERT_FALSE(log_has(w.log, "-install_name"));
-	ASSERT_TRUE(log_has(w.log, "$ORIGIN"));
+	ASSERT_FALSE(log_has(elf.log, "-install_name"));
+	ASSERT_TRUE(log_has(elf.log, "$ORIGIN"));
+	// Without a soname, some linkers record the build machine's path to the library.
+	ASSERT_TRUE(log_has(elf.log, "-soname -Xlinker libplug.so"));
 }
 
 TEST(CliToolchain, a_macos_target_names_shared_libraries_dylib_with_an_install_name)
