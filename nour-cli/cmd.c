@@ -29,7 +29,6 @@
 #include <time.h>
 #include <unistd.h>
 
-// `run` has no --toolchain until it refuses a binary for another machine.
 #define BUILD_FLAGS_BASE                                                                        \
 	{"dir", 'C', FLAG_STR, .val.s = ".", "project directory", "<path>"},                        \
 		{"target", 't', FLAG_STR, .val.s = "", "specific build target", "<name>"},              \
@@ -38,7 +37,6 @@
 		{"release", 'r', FLAG_BOOL, .val.b = false, "shorthand for --profile release"},         \
 		{"jobs", 'j', FLAG_INT, .val.i = 0, "compiles at once (default: every CPU)", "<n>"},
 
-#define BUILD_FLAGS {BUILD_FLAGS_BASE FLAG_END}
 #define TOOLCHAIN_FLAG \
 	{"toolchain", NO_SHORT, FLAG_STR, .val.s = "", "build for a declared Toolchain", "<name>"},
 
@@ -71,7 +69,7 @@ Command run_cmd = {
 	.description =
 		"Builds then runs the target binary.\nPass '--' to forward arguments to the executable.",
 	.action = cmd_run,
-	.flags	= BUILD_FLAGS,
+	.flags	= {BUILD_FLAGS_BASE TOOLCHAIN_FLAG FLAG_END},
 };
 
 Command test_cmd = {
@@ -91,7 +89,9 @@ Command test_cmd = {
 		  "<glob>"},
 		 {"jobs", 'j', FLAG_INT, .val.i = 0, "test files and compiles at once (default: every CPU)",
 		  "<n>"},
-		 {"list", NO_SHORT, FLAG_BOOL, .val.b = false, "list the cases without running them"},
+		 TOOLCHAIN_FLAG{
+			 "list", NO_SHORT, FLAG_BOOL, .val.b = false, "list the cases without running them"
+		 },
 		 {"fail-fast", NO_SHORT, FLAG_BOOL, .val.b = false, "stop after the first failing file"},
 		 FLAG_END,
 	 },
@@ -370,6 +370,26 @@ static void record_clean_list(Arena *a, const char *project_dir, const Project *
 	result_free(&r);
 }
 
+// The --toolchain of this run, for the output directory it prints and runs from.
+static const char *selected_toolchain = "";
+
+// Where this run's build outputs live: <build_dir>/[<toolchain>/]<profile>.
+static void selected_out_dir(char *dst, usize cap, const Project *proj, const char *profile)
+{
+	char key[128];
+	snprintf(
+		key, sizeof(key), "%s%s%s", selected_toolchain, selected_toolchain[0] ? "/" : "",
+		profile_name(profile)
+	);
+	project_out_dir(dst, cap, proj, key);
+}
+
+static void apply_toolchain(Context *ctx)
+{
+	selected_toolchain = flag(ctx, "toolchain", "");
+	build_set_toolchain(selected_toolchain);
+}
+
 /* The executable `nour run` starts: the named target, or the project's only
  * executable. `*out_bin` stays NULL when there is none. */
 static Result run_target_path(
@@ -391,15 +411,12 @@ static Result run_target_path(
 		}
 	}
 	if (target) {
-		char out_dir[128];
-		project_out_dir(out_dir, sizeof(out_dir), proj, profile);
+		char out_dir[PATH_MAX];
+		selected_out_dir(out_dir, sizeof(out_dir), proj, profile);
 		*out_bin = rnstr_path(a, project_dir, out_dir, target, NULL);
 	}
 	return Ok(NULL);
 }
-
-// The --toolchain of this run, for the output directory it prints.
-static const char *selected_toolchain = "";
 
 /* Builds the project. With `out_bin`, also resolves the executable to run, held
  * in `a`. */
@@ -416,6 +433,9 @@ static Result execute_project_build(
 	Project *proj = Unwrap(load_manifest(so_path));
 	defer(unload_manifest);
 	Try(check_actions(cli, proj));
+	if (out_bin) {
+		Try(build_check_runnable(proj)); // before anything compiles
+	}
 
 	Target *named = NULL;
 	Try(find_target(proj, target_name, &named));
@@ -439,12 +459,7 @@ static Result execute_project_build(
 	ui_format_duration(duration, sizeof(duration), time_ms() - total_start);
 	ProgressTotals totals = progress_totals();
 	char out_dir[PATH_MAX];
-	char key[128];
-	snprintf(
-		key, sizeof(key), "%s%s%s", selected_toolchain, selected_toolchain[0] ? "/" : "",
-		profile_name(profile)
-	);
-	project_out_dir(out_dir, sizeof(out_dir), proj, key);
+	selected_out_dir(out_dir, sizeof(out_dir), proj, profile);
 	printf(
 		"\n%s%sBuilt in %s%s %s(%zu target%s, %zu compiled, %zu reused, %zu warnings)%s\n", th.bold,
 		th.emerald, duration, th.reset, th.dim, totals.targets, totals.targets == 1 ? "" : "s",
@@ -472,8 +487,7 @@ static Result apply_jobs(Context *ctx)
 Result cmd_build(Context *ctx)
 {
 	Try(apply_jobs(ctx));
-	selected_toolchain = flag(ctx, "toolchain", "");
-	build_set_toolchain(selected_toolchain);
+	apply_toolchain(ctx);
 	const char *project_dir = flag(ctx, "dir", ".");
 	const char *target_name = flag(ctx, "target", "");
 	const char *profile = resolve_profile(ctx);
@@ -490,6 +504,7 @@ Result cmd_build(Context *ctx)
 Result cmd_run(Context *ctx)
 {
 	Try(apply_jobs(ctx));
+	apply_toolchain(ctx);
 	const char *project_dir = flag(ctx, "dir", ".");
 	const char *target_name = flag(ctx, "target", "");
 	const char *profile = resolve_profile(ctx);
@@ -673,6 +688,7 @@ Result cmd_test(Context *ctx)
 		return Err("'--jobs' must be 0 or more, got %d", jobs);
 	}
 	build_set_jobs((u32)jobs);
+	apply_toolchain(ctx);
 	TestOptions opts = {
 		.test_name = ctx->n_args > 0 ? ctx->args[0] : NULL,
 		.profile   = resolve_profile(ctx),
@@ -700,6 +716,7 @@ Result cmd_test(Context *ctx)
 	Project *proj = Unwrap(load_manifest(so_path));
 	defer(unload_manifest);
 	Try(check_actions(ctx->cli, proj));
+	Try(build_check_runnable(proj));
 
 	printf(
 		"\n  %s%sTesting%s %s%s%s v%s [%s]\n", th.bold, th.teal, th.reset, th.white, proj->name,

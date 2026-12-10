@@ -395,3 +395,92 @@ TEST(CliToolchain, clean_finds_the_toolchain_under_a_custom_build_dir)
 	ASSERT_EQ(out.exit_code, 0);
 	ASSERT_FALSE(fs_dir_exists(rnstr_path(&a, td.path, "out/pi", NULL)));
 }
+
+/* ─── run and test ─── */
+
+// An app that prints "hi" and a Toolchain `far` for a machine no host is.
+static LoggingCc write_far_app(const char *dir)
+{
+	LoggingCc w = logging_cc(dir);
+	arena_scratch(a, 2048);
+	write_test_file(
+		dir, "src/main.c", "#include <stdio.h>\nint main(void) { puts(\"hi\"); return 0; }\n"
+	);
+	write_test_file(
+		dir, "project.nour",
+		rnstr_sprintf(
+			&a,
+			"Toolchain far = { .target = \"wasm32-unknown-wasi\" };\n"
+			"Toolchain near = { .target = \"%s\" };\n"
+			"Executable app = { .sources = { \"src/main.c\" } };\n"
+			"Project P = { .cc = \"%s\", .targets = { &app } };\n",
+			host_triple(&a), w.cc
+		)
+	);
+	return w;
+}
+
+TEST(CliToolchain, run_for_another_machine_refuses_and_builds_nothing)
+{
+	TMPDIR_AUTO(td);
+	LoggingCc w = write_far_app(td.path);
+
+	CliOutput out;
+	ASSERT_TRUE(run_cli(td.path, "run --toolchain far", &out));
+	ASSERT_NE(out.exit_code, 0);
+	ASSERT_STR_CONTAINS(out.stderr_str, "far");
+	ASSERT_STR_CONTAINS(out.stderr_str, "wasm32-unknown-wasi");
+	ASSERT_NULL(strstr(out.stdout_str, "hi\n"));
+	ASSERT_EQ(cc_calls(&w).compiles, 0);
+}
+
+TEST(CliToolchain, test_for_another_machine_refuses_and_builds_nothing)
+{
+	TMPDIR_AUTO(td);
+	LoggingCc w = write_far_app(td.path);
+
+	CliOutput out;
+	ASSERT_TRUE(run_cli(td.path, "test --toolchain far", &out));
+	ASSERT_NE(out.exit_code, 0);
+	ASSERT_STR_CONTAINS(out.stderr_str, "far");
+	ASSERT_EQ(cc_calls(&w).compiles, 0);
+}
+
+TEST(CliToolchain, run_for_this_machine_builds_in_the_toolchain_directory_and_runs)
+{
+	TMPDIR_AUTO(td);
+	write_far_app(td.path);
+
+	CliOutput out;
+	ASSERT_TRUE(run_cli(td.path, "run --toolchain near", &out));
+	ASSERT_EQ(out.exit_code, 0);
+	ASSERT_STR_CONTAINS(out.stdout_str, "hi\n");
+	arena_scratch(a, 1024);
+	ASSERT_TRUE(fs_file_exists(rnstr_path(&a, td.path, "build/near/debug/app", NULL)));
+}
+
+TEST(CliToolchain, run_refuses_a_compiler_only_toolchain_whose_compiler_targets_another_machine)
+{
+	TMPDIR_AUTO(td);
+	write_test_file(td.path, "src/main.c", "int main(void) { return 0; }\n");
+	write_test_script(
+		td.path, "foreign-cc.sh",
+		"#!/bin/sh\n[ \"$1\" = -dumpmachine ] && echo wasm32-unknown-wasi\nexit 0\n"
+	);
+	arena_scratch(a, 2048);
+	write_test_file(
+		td.path, "project.nour",
+		rnstr_sprintf(
+			&a,
+			"Toolchain far = { .cc = \"%s/foreign-cc.sh\" };\n"
+			"Executable app = { .sources = { \"src/main.c\" } };\n"
+			"Project P = { .targets = { &app } };\n",
+			td.path
+		)
+	);
+
+	CliOutput out;
+	ASSERT_TRUE(run_cli(td.path, "run --toolchain far", &out));
+	ASSERT_NE(out.exit_code, 0);
+	ASSERT_STR_CONTAINS(out.stderr_str, "wasm32-unknown-wasi");
+}

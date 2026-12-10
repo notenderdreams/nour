@@ -14,6 +14,8 @@ u32	 build_job_count(void); // what that resolves to
 // The Toolchain later builds are for; NULL or empty for this machine. Not copied.
 void		build_set_toolchain(const char *name);
 const char *build_get_toolchain(void);
+// Fails when the toolchain chosen builds for another OS or CPU than this machine's.
+Result build_check_runnable(const Project *proj);
 // Who hears about later builds; NULL for nobody. Not copied.
 void   build_set_events(const BuildEvents *events);
 Result build_project(const Project *proj, const char *project_dir);

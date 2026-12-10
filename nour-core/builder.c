@@ -1354,6 +1354,84 @@ static Result check_profile(Arena *a, const Project *proj, const BuildEnv *env)
 	return Err(ERR_UNKNOWN_PROFILE, env->profile, strbuf_finish(a));
 }
 
+// The CPU of a triple, or of this machine, by one name each.
+static const char *triple_cpu(Arena *a, const char *triple)
+{
+	const char *cpu = rnstr_sv_dup(a, sv_new(triple, strcspn(triple, "-")));
+	if (strcmp(cpu, "amd64") == 0) {
+		return "x86_64";
+	}
+	return strcmp(cpu, "arm64") == 0 ? "aarch64" : cpu;
+}
+
+static const char *triple_os(const char *triple)
+{
+	if (strstr(triple, "android")) {
+		return "other"; // bionic, not this machine's libc
+	}
+	if (strstr(triple, "linux")) {
+		return "linux";
+	}
+	if (strstr(triple, "darwin") || strstr(triple, "macos")) {
+		return "macos";
+	}
+	if (strstr(triple, "windows") || strstr(triple, "mingw") || strstr(triple, "win32")) {
+		return "windows";
+	}
+	return "other"; // bare metal, wasm: nothing here runs it
+}
+
+Result build_check_runnable(const Project *proj)
+{
+	const Toolchain *tc = NULL;
+	for (Toolchain **it = proj->toolchains; build_toolchain && it && *it; ++it) {
+		if (strcmp((*it)->name, build_toolchain) == 0) {
+			tc = *it;
+		}
+	}
+	// Unknown names fail in the build.
+	if (!tc) {
+		return Ok(NULL);
+	}
+	arena_scratch(a, 1024);
+	// A compiler alone, such as a gcc cross compiler, knows its own machine.
+	const char *triple = tc->target;
+	if (!triple) {
+		const char *cc = tc->cc ? tc->cc : (proj->cc && proj->cc[0]) ? proj->cc : "cc";
+		FILE *p = popen(rnstr_sprintf(&a, "%s -dumpmachine 2>/dev/null", cc), "r");
+		char line[128] = "";
+		if (p) {
+			if (!fgets(line, sizeof(line), p)) {
+				line[0] = '\0';
+			}
+			pclose(p);
+		}
+		line[strcspn(line, "\n")] = '\0';
+		triple = line[0] ? rnstr_dup(&a, line) : NULL;
+	}
+	if (!triple) {
+		return Ok(NULL); // cannot tell: assume it builds for this machine
+	}
+#if defined(__x86_64__)
+	const char *host_cpu = "x86_64";
+#elif defined(__aarch64__)
+	const char *host_cpu = "aarch64";
+#else
+	const char *host_cpu = "";
+#endif
+#if defined(__APPLE__)
+	const char *host_os = "macos";
+#elif defined(__linux__)
+	const char *host_os = "linux";
+#else
+	const char *host_os = "";
+#endif
+	if (strcmp(triple_cpu(&a, triple), host_cpu) == 0 && strcmp(triple_os(triple), host_os) == 0) {
+		return Ok(NULL);
+	}
+	return Err(ERR_TOOLCHAIN_NOT_RUNNABLE, tc->name, triple);
+}
+
 // A toolchain that names a machine, and whose compiler exists, before anything compiles.
 static Result check_toolchain(Arena *a, const Project *proj, const BuildEnv *env)
 {

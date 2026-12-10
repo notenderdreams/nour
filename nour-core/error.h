@@ -103,6 +103,7 @@ typedef enum {
 	ERR_TOOLCHAIN_UNKNOWN,
 	ERR_TOOLCHAIN_INCOMPLETE,
 	ERR_TOOLCHAIN_CC_NOT_FOUND,
+	ERR_TOOLCHAIN_NOT_RUNNABLE,
 	ERR_GIT_FROM_MODS,
 	ERR_MAX,
 } ErrorCode;
@@ -214,6 +215,8 @@ __attribute__((unused)) static const char *const messages[] = {
 	[ERR_TOOLCHAIN_INCOMPLETE] =
 		"Toolchain '%s' needs a target or a cc: it would build for this machine",
 	[ERR_TOOLCHAIN_CC_NOT_FOUND] = "Toolchain '%s': the compiler '%s' is not on PATH",
+	[ERR_TOOLCHAIN_NOT_RUNNABLE] =
+		"Toolchain '%s' builds for '%s', which this machine cannot run; use 'nour build'",
 	[ERR_GIT_FROM_MODS] = "Library '%s': .mods cannot be used with .from",
 };
 
