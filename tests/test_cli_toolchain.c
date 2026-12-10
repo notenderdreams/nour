@@ -676,3 +676,105 @@ TEST(CliToolchain, cross_compiles_an_x86_64_program_on_an_arm_mac)
 #else
 TEST_SKIP(CliToolchain, cross_compiles_an_x86_64_program_on_an_arm_mac, "needs an ARM Mac");
 #endif
+
+/* ─── found in review ─── */
+
+TEST(CliToolchain, a_clang_under_another_name_still_gets_the_target)
+{
+	TMPDIR_AUTO(td);
+	LoggingCc w = logging_cc(td.path);
+	arena_scratch(a, 2048);
+	write_lib_app(td.path, "STATIC", fields_for(&a, &w, host_triple(&a)));
+	write_test_file(td.path, "ccver", "Apple clang version 17.0.0\n");
+
+	CliOutput out;
+	ASSERT_TRUE(run_cli(td.path, "build --toolchain t", &out));
+	ASSERT_TRUE(every_call_has(&w, true, "--target="));
+}
+
+TEST(CliToolchain, a_tracked_action_runs_again_for_another_toolchain)
+{
+	TMPDIR_AUTO(td);
+	arena_scratch(a, 2048);
+	write_test_file(td.path, "main.c", "int main(void) { return 0; }\n");
+	write_test_file(td.path, "VERSION", "1\n");
+	write_test_file(
+		td.path, "project.nour",
+		rnstr_sprintf(
+			&a,
+			"Toolchain near = { .target = \"%s\" };\n"
+			"Action stamp = script(needs: \"VERSION\", makes: \"made\") {\n"
+			"\techo run >> marker\n\ttouch made\n};\n"
+			"Executable app = { .root = \"main.c\", .after = { &stamp } };\n"
+			"Project P = { .targets = { &app } };\n",
+			host_triple(&a)
+		)
+	);
+
+	CliOutput out;
+	ASSERT_TRUE(run_cli(td.path, "build", &out));
+	ASSERT_TRUE(run_cli(td.path, "build --toolchain near", &out));
+	ASSERT_EQ(out.exit_code, 0);
+	ASSERT_TRUE(file_has(td.path, "marker", "run\nrun\n"));
+}
+
+TEST(CliToolchain, gc_still_collects_a_profile_whose_name_looks_like_a_target)
+{
+	TMPDIR_AUTO(td);
+	write_pi_app(td.path, false);
+
+	CliOutput out;
+	ASSERT_TRUE(run_cli(td.path, "build -p test-asan", &out));
+	write_test_file(td.path, "src/main.c", "int main(void) { return 1; }\n");
+	ASSERT_TRUE(run_cli(td.path, "build -p test-asan", &out));
+	ASSERT_EQ(out.exit_code, 0);
+
+	ASSERT_TRUE(run_cli(td.path, "gc", &out));
+	ASSERT_EQ(out.exit_code, 0);
+	ASSERT_STR_CONTAINS(out.stdout_str, "Removed");
+}
+
+TEST(CliToolchain, clean_will_not_remove_a_profiles_builds_as_a_toolchains)
+{
+	TMPDIR_AUTO(td);
+	write_pi_app(td.path, false);
+
+	CliOutput out;
+	ASSERT_TRUE(run_cli(td.path, "build", &out));
+	ASSERT_TRUE(run_cli(td.path, "clean --toolchain debug", &out));
+	ASSERT_NE(out.exit_code, 0);
+	arena_scratch(a, 1024);
+	ASSERT_TRUE(fs_file_exists(rnstr_path(&a, td.path, "build/debug/app", NULL)));
+}
+
+TEST(CliToolchain, an_archiver_may_carry_arguments)
+{
+	TMPDIR_AUTO(td);
+	LoggingCc w = logging_cc(td.path);
+	arena_scratch(a, 2048);
+	write_lib_app(
+		td.path, "STATIC",
+		rnstr_sprintf(&a, "%s, .ar = \"env ar\"", fields_for(&a, &w, host_triple(&a)))
+	);
+
+	CliOutput out;
+	ASSERT_TRUE(run_cli(td.path, "build --toolchain t", &out));
+	ASSERT_EQ(out.exit_code, 0);
+}
+
+TEST(CliToolchain, a_wrong_path_to_a_tool_fails_before_any_compile)
+{
+	TMPDIR_AUTO(td);
+	LoggingCc w = logging_cc(td.path);
+	arena_scratch(a, 2048);
+	write_lib_app(
+		td.path, "STATIC",
+		rnstr_sprintf(&a, "%s, .ar = \"/no/such/ar\"", fields_for(&a, &w, host_triple(&a)))
+	);
+
+	CliOutput out;
+	ASSERT_TRUE(run_cli(td.path, "build --toolchain t", &out));
+	ASSERT_NE(out.exit_code, 0);
+	ASSERT_STR_CONTAINS(out.stderr_str, "/no/such/ar");
+	ASSERT_EQ(cc_calls(&w).compiles, 0);
+}

@@ -141,12 +141,47 @@ static Result sweep_temporaries(Arena *a, const char *dir, usize depth, usize *r
 	return Ok(NULL);
 }
 
-// Whether `dir` is one target's cache, named <kind>-<target> by cache_target_dir.
-static bool is_target_cache(const char *dir)
+// Whether `name` is shaped like a target's cache: <kind>-<target>, as cache_target_dir names it.
+static bool is_kind_name(const char *name)
 {
-	const char *name = path_basename(dir);
 	return strncmp(name, "exe-", 4) == 0 || strncmp(name, "lib-", 4) == 0 ||
 		   strncmp(name, "test-", 5) == 0;
+}
+
+/* Whether `dir` is one target's cache. A profile may be named like one, such as
+ * `test-asan`, but holds targets' caches, which a target's cache never does. */
+static bool is_target_cache(Arena *a, const char *dir)
+{
+	if (!is_kind_name(path_basename(dir))) {
+		return false;
+	}
+	const char **names = NULL;
+	usize count = 0;
+	Result r = fs_list_dir(a, dir, &names, &count);
+	result_free(&r); // unreadable: gc_target reports it
+	for (usize i = 0; i < count; ++i) {
+		if (is_kind_name(names[i]) && fs_dir_exists(rnstr_path(a, dir, names[i], NULL))) {
+			return false;
+		}
+	}
+	return true;
+}
+
+bool cache_is_profile(const char *project_dir, const char *name)
+{
+	arena_scratch(a, 16 * 1024);
+	const char	*dir = rnstr_path(&a, project_dir, ".nour", "cache", name, NULL);
+	const char **names = NULL;
+	usize count = 0;
+	Result r = fs_list_dir(&a, dir, &names, &count);
+	result_free(&r); // no cache: no profile to protect
+	for (usize i = 0; i < count; ++i) {
+		const char *path = rnstr_path(&a, dir, names[i], NULL);
+		if (fs_dir_exists(path) && is_target_cache(&a, path)) {
+			return true;
+		}
+	}
+	return false;
 }
 
 /* The targets' caches below `dir`: <profile>/<target> for this machine and
@@ -161,7 +196,7 @@ static Result gc_caches(Arena *a, const char *dir, usize depth, usize *removed)
 		if (!fs_dir_exists(path)) {
 			continue;
 		}
-		if (is_target_cache(path)) {
+		if (is_target_cache(a, path)) {
 			Try(gc_target(a, path, removed));
 		} else if (depth > 0) {
 			Try(gc_caches(a, path, depth - 1, removed));

@@ -873,6 +873,10 @@ Result cmd_clean(Context *ctx)
 		if (strchr(toolchain, '/') || !is_safe_rel_path(toolchain)) {
 			return Err(ERR_UNSAFE_PATH, toolchain, "--toolchain");
 		}
+		// Toolchains and profiles share these folders: never take one for the other.
+		if (cache_is_profile(project_dir, toolchain)) {
+			return Err(ERR_CLEAN_PROFILE, toolchain);
+		}
 		// The last build recorded its build directory on the first line of the list.
 		const char *build_dir = "build";
 		char *recorded = NULL;

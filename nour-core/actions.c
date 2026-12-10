@@ -432,6 +432,10 @@ static Result action_stamp(
 	feed_list(&h, "makes", action->makes);
 	hasher_feed_str(&h, "in", action->in ? action->in : "");
 	feed_list(&h, "env", env); // filled in: `{profile}` in one makes it rerun per profile
+	// What it reads may be another machine's build. Unset, host stamps stay as they were.
+	if (build_get_toolchain()) {
+		hasher_feed_str(&h, "toolchain", build_get_toolchain());
+	}
 	PathList files = {0};
 	Try(expand_needs(a, action, scope->project_dir, &files));
 	for (usize i = 0; i < files.count; ++i) {

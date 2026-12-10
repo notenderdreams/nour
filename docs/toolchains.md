@@ -41,9 +41,13 @@ it may be declared anywhere, including in an included file.
 | `.ldflags` | Flags for every link. |
 
 `--target=<target>` is passed to the compiler unless `.cc` names one that is
-not clang, since a gcc cross compiler already knows its target. So name a gcc
-cross compiler in the Toolchain, not in the Project's `.cc`: gcc rejects
-`--target`. `--sysroot` is passed to either.
+not clang (by its name or its `--version`), since a gcc cross compiler already
+knows its target. So name a gcc cross compiler in the Toolchain, not in the
+Project's `.cc`: gcc rejects `--target`. `--sysroot` is passed to either.
+
+Set `.ar` when the target's object format differs from this machine's. Apple's
+`ar` accepts Linux objects but writes an empty symbol index, so on a Mac use
+`llvm-ar` or the cross toolchain's own `ar`.
 
 Flags are passed as written. A path inside one, such as the linker script above,
 is read from the directory `nour` runs in.
@@ -74,7 +78,8 @@ nour build --toolchain windows   →  build/windows/debug/app.exe
 
 Each Toolchain has its own outputs and cache, so switching back and forth
 recompiles nothing. Git dependencies are shared. Do not name a Toolchain after a
-profile: `nour clean --toolchain debug` would remove the host's debug build.
+profile: they share folders. `nour clean --toolchain` refuses a name that holds
+a profile's builds. A tracked action runs again when the Toolchain changes.
 
 `compile_commands.json` describes the last build, so after a toolchain build an
 editor sees the target's flags and headers.
@@ -95,6 +100,9 @@ With a `.sysroot`, pkg-config is asked about `.system` libraries with
 `PKG_CONFIG_SYSROOT_DIR=<sysroot>` and
 `PKG_CONFIG_LIBDIR=<sysroot>/usr/lib/pkgconfig:<sysroot>/usr/share/pkgconfig`.
 Either variable that you set yourself is kept.
+
+Without a `.sysroot`, pkg-config answers for this machine. Do not use `.system`
+libraries in such a cross build unless you point pkg-config at the target's.
 
 A multiarch sysroot keeps `.pc` files in `usr/lib/<triple>/pkgconfig`: set
 `PKG_CONFIG_LIBDIR` yourself for it. A `PKG_CONFIG_PATH` in your environment is

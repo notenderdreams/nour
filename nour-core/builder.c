@@ -323,10 +323,25 @@ typedef struct {
 	char		out_dir[128]; // <build_dir>/<key>, relative to project_dir
 } BuildEnv;
 
-// Whether `cc` is a compiler that takes --target: clang, or one the user did not name.
+// Whether the toolchain's compiler takes --target: one the user did not name, or a
+// clang, which may go by another name, such as `cc` on macOS or `zig cc`.
 static bool takes_target_flag(const Toolchain *tc)
 {
-	return !tc->cc || strstr(path_basename(tc->cc), "clang");
+	if (!tc->cc || strstr(path_basename(tc->cc), "clang")) {
+		return true;
+	}
+	arena_scratch(a, 512);
+	FILE *p = popen(rnstr_sprintf(&a, "%s --version 2>/dev/null", tc->cc), "r");
+	if (!p) {
+		return false;
+	}
+	bool clang = false;
+	char line[256];
+	while (fgets(line, sizeof(line), p)) {
+		clang = clang || strstr(line, "clang");
+	}
+	pclose(p);
+	return clang;
 }
 
 static void build_env_init(
@@ -1482,6 +1497,15 @@ Result build_check_runnable(const Project *proj)
 	return Err(ERR_TOOLCHAIN_NOT_RUNNABLE, tc->name, triple);
 }
 
+// Whether the program a command starts with exists: the command may carry arguments.
+static bool tool_exists(Arena *a, const char *command, const char **program)
+{
+	*program = rnstr_sv_dup(a, sv_new(command, strcspn(command, " \t")));
+	// A path is taken as given; fs_find_program does not check that it is there.
+	return strchr(*program, '/') ? fs_is_executable(*program) :
+								   fs_find_program(a, *program) != NULL;
+}
+
 // A toolchain that names a machine, and whose compiler exists, before anything compiles.
 static Result check_toolchain(Arena *a, const Project *proj, const BuildEnv *env)
 {
@@ -1498,12 +1522,11 @@ static Result check_toolchain(Arena *a, const Project *proj, const BuildEnv *env
 	if (!env->tc->target && !env->tc->cc) {
 		return Err(ERR_TOOLCHAIN_INCOMPLETE, env->toolchain);
 	}
-	if (env->tc->ar && !fs_find_program(a, env->tc->ar)) {
-		return Err(ERR_TOOLCHAIN_AR_NOT_FOUND, env->toolchain, env->tc->ar);
+	const char *program = NULL;
+	if (env->tc->ar && !tool_exists(a, env->tc->ar, &program)) {
+		return Err(ERR_TOOLCHAIN_AR_NOT_FOUND, env->toolchain, program);
 	}
-	// The command may carry arguments: only its program is looked up.
-	const char *program = rnstr_sv_dup(a, sv_new(env->cc, strcspn(env->cc, " \t")));
-	if (!fs_find_program(a, program)) {
+	if (!tool_exists(a, env->cc, &program)) {
 		return Err(ERR_TOOLCHAIN_CC_NOT_FOUND, env->toolchain, program);
 	}
 	return Ok(NULL);

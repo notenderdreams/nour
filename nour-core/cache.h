@@ -123,3 +123,5 @@ void   cache_unlock(CacheLock *lock);
  * of dead processes, and the pre-cache object directory. Targets without a
  * record are left alone. Fails while a build is running. */
 Result cache_gc(const char *project_dir, usize *out_removed);
+// Whether `name` in the cache is a profile of this machine's builds, not a toolchain.
+bool cache_is_profile(const char *project_dir, const char *name);
