@@ -301,7 +301,7 @@ static i32 symbol_kind(const SchemaKind *kind)
 	if (sv_eq_cstr(name, "Project")) {
 		return SYMBOL_PACKAGE;
 	}
-	if (sv_eq_cstr(name, "Profile")) {
+	if (sv_eq_cstr(name, "Profile") || sv_eq_cstr(name, "Toolchain")) {
 		return SYMBOL_OBJECT;
 	}
 	return SYMBOL_CLASS;

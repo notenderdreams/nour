@@ -650,3 +650,29 @@ TEST(CliToolchain, a_compiler_only_toolchain_takes_its_target_os_from_the_compil
 	ASSERT_EQ(out.exit_code, 0);
 	ASSERT_TRUE(fs_file_exists(rnstr_path(&a, td.path, "build/win/debug/app.exe", NULL)));
 }
+
+/* ─── a real cross compile ─── */
+
+// The one machine where a cross compiler and its SDK are sure to be installed.
+#if defined(__APPLE__) && defined(__aarch64__)
+TEST(CliToolchain, cross_compiles_an_x86_64_program_on_an_arm_mac)
+{
+	TMPDIR_AUTO(td);
+	write_test_file(
+		td.path, "src/main.c", "#include <stdio.h>\nint main(void) { puts(\"hi\"); return 0; }\n"
+	);
+	write_test_file(
+		td.path, "project.nour",
+		"Toolchain intel = { .target = \"x86_64-apple-macos11\" };\n"
+		"Executable app = { .sources = { \"src/main.c\" } };\n"
+		"Project P = { .targets = { &app } };\n"
+	);
+
+	CliOutput out;
+	ASSERT_TRUE(run_cli(td.path, "build --toolchain intel", &out));
+	ASSERT_EQ(out.exit_code, 0);
+	ASSERT_TRUE(run_sh("file '%s/build/intel/debug/app' | grep -q x86_64", td.path));
+}
+#else
+TEST_SKIP(CliToolchain, cross_compiles_an_x86_64_program_on_an_arm_mac, "needs an ARM Mac");
+#endif

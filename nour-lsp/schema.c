@@ -106,6 +106,24 @@ static const SchemaField git_fields[] = {
 	FIELD(Git, rev, "string", "A tag, branch or full commit. Set by github() or git()."),
 };
 
+static const SchemaField toolchain_fields[] = {
+	FIELD(
+		Toolchain, cc, "string",
+		"The cross compiler. Without it, the Project's .cc, else clang when .target is set."
+	),
+	FIELD(Toolchain, ar, "string", "The archiver for static libraries. Defaults to \"ar\"."),
+	FIELD(
+		Toolchain, target, "string",
+		"The machine to build for, as a triple such as \"aarch64-linux-gnu\"."
+	),
+	FIELD(
+		Toolchain, sysroot, "string",
+		"The target system's headers and libraries, relative to the project."
+	),
+	FIELD(Toolchain, cflags, "string list", "Compiler flags for every compile and link."),
+	FIELD(Toolchain, ldflags, "string list", "Linker flags for every link."),
+};
+
 static const SchemaField project_fields[] = {
 	FIELD(Project, version, "string", "Project version. Defaults to \"0.1.0\"."),
 	FIELD(Project, cc, "string", "The C compiler. Defaults to \"cc\"."),
@@ -139,6 +157,10 @@ static const SchemaKind kinds[] = {
 	 "A git repository that Libraries build from with .from, written as "
 	 "github(\"owner/repo\", rev) or git(url, rev). Its commit is pinned in nour.lock.",
 	 git_fields, COUNT(git_fields)},
+	{"Toolchain",
+	 "A machine to build for, chosen by name with --toolchain. Needs a target or a cc. Outputs "
+	 "go to <build_dir>/<toolchain>/<profile>.",
+	 toolchain_fields, COUNT(toolchain_fields)},
 	{"Project", "The project: its version, compiler, build directory, targets and tests.",
 	 project_fields, COUNT(project_fields)},
 };

@@ -941,7 +941,7 @@ TEST(Lsp, completes_kinds_at_the_top_level)
 	session_up(&s, &a);
 
 	const JsonValue *r = complete(&s, &a, "file:///p/project.nour", "Module core = {\n};\n\nExe|");
-	ASSERT_EQ(item_count(r), 8);
+	ASSERT_EQ(item_count(r), 9);
 	ASSERT_NOT_NULL(item(r, "Executable"));
 	ASSERT_NOT_NULL(item(r, "Library"));
 	ASSERT_NOT_NULL(item(r, "Module"));
@@ -949,6 +949,7 @@ TEST(Lsp, completes_kinds_at_the_top_level)
 	ASSERT_NOT_NULL(item(r, "Profile"));
 	ASSERT_NOT_NULL(item(r, "Project"));
 	ASSERT_NOT_NULL(item(r, "Git"));
+	ASSERT_NOT_NULL(item(r, "Toolchain"));
 }
 
 TEST(Lsp, completes_only_the_fields_of_the_enclosing_kind)
@@ -1095,6 +1096,10 @@ static const PublicField git_public[] = {
 	PF(Git, url),
 	PF(Git, rev),
 };
+static const PublicField toolchain_public[] = {
+	PF(Toolchain, cc),		PF(Toolchain, ar),	   PF(Toolchain, target),
+	PF(Toolchain, sysroot), PF(Toolchain, cflags), PF(Toolchain, ldflags),
+};
 static const PublicField project_public[] = {
 	PF(Project, version), PF(Project, cc),	  PF(Project, build_dir),
 	PF(Project, targets), PF(Project, tests),
@@ -1116,6 +1121,7 @@ static const PublicKind public_kinds[] = {
 	PK(Profile, profile_public),
 	PK(Project, project_public),
 	PK(Git, git_public),
+	PK(Toolchain, toolchain_public),
 	{"Action", NULL, 0}, // written as script(), not as fields
 };
 
@@ -1661,7 +1667,7 @@ TEST(Lsp, a_client_without_snippet_support_gets_bare_names)
 	session_up(&s, &a);
 
 	const JsonValue *r = complete(&s, &a, "file:///p/project.nour", "Exe|\n");
-	ASSERT_EQ(item_count(r), 8);
+	ASSERT_EQ(item_count(r), 9);
 	ASSERT_NULL(inserted(r, "Executable"));
 }
 
@@ -1747,6 +1753,20 @@ TEST(Lsp, git_kind_inserts_a_github_declaration)
 
 	const JsonValue *r = complete(&s, &a, "file:///p/project.nour", "Module m = {\n};\nGi|\n");
 	ASSERT_STR_EQ(inserted(r, "Git"), "Git $1 = github(\"$2\", \"$3\");$0");
+}
+
+TEST(Lsp, toolchain_kind_inserts_a_target_declaration)
+{
+	arena_scratch(a);
+	LspSession s __attribute__((cleanup(lsp_session_free)));
+	lsp_session_init(&s);
+	snippet_session_up(&s, &a);
+
+	const JsonValue *r = complete(&s, &a, "file:///p/project.nour", "Module m = {\n};\nToo|\n");
+	ASSERT_STR_EQ(
+		inserted(r, "Toolchain"),
+		"Toolchain $1 = {\n\t.target = \"$2\",\n\t.sysroot = \"$3\",$0\n};"
+	);
 }
 
 TEST(Lsp, only_a_library_offers_from_with_a_reference_blank)
