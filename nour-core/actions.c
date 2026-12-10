@@ -142,30 +142,95 @@ static void put_value(Arena *a, const char *value, Quoting quoting)
 	}
 }
 
-/* The sh quoting in force after the character at `p`, given that before it.
- * Kept per line: a quote that a heredoc or a comment leaves open must not
- * change how the rest of the body is read. */
-static Quoting next_quoting(Quoting q, const char *p, bool *escaped)
+/* As much of sh's reading of a body as quoting a placeholder takes. */
+typedef struct {
+	Quoting quoting;
+	bool	escaped;
+	bool	comment;
+	bool	in_heredoc;
+	char	delimiter[64]; // of the heredoc being opened or read, or empty
+} ShState;
+
+// The word that will end the heredoc whose `<<` is at `p`; leaves `out` empty when it is none.
+static void heredoc_delimiter(const char *p, char *out, usize cap)
+{
+	p += 2;
+	p += *p == '-';
+	while (*p == ' ' || *p == '\t') {
+		p++;
+	}
+	p += *p == '\'' || *p == '"' || *p == '\\';
+	// A name, so the shift in $((1 << 2)) is not taken for a heredoc.
+	if (*p != '_' && !isalpha((unsigned char)*p)) {
+		return;
+	}
+	usize n = 0;
+	while (n + 1 < cap && (*p == '_' || isalnum((unsigned char)*p))) {
+		out[n++] = *p++;
+	}
+	out[n] = '\0';
+}
+
+// Whether the line of `text` that ends at the newline `end` is `word`, tabs aside.
+static bool line_is(const char *text, const char *end, const char *word)
+{
+	const char *start = end;
+	while (start > text && start[-1] != '\n') {
+		start--;
+	}
+	while (*start == '\t') {
+		start++;
+	}
+	usize len = strlen(word);
+	return (usize)(end - start) == len && strncmp(start, word, len) == 0;
+}
+
+static void quote_step(ShState *s, const char *p)
+{
+	if (s->quoting == PUT_SH_SINGLE) {
+		s->quoting = *p == '\'' ? PUT_SH_WORD : PUT_SH_SINGLE;
+	} else if (s->escaped) {
+		s->escaped = false;
+	} else if (*p == '\\') {
+		s->escaped = true;
+	} else if (*p == '\'' && s->quoting == PUT_SH_WORD) {
+		s->quoting = PUT_SH_SINGLE;
+	} else if (*p == '"') {
+		s->quoting = s->quoting == PUT_SH_DOUBLE ? PUT_SH_WORD : PUT_SH_DOUBLE;
+	}
+}
+
+/* Moves `s` past the character at `p` of `text`. A quote carries over to the next
+ * line, but not out of a comment or a heredoc, where it opens nothing. */
+static void sh_advance(ShState *s, const char *text, const char *p)
 {
 	if (*p == '\n') {
-		*escaped = false;
-		return PUT_SH_WORD;
+		s->escaped = false;
+		s->comment = false;
+		if (s->in_heredoc) {
+			s->quoting = PUT_SH_WORD;
+			if (line_is(text, p, s->delimiter)) {
+				s->in_heredoc = false;
+				s->delimiter[0] = '\0';
+			}
+		} else if (s->delimiter[0] && s->quoting == PUT_SH_WORD) {
+			s->in_heredoc = true;
+		}
+		return;
 	}
-	if (q == PUT_SH_SINGLE) {
-		return *p == '\'' ? PUT_SH_WORD : q;
+	if (s->comment) {
+		return;
 	}
-	if (*escaped) {
-		*escaped = false;
-		return q;
+	if (!s->in_heredoc && s->quoting == PUT_SH_WORD && !s->escaped) {
+		if (*p == '#' && (p == text || strchr(" \t\n;|&(", p[-1]))) {
+			s->comment = true;
+			return;
+		}
+		if (p[0] == '<' && p[1] == '<' && p[2] != '<' && (p == text || p[-1] != '<')) {
+			heredoc_delimiter(p, s->delimiter, sizeof(s->delimiter));
+		}
 	}
-	if (*p == '\\') {
-		*escaped = true;
-	} else if (*p == '\'' && q == PUT_SH_WORD) {
-		return PUT_SH_SINGLE;
-	} else if (*p == '"') {
-		return q == PUT_SH_DOUBLE ? PUT_SH_WORD : PUT_SH_DOUBLE;
-	}
-	return q;
+	quote_step(s, p);
 }
 
 /* `{exe:name}`: builds the Executable `name` and appends its path to the
@@ -217,14 +282,13 @@ substitute(Arena *a, const Action *action, const ActionScope *scope, const char 
 	Placeholder known[5];
 	usize num_known = placeholders(scope, known);
 
-	Quoting quoting = quote ? PUT_SH_WORD : PUT_AS_IS;
-	bool	escaped = false;
+	ShState sh = {.quoting = quote ? PUT_SH_WORD : PUT_AS_IS};
 	strbuf_open(a);
 	for (const char *p = text; *p;) {
 		bool	shell_var = p > text && p[-1] == '$';
 		StrView exe = shell_var ? sv_new(p, 0) : exe_placeholder(p);
 		if (!sv_empty(exe)) {
-			Result r = put_exe_path(a, action, scope, exe, quoting);
+			Result r = put_exe_path(a, action, scope, exe, sh.quoting);
 			if (!r.ok) {
 				strbuf_finish(a);
 				return r;
@@ -249,7 +313,7 @@ substitute(Arena *a, const Action *action, const ActionScope *scope, const char 
 		}
 		if (!match) {
 			if (quote) {
-				quoting = next_quoting(quoting, p, &escaped);
+				sh_advance(&sh, text, p);
 			}
 			strbuf_putc(a, *p++);
 			continue;
@@ -258,7 +322,7 @@ substitute(Arena *a, const Action *action, const ActionScope *scope, const char 
 			strbuf_finish(a);
 			return Err(ERR_PLACEHOLDER_UNAVAILABLE, action_label(action), match->name);
 		}
-		put_value(a, match->value, quoting);
+		put_value(a, match->value, sh.quoting);
 		p = close + 1;
 	}
 	return Ok((void *)strbuf_finish(a));
@@ -432,6 +496,10 @@ static Result action_stamp(
 	feed_list(&h, "makes", action->makes);
 	hasher_feed_str(&h, "in", action->in ? action->in : "");
 	feed_list(&h, "env", env); // filled in: `{profile}` in one makes it rerun per profile
+	// A hook may read $NOUR_OUT_DIR or $NOUR_PROFILE, and the folder differs per profile.
+	if (scope->target) {
+		hasher_feed_str(&h, "out_dir", scope->out_dir);
+	}
 	// What it reads may be another machine's build. Unset, host stamps stay as they were.
 	if (build_get_toolchain()) {
 		hasher_feed_str(&h, "toolchain", build_get_toolchain());
