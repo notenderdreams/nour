@@ -104,6 +104,8 @@ typedef enum {
 	ERR_TOOLCHAIN_INCOMPLETE,
 	ERR_TOOLCHAIN_CC_NOT_FOUND,
 	ERR_TOOLCHAIN_NOT_RUNNABLE,
+	ERR_TOOLCHAIN_AR_NOT_FOUND,
+	ERR_TOOLCHAIN_WINDOWS_SHARED,
 	ERR_GIT_FROM_MODS,
 	ERR_MAX,
 } ErrorCode;
@@ -217,6 +219,9 @@ __attribute__((unused)) static const char *const messages[] = {
 	[ERR_TOOLCHAIN_CC_NOT_FOUND] = "Toolchain '%s': the compiler '%s' is not on PATH",
 	[ERR_TOOLCHAIN_NOT_RUNNABLE] =
 		"Toolchain '%s' builds for '%s', which this machine cannot run; use 'nour build'",
+	[ERR_TOOLCHAIN_AR_NOT_FOUND] = "Toolchain '%s': the archiver '%s' is not on PATH",
+	[ERR_TOOLCHAIN_WINDOWS_SHARED] =
+		"Library '%s': Toolchain '%s' builds for Windows, which has no shared libraries in Nour",
 	[ERR_GIT_FROM_MODS] = "Library '%s': .mods cannot be used with .from",
 };
 

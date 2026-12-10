@@ -16,6 +16,7 @@ typedef enum {
 
 typedef struct {
 	const char *cc; // compiler command as configured
+	const char *ar; // archiver command; NULL for `ar`
 	const char *compiler_id; // from cache_compiler_id
 	const char *project_dir; // absolute
 	const char *profile;

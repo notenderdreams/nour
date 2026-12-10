@@ -31,6 +31,10 @@ typedef struct {
 
 CcCalls cc_calls(const LoggingCc *w);
 
+/* An archiver wrapper for a Toolchain's .ar: logs each call, then runs the real
+ * ar. `cc` holds its path. */
+LoggingCc logging_ar(const char *dir);
+
 /* A pkg-config stand-in, chosen through PKG_CONFIG: logs each call as
  * "<flag> <module>" and answers from files that fake_pkg_module writes. A
  * module with no answer fails as pkg-config does. */

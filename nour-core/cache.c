@@ -542,6 +542,7 @@ Result cache_archive(
 	Hasher h;
 	hasher_init(&h);
 	hasher_feed_str(&h, "kind", "static");
+	hasher_feed_str(&h, "ar", scope->ar ? scope->ar : "ar");
 	hasher_feed_str(&h, "name", scope->target);
 	for (usize i = 0; i < objects->count; ++i) {
 		hasher_feed_str(&h, "member", path_basename(members[i]));
@@ -551,7 +552,7 @@ Result cache_archive(
 		.subdir	  = "archives",
 		.out_name = archive_name,
 		.key	  = hasher_hex(a, &h),
-		.command  = "ar rcs",
+		.command  = rnstr_sprintf(a, "%s rcs", scope->ar ? scope->ar : "ar"),
 		.operands = quote_paths(a, members, objects->count),
 	};
 	return publish_artifact(a, scope, &pub, out_path, out);

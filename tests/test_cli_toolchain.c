@@ -484,3 +484,169 @@ TEST(CliToolchain, run_refuses_a_compiler_only_toolchain_whose_compiler_targets_
 	ASSERT_NE(out.exit_code, 0);
 	ASSERT_STR_CONTAINS(out.stderr_str, "wasm32-unknown-wasi");
 }
+
+/* ─── archiver and target OS ─── */
+
+// A Library `plug` of the given type and an app that uses it, built with the
+// logging compiler under a Toolchain `t` made of `fields`.
+static LoggingCc write_lib_app(const char *dir, const char *type, const char *fields)
+{
+	LoggingCc w = logging_cc(dir);
+	arena_scratch(a, 2048);
+	write_test_file(dir, "plug.c", "int plug(void) { return 3; }\n");
+	write_test_file(dir, "main.c", "int plug(void);\nint main(void) { return plug() - 3; }\n");
+	write_test_file(
+		dir, "project.nour",
+		rnstr_sprintf(
+			&a,
+			"Toolchain t = { %s };\n"
+			"Library plug = { .type = %s, .sources = { \"plug.c\" } };\n"
+			"Executable app = { .root = \"main.c\", .deps = { &plug } };\n"
+			"Project P = { .cc = \"%s\", .targets = { &plug, &app } };\n",
+			fields, type, w.cc
+		)
+	);
+	return w;
+}
+
+static bool log_has(const char *path, const char *needle)
+{
+	FILE *f = fopen(path, "r");
+	if (!f) {
+		return false;
+	}
+	char line[4096];
+	bool found = false;
+	while (!found && fgets(line, sizeof(line), f)) {
+		found = strstr(line, needle) != NULL;
+	}
+	fclose(f);
+	return found;
+}
+
+// Toolchain fields for the target `triple`, built by the logging compiler: it is not
+// clang, so no --target reaches the host compiler, whatever the triple says.
+static const char *fields_for(Arena *a, const LoggingCc *w, const char *triple)
+{
+	return rnstr_sprintf(a, ".cc = \"%s\", .target = \"%s\"", w->cc, triple);
+}
+
+TEST(CliToolchain, the_toolchains_archiver_makes_static_libraries)
+{
+	TMPDIR_AUTO(td);
+	LoggingCc ar = logging_ar(td.path);
+	LoggingCc w = logging_cc(td.path);
+	arena_scratch(a, 1024);
+	write_lib_app(
+		td.path, "STATIC",
+		rnstr_sprintf(&a, "%s, .ar = \"%s\"", fields_for(&a, &w, host_triple(&a)), ar.cc)
+	);
+
+	CliOutput out;
+	ASSERT_TRUE(run_cli(td.path, "build --toolchain t", &out));
+	ASSERT_EQ(out.exit_code, 0);
+	ASSERT_TRUE(log_has(ar.log, "rcs"));
+	ASSERT_TRUE(log_has(ar.log, "plug"));
+}
+
+TEST(CliToolchain, a_missing_archiver_fails_before_any_compile_naming_both)
+{
+	TMPDIR_AUTO(td);
+	LoggingCc w = logging_cc(td.path);
+	arena_scratch(a, 1024);
+	write_lib_app(
+		td.path, "STATIC",
+		rnstr_sprintf(&a, "%s, .ar = \"no-such-cross-ar\"", fields_for(&a, &w, "x86_64-linux-gnu"))
+	);
+
+	CliOutput out;
+	ASSERT_TRUE(run_cli(td.path, "build --toolchain t", &out));
+	ASSERT_NE(out.exit_code, 0);
+	ASSERT_STR_CONTAINS(out.stderr_str, "no-such-cross-ar");
+	ASSERT_STR_CONTAINS(out.stderr_str, "'t'");
+	ASSERT_EQ(cc_calls(&w).compiles, 0);
+}
+
+TEST(CliToolchain, a_windows_target_names_executables_with_exe)
+{
+	TMPDIR_AUTO(td);
+	LoggingCc w = logging_cc(td.path);
+	arena_scratch(a, 2048);
+	write_lib_app(td.path, "STATIC", fields_for(&a, &w, "x86_64-w64-mingw32"));
+
+	CliOutput out;
+	ASSERT_TRUE(run_cli(td.path, "build --toolchain t", &out));
+	ASSERT_EQ(out.exit_code, 0);
+	ASSERT_TRUE(fs_file_exists(rnstr_path(&a, td.path, "build/t/debug/app.exe", NULL)));
+	ASSERT_FALSE(fs_file_exists(rnstr_path(&a, td.path, "build/t/debug/app", NULL)));
+}
+
+TEST(CliToolchain, a_shared_library_for_windows_is_an_error_before_any_compile)
+{
+	TMPDIR_AUTO(td);
+	LoggingCc w = logging_cc(td.path);
+	arena_scratch(a, 2048);
+	write_lib_app(td.path, "SHARED", fields_for(&a, &w, "x86_64-w64-mingw32"));
+
+	CliOutput out;
+	ASSERT_TRUE(run_cli(td.path, "build --toolchain t", &out));
+	ASSERT_NE(out.exit_code, 0);
+	ASSERT_STR_CONTAINS(out.stderr_str, "plug");
+	ASSERT_STR_CONTAINS(out.stderr_str, "Windows");
+	ASSERT_EQ(cc_calls(&w).compiles, 0);
+}
+
+TEST(CliToolchain, a_linux_target_names_shared_libraries_so_with_no_install_name)
+{
+	TMPDIR_AUTO(td);
+	LoggingCc w = logging_cc(td.path);
+	arena_scratch(a, 2048);
+	write_lib_app(td.path, "SHARED", fields_for(&a, &w, "x86_64-linux-gnu"));
+
+	CliOutput out;
+	ASSERT_TRUE(run_cli(td.path, "build --toolchain t", &out));
+	ASSERT_EQ(out.exit_code, 0);
+	ASSERT_TRUE(fs_file_exists(rnstr_path(&a, td.path, "build/t/debug/libplug.so", NULL)));
+	ASSERT_FALSE(log_has(w.log, "-install_name"));
+	ASSERT_TRUE(log_has(w.log, "$ORIGIN"));
+}
+
+TEST(CliToolchain, a_macos_target_names_shared_libraries_dylib_with_an_install_name)
+{
+	TMPDIR_AUTO(td);
+	LoggingCc w = logging_cc(td.path);
+	arena_scratch(a, 2048);
+	write_lib_app(td.path, "SHARED", fields_for(&a, &w, "x86_64-apple-macos11"));
+
+	// Whether the host linker takes it is not the point: the commands are.
+	CliOutput out;
+	ASSERT_TRUE(run_cli(td.path, "build --toolchain t", &out));
+	ASSERT_TRUE(log_has(w.log, "-install_name"));
+	ASSERT_TRUE(log_has(w.log, "libplug.dylib"));
+}
+
+TEST(CliToolchain, a_compiler_only_toolchain_takes_its_target_os_from_the_compiler)
+{
+	TMPDIR_AUTO(td);
+	write_test_file(td.path, "src/main.c", "int main(void) { return 0; }\n");
+	write_test_script(
+		td.path, "mingw-cc.sh",
+		"#!/bin/sh\n[ \"$1\" = -dumpmachine ] && { echo x86_64-w64-mingw32; exit 0; }\nexec cc \"$@\"\n"
+	);
+	arena_scratch(a, 2048);
+	write_test_file(
+		td.path, "project.nour",
+		rnstr_sprintf(
+			&a,
+			"Toolchain win = { .cc = \"%s/mingw-cc.sh\" };\n"
+			"Executable app = { .sources = { \"src/main.c\" } };\n"
+			"Project P = { .targets = { &app } };\n",
+			td.path
+		)
+	);
+
+	CliOutput out;
+	ASSERT_TRUE(run_cli(td.path, "build --toolchain win", &out));
+	ASSERT_EQ(out.exit_code, 0);
+	ASSERT_TRUE(fs_file_exists(rnstr_path(&a, td.path, "build/win/debug/app.exe", NULL)));
+}

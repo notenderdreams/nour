@@ -141,15 +141,12 @@ static Result sweep_temporaries(Arena *a, const char *dir, usize depth, usize *r
 	return Ok(NULL);
 }
 
-// Whether `dir` is one target's cache, as opposed to a folder of them.
-static bool is_target_cache(Arena *a, const char *dir)
+// Whether `dir` is one target's cache, named <kind>-<target> by cache_target_dir.
+static bool is_target_cache(const char *dir)
 {
-	for (usize s = 0; s < sizeof(SUBDIRS) / sizeof(SUBDIRS[0]); ++s) {
-		if (fs_dir_exists(rnstr_path(a, dir, SUBDIRS[s], NULL))) {
-			return true;
-		}
-	}
-	return false;
+	const char *name = path_basename(dir);
+	return strncmp(name, "exe-", 4) == 0 || strncmp(name, "lib-", 4) == 0 ||
+		   strncmp(name, "test-", 5) == 0;
 }
 
 /* The targets' caches below `dir`: <profile>/<target> for this machine and
@@ -164,7 +161,7 @@ static Result gc_caches(Arena *a, const char *dir, usize depth, usize *removed)
 		if (!fs_dir_exists(path)) {
 			continue;
 		}
-		if (is_target_cache(a, path)) {
+		if (is_target_cache(path)) {
 			Try(gc_target(a, path, removed));
 		} else if (depth > 0) {
 			Try(gc_caches(a, path, depth - 1, removed));

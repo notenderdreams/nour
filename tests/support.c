@@ -43,6 +43,17 @@ void write_test_script(const char *dir, const char *relpath, const char *content
 		abort();
 }
 
+LoggingCc logging_ar(const char *dir)
+{
+	LoggingCc w;
+	snprintf(w.cc, sizeof(w.cc), "%s/logar.sh", dir);
+	snprintf(w.log, sizeof(w.log), "%s/ar.log", dir);
+	char script[1200];
+	snprintf(script, sizeof(script), "#!/bin/sh\necho \"$*\" >> \"%s\"\nexec ar \"$@\"\n", w.log);
+	write_test_script(dir, "logar.sh", script);
+	return w;
+}
+
 LoggingCc logging_cc(const char *dir)
 {
 	LoggingCc w;
