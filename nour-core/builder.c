@@ -296,6 +296,16 @@ static bool compiler_triple(Arena *a, const char *cc, const char **out)
 	return *out != NULL;
 }
 
+// The CPU of a triple, by one name each.
+static const char *triple_cpu(Arena *a, const char *triple)
+{
+	const char *cpu = rnstr_sv_dup(a, sv_new(triple, strcspn(triple, "-")));
+	if (strcmp(cpu, "amd64") == 0) {
+		return "x86_64";
+	}
+	return strcmp(cpu, "arm64") == 0 ? "aarch64" : cpu;
+}
+
 static TargetOs host_os(void)
 {
 #if defined(__APPLE__)
@@ -595,12 +605,51 @@ static const char **target_system(const Target *t)
 	}
 }
 
+/* The triple `tc` builds for when that is another OS or CPU than this machine's,
+ * else NULL, also when it cannot be told. */
+static const char *foreign_triple(Arena *a, const Project *proj, const Toolchain *tc)
+{
+	// A compiler alone, such as a gcc cross compiler, knows its own machine.
+	const char *triple = tc->target;
+	if (!triple) {
+		const char *cc = tc->cc ? tc->cc : (proj->cc && proj->cc[0]) ? proj->cc : "cc";
+		compiler_triple(a, cc, &triple);
+	}
+	if (!triple) {
+		return NULL;
+	}
+#if defined(__x86_64__)
+	const char *host_cpu = "x86_64";
+#elif defined(__aarch64__)
+	const char *host_cpu = "aarch64";
+#else
+	const char *host_cpu = "";
+#endif
+	bool here = strcmp(triple_cpu(a, triple), host_cpu) == 0 && triple_os(triple) == host_os();
+	return here ? NULL : triple;
+}
+
+/* Whether pkg-config would answer a cross build with this machine's libraries:
+ * no sysroot to answer from, and none the user pointed it at. */
+static bool answers_for_host(const BuildEnv *env)
+{
+	const char *chosen = getenv("PKG_CONFIG");
+	if (!env->tc || env->tc->sysroot || (chosen && chosen[0]) || getenv("PKG_CONFIG_LIBDIR")) {
+		return false;
+	}
+	arena_scratch(a, 1024);
+	return foreign_triple(&a, env->proj, env->tc) != NULL;
+}
+
 /* Asks pkg-config about every module `targets` name, so a missing library
  * fails the build before anything compiles. The answers are kept in env->system. */
 static Result resolve_system(const BuildEnv *env, Target *const *targets, usize count)
 {
 	for (usize i = 0; i < count; ++i) {
 		for (const char **m = target_system(targets[i]); m && *m; ++m) {
+			if (answers_for_host(env)) {
+				return Err(ERR_TOOLCHAIN_HOST_LIBS, targets[i]->name, *m, env->toolchain);
+			}
 			const SystemLib *lib = NULL;
 			Try(deps_system_lib(env->system, targets[i]->name, *m, &lib));
 		}
@@ -1457,16 +1506,6 @@ static Result check_profile(Arena *a, const Project *proj, const BuildEnv *env)
 	return Err(ERR_UNKNOWN_PROFILE, env->profile, strbuf_finish(a));
 }
 
-// The CPU of a triple, or of this machine, by one name each.
-static const char *triple_cpu(Arena *a, const char *triple)
-{
-	const char *cpu = rnstr_sv_dup(a, sv_new(triple, strcspn(triple, "-")));
-	if (strcmp(cpu, "amd64") == 0) {
-		return "x86_64";
-	}
-	return strcmp(cpu, "arm64") == 0 ? "aarch64" : cpu;
-}
-
 Result build_check_runnable(const Project *proj)
 {
 	const Toolchain *tc = NULL;
@@ -1480,23 +1519,8 @@ Result build_check_runnable(const Project *proj)
 		return Ok(NULL);
 	}
 	arena_scratch(a, 1024);
-	// A compiler alone, such as a gcc cross compiler, knows its own machine.
-	const char *triple = tc->target;
+	const char *triple = foreign_triple(&a, proj, tc);
 	if (!triple) {
-		const char *cc = tc->cc ? tc->cc : (proj->cc && proj->cc[0]) ? proj->cc : "cc";
-		compiler_triple(&a, cc, &triple);
-	}
-	if (!triple) {
-		return Ok(NULL); // cannot tell: assume it builds for this machine
-	}
-#if defined(__x86_64__)
-	const char *host_cpu = "x86_64";
-#elif defined(__aarch64__)
-	const char *host_cpu = "aarch64";
-#else
-	const char *host_cpu = "";
-#endif
-	if (strcmp(triple_cpu(&a, triple), host_cpu) == 0 && triple_os(triple) == host_os()) {
 		return Ok(NULL);
 	}
 	return Err(ERR_TOOLCHAIN_NOT_RUNNABLE, tc->name, triple);

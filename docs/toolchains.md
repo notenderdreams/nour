@@ -128,8 +128,9 @@ With a `.sysroot`, pkg-config is asked about `.system` libraries with
 `PKG_CONFIG_LIBDIR=<sysroot>/usr/lib/pkgconfig:<sysroot>/usr/share/pkgconfig`.
 Either variable that you set yourself is kept.
 
-Without a `.sysroot`, pkg-config answers for this machine. Do not use `.system`
-libraries in such a cross build unless you point pkg-config at the target's.
+Without a `.sysroot`, pkg-config would answer with this machine's libraries. So
+for another OS or CPU, a target with `.system` libraries stops before compiling,
+unless you set `PKG_CONFIG` or `PKG_CONFIG_LIBDIR` to answer for the target.
 
 A multiarch sysroot keeps `.pc` files in `usr/lib/<triple>/pkgconfig`: set
 `PKG_CONFIG_LIBDIR` yourself for it. A `PKG_CONFIG_PATH` in your environment is
