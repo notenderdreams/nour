@@ -68,6 +68,13 @@ LoggingCc logging_cc(const char *dir)
 		"if [ \"$1\" = --version ]; then cat \"%s/ccver\"; exit 0; fi\n"
 		"echo \"$*\" >> \"%s\"\n"
 		"[ -n \"$NOUR_TEST_SLEEP\" ] && sleep \"$NOUR_TEST_SLEEP\"\n"
+		// A toolchain's --target is for the log only: the host's cc may be gcc,
+		// which rejects it.
+		"n=$#\n"
+		"while [ $n -gt 0 ]; do\n"
+		"  a=$1; shift; n=$((n-1))\n"
+		"  case $a in --target=*) ;; *) set -- \"$@\" \"$a\" ;; esac\n"
+		"done\n"
 		"cc \"$@\" || exit 1\n"
 		// Hooks for failure tests, active only while the variables are set.
 		"case \" $* \" in *\" -c \"*)\n"

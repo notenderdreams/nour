@@ -374,6 +374,7 @@ TEST(CliToolchain, gc_collects_a_toolchains_stale_entries_and_keeps_its_live_one
 TEST(CliToolchain, clean_finds_the_toolchain_under_a_custom_build_dir)
 {
 	TMPDIR_AUTO(td);
+	LoggingCc w = logging_cc(td.path);
 	arena_scratch(a, 2048);
 	write_test_file(td.path, "src/main.c", "int main(void) { return 0; }\n");
 	write_test_file(
@@ -382,8 +383,8 @@ TEST(CliToolchain, clean_finds_the_toolchain_under_a_custom_build_dir)
 			&a,
 			"Toolchain pi = { .target = \"%s\" };\n"
 			"Executable app = { .sources = { \"src/main.c\" } };\n"
-			"Project P = { .build_dir = \"out\", .targets = { &app } };\n",
-			host_triple(&a)
+			"Project P = { .cc = \"%s\", .build_dir = \"out\", .targets = { &app } };\n",
+			host_triple(&a), w.cc
 		)
 	);
 
@@ -711,6 +712,7 @@ TEST(CliToolchain, a_clang_under_another_name_still_gets_the_target)
 TEST(CliToolchain, a_tracked_action_runs_again_for_another_toolchain)
 {
 	TMPDIR_AUTO(td);
+	LoggingCc w = logging_cc(td.path);
 	arena_scratch(a, 2048);
 	write_test_file(td.path, "main.c", "int main(void) { return 0; }\n");
 	write_test_file(td.path, "VERSION", "1\n");
@@ -722,8 +724,8 @@ TEST(CliToolchain, a_tracked_action_runs_again_for_another_toolchain)
 			"Action stamp = script(needs: \"VERSION\", makes: \"made\") {\n"
 			"\techo run >> marker\n\ttouch made\n};\n"
 			"Executable app = { .root = \"main.c\", .after = { &stamp } };\n"
-			"Project P = { .targets = { &app } };\n",
-			host_triple(&a)
+			"Project P = { .cc = \"%s\", .targets = { &app } };\n",
+			host_triple(&a), w.cc
 		)
 	);
 
