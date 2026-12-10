@@ -107,6 +107,7 @@ typedef enum {
 	ERR_TOOLCHAIN_AR_NOT_FOUND,
 	ERR_TOOLCHAIN_WINDOWS_SHARED,
 	ERR_CLEAN_PROFILE,
+	ERR_TOOLCHAIN_HOST_LIBS,
 	ERR_GIT_FROM_MODS,
 	ERR_MAX,
 } ErrorCode;
@@ -221,6 +222,10 @@ __attribute__((unused)) static const char *const messages[] = {
 	[ERR_TOOLCHAIN_NOT_RUNNABLE] =
 		"Toolchain '%s' builds for '%s', which this machine cannot run; use 'nour build'",
 	[ERR_TOOLCHAIN_AR_NOT_FOUND] = "Toolchain '%s': the archiver '%s' is not on PATH",
+	[ERR_TOOLCHAIN_HOST_LIBS] =
+		"target '%s' needs system library '%s', but Toolchain '%s' builds for another machine and "
+		"has no sysroot: set .sysroot, or point PKG_CONFIG or PKG_CONFIG_LIBDIR at the target's "
+		"libraries",
 	[ERR_CLEAN_PROFILE] = "'%s' holds a profile's builds, not a Toolchain's: nothing removed",
 	[ERR_TOOLCHAIN_WINDOWS_SHARED] =
 		"Library '%s': Toolchain '%s' builds for Windows, which has no shared libraries in Nour",

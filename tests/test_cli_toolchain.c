@@ -796,3 +796,78 @@ TEST(CliToolchain, a_wrong_path_to_a_tool_fails_before_any_compile)
 	ASSERT_STR_CONTAINS(out.stderr_str, "/no/such/ar");
 	ASSERT_EQ(cc_calls(&w).compiles, 0);
 }
+
+/* ─── system libraries in a cross build ─── */
+
+// An app that names the system library `greet`, with a Toolchain `t` for `triple` and no sysroot.
+static LoggingCc write_system_app(const char *dir, const char *triple)
+{
+	LoggingCc w = logging_cc(dir);
+	arena_scratch(a, 2048);
+	write_test_file(dir, "src/main.c", "int main(void) { return 0; }\n");
+	write_test_file(
+		dir, "project.nour",
+		rnstr_sprintf(
+			&a,
+			"Toolchain t = { .target = \"%s\" };\n"
+			"Executable app = { .sources = { \"src/main.c\" }, .system = { \"greet\" } };\n"
+			"Project P = { .cc = \"%s\", .targets = { &app } };\n",
+			triple, w.cc
+		)
+	);
+	// What the person running the tests has set must not decide them.
+	unsetenv("PKG_CONFIG");
+	unsetenv("PKG_CONFIG_LIBDIR");
+	return w;
+}
+
+TEST(CliToolchain, a_system_library_without_a_sysroot_stops_a_cross_build)
+{
+	TMPDIR_AUTO(td);
+	LoggingCc w = write_system_app(td.path, "wasm32-unknown-wasi");
+
+	CliOutput out;
+	ASSERT_TRUE(run_cli(td.path, "build --toolchain t", &out));
+	ASSERT_NE(out.exit_code, 0);
+	ASSERT_STR_CONTAINS(out.stderr_str, "'greet'");
+	ASSERT_STR_CONTAINS(out.stderr_str, "Toolchain 't' builds for another machine");
+	ASSERT_STR_CONTAINS(out.stderr_str, ".sysroot");
+	ASSERT_EQ(cc_calls(&w).compiles, 0);
+}
+
+TEST(CliToolchain, a_cross_build_trusts_a_pkg_config_the_user_chose)
+{
+	TMPDIR_AUTO(td);
+	write_system_app(td.path, "wasm32-unknown-wasi");
+	FakePkgConfig p = fake_pkg_config(td.path);
+	fake_pkg_module(&p, "greet", "", "");
+
+	CliOutput out;
+	ASSERT_TRUE(run_cli_pkg(td.path, p.path, "build --toolchain t", &out));
+	ASSERT_EQ(out.exit_code, 0);
+}
+
+TEST(CliToolchain, a_cross_build_trusts_a_pkg_config_libdir_the_user_chose)
+{
+	TMPDIR_AUTO(td);
+	write_system_app(td.path, "wasm32-unknown-wasi");
+
+	setenv("PKG_CONFIG_LIBDIR", td.path, 1);
+	CliOutput out;
+	bool ran = run_cli(td.path, "build --toolchain t", &out);
+	unsetenv("PKG_CONFIG_LIBDIR");
+	ASSERT_TRUE(ran);
+	// pkg-config is asked, and answers for that directory: it holds no greet.
+	ASSERT_NULL(strstr(out.stderr_str, "another machine"));
+}
+
+TEST(CliToolchain, a_toolchain_for_this_machine_may_use_its_system_libraries)
+{
+	TMPDIR_AUTO(td);
+	arena_scratch(a, 256);
+	write_system_app(td.path, host_triple(&a));
+
+	CliOutput out;
+	ASSERT_TRUE(run_cli(td.path, "build --toolchain t", &out));
+	ASSERT_NULL(strstr(out.stderr_str, "another machine"));
+}
