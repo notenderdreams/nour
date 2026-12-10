@@ -371,6 +371,19 @@ static void add_unique(const char **list, usize *count, const char **items)
 	}
 }
 
+/* Appends linker words, leaving out only a repeated -l or -L, which stands alone.
+ * A word of a pair, such as -framework or -Xlinker, repeats and must stay. */
+static void add_ldflags(const char **list, usize *count, const char **words)
+{
+	for (const char **it = words; it && *it; ++it) {
+		const char *w = *it;
+		bool alone = w[0] == '-' && (w[1] == 'l' || w[1] == 'L') && w[2];
+		if (!alone || !str_list_contains(list, *count, w)) {
+			list[(*count)++] = w;
+		}
+	}
+}
+
 static usize count_cstr_list(const char **list)
 {
 	usize n = 0;
@@ -459,13 +472,7 @@ Result deps_collect_transitive(
 					}
 				}
 			}
-			if (lib->ldflags) {
-				for (const char **ld = lib->ldflags; *ld; ++ld) {
-					if (!str_list_contains(out_trans->ldflags, out_trans->num_ldflags, *ld)) {
-						out_trans->ldflags[out_trans->num_ldflags++] = *ld;
-					}
-				}
-			}
+			add_ldflags(out_trans->ldflags, &out_trans->num_ldflags, lib->ldflags);
 			add_unique(out_trans->system, &out_trans->num_system, lib->system);
 			LibLink link = deps_lib_link(lib);
 			if (link == LIB_LINK_STATIC) {
@@ -479,7 +486,7 @@ Result deps_collect_transitive(
 			}
 		} else if (t->kind == T_EXECUTABLE) {
 			const Executable *exe = (const Executable *)t;
-			add_unique(out_trans->ldflags, &out_trans->num_ldflags, exe->ldflags);
+			add_ldflags(out_trans->ldflags, &out_trans->num_ldflags, exe->ldflags);
 			if (is_tested_exe(target, t)) {
 				add_unique(out_trans->public_includes, &out_trans->num_includes, exe->includes);
 				add_unique(out_trans->public_defines, &out_trans->num_defines, exe->defines);

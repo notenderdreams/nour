@@ -77,12 +77,12 @@ Toolchain pi = {
 ```
 
 `zig cc --version`, which Nour runs to identify the compiler, leaves an empty
-`a.o` in the directory `nour` runs in.
+`a.o` in the project directory.
 
 ## Flags
 
 Flags are passed as written. A path inside one, such as the linker script above,
-is read from the directory `nour` runs in.
+is read from the project directory.
 
 ## Commands
 

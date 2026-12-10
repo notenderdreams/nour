@@ -159,7 +159,7 @@ static Result collect_glob(
 	StrList *src_list
 ) {
 	glob_t g;
-	if (glob(rnstr_path(a, project_dir, src, NULL), 0, NULL, &g)) {
+	if (glob(rnstr_path(a, fs_glob_escape(a, project_dir), src, NULL), 0, NULL, &g)) {
 		return Err(no_match, owner, src);
 	}
 	defer(globfree, &g);
@@ -1647,7 +1647,7 @@ static Result check_toolchain(Arena *a, const Project *proj, const BuildEnv *env
  * cache lock and the identified compiler. `abs_dir` holds the directory. */
 static Result begin_build(
 	Arena *a, const Project *proj, const char *project_dir, const char *profile,
-	char abs_dir[PATH_MAX], CacheLock *lock, BuildEnv *env
+	char abs_dir[PATH_MAX], CacheLock *lock, BuildEnv *env, FsHome *home
 ) {
 	// Profiles label directories and shell commands — forbid anything
 	// that could inject into either.
@@ -1660,6 +1660,9 @@ static Result begin_build(
 	if (!realpath(project_dir, abs_dir)) {
 		snprintf(abs_dir, PATH_MAX, "%s", project_dir);
 	}
+	// A relative path in a flag or a compiler's name means one in the project,
+	// wherever `nour` was started from.
+	Try(fs_enter_dir(abs_dir, home));
 
 	build_env_init(env, proj, abs_dir, profile, NULL);
 	Try(check_profile(a, proj, env));
@@ -1745,7 +1748,8 @@ Result build_target(
 	char abs_dir[PATH_MAX];
 	CacheLock lock __attribute__((cleanup(cache_unlock))) = CACHE_LOCK_NONE;
 	BuildEnv env;
-	Try(begin_build(&a, proj, project_dir, profile, abs_dir, &lock, &env));
+	FsHome home __attribute__((cleanup(fs_leave_dir))) = {0};
+	Try(begin_build(&a, proj, project_dir, profile, abs_dir, &lock, &env, &home));
 	SystemLibs system = {
 		.arena	  = &a,
 		.work_dir = rnstr_path(&a, abs_dir, ".nour", NULL),
@@ -1785,7 +1789,8 @@ Result build_tests(
 	char abs_dir[PATH_MAX];
 	CacheLock lock __attribute__((cleanup(cache_unlock))) = CACHE_LOCK_NONE;
 	BuildEnv env;
-	Try(begin_build(&a, proj, project_dir, profile, abs_dir, &lock, &env));
+	FsHome home __attribute__((cleanup(fs_leave_dir))) = {0};
+	Try(begin_build(&a, proj, project_dir, profile, abs_dir, &lock, &env, &home));
 	SystemLibs system = {
 		.arena	  = &a,
 		.work_dir = rnstr_path(&a, abs_dir, ".nour", NULL),

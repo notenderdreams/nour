@@ -1875,3 +1875,70 @@ TEST(CLI, init_keeps_the_files_already_there)
 	ASSERT_STR_EQ(text, "secrets.txt\n");
 	ASSERT_TRUE(fs_file_exists(rnstr_path(&a, td.path, "project.nour", NULL)));
 }
+
+TEST(CLI, linker_flags_that_repeat_a_word_reach_a_dependents_link_whole)
+{
+	TMPDIR_AUTO(td);
+	LoggingCc w = logging_cc(td.path);
+	write_test_file(td.path, "a.c", "int a(void) { return 0; }\n");
+	write_test_file(td.path, "b.c", "int b(void) { return 0; }\n");
+	write_test_file(td.path, "main.c", "int main(void) { return 0; }\n");
+	arena_scratch(a, 4096);
+	write_test_file(
+		td.path, "project.nour",
+		rnstr_sprintf(
+			&a,
+			"Library one = { .sources = { \"a.c\" }, .ldflags = { \"-lm\",\n"
+			"    \"-Xlinker\", \"-rpath\", \"-Xlinker\", \"/one\",\n"
+			"    \"-Xlinker\", \"-rpath\", \"-Xlinker\", \"/two\" } };\n"
+			"Library two = { .sources = { \"b.c\" }, .ldflags = { \"-lm\" } };\n"
+			"Executable app = { .root = \"main.c\", .deps = { &one, &two } };\n"
+			"Project P = { .cc = \"%s\", .targets = { &one, &two, &app } };\n",
+			w.cc
+		)
+	);
+
+	CliOutput out;
+	ASSERT_TRUE(run_cli(td.path, "build", &out));
+	ASSERT_EQ(out.exit_code, 0);
+	CcCalls calls = cc_calls(&w);
+	const char *link = calls.link;
+	ASSERT_STR_CONTAINS(link, "-Xlinker -rpath -Xlinker /one -Xlinker -rpath -Xlinker /two");
+	// A library both name is still passed once.
+	const char *first = strstr(link, "-lm");
+	ASSERT_TRUE(first != NULL);
+	ASSERT_NULL(strstr(first + 1, "-lm"));
+}
+
+TEST(CLI, relative_flags_are_read_from_the_project_with_dash_C)
+{
+	TMPDIR_AUTO(td);
+	write_test_file(td.path, "proj/vendor/include/v.h", "#define V 0\n");
+	write_test_file(td.path, "proj/main.c", "#include \"v.h\"\nint main(void) { return V; }\n");
+	write_test_file(
+		td.path, "proj/project.nour",
+		"Executable app = { .root = \"main.c\", .cflags = { \"-Ivendor/include\" } };\n"
+		"Project P = { .targets = { &app } };\n"
+	);
+
+	CliOutput out;
+	ASSERT_TRUE(run_cli(td.path, "build -C proj", &out));
+	ASSERT_EQ(out.exit_code, 0);
+	arena_scratch(a, 1024);
+	ASSERT_TRUE(fs_file_exists(rnstr_path(&a, td.path, "proj/build/debug/app", NULL)));
+}
+
+TEST(CLI, a_project_folder_with_glob_characters_finds_its_sources)
+{
+	TMPDIR_AUTO(td);
+	write_test_file(td.path, "app [old]/src/main.c", "int main(void) { return 0; }\n");
+	write_test_file(
+		td.path, "app [old]/project.nour",
+		"Executable app = { .sources = { \"src/*.c\" } };\nProject P = { .targets = { &app } };\n"
+	);
+
+	arena_scratch(a, 1024);
+	CliOutput out;
+	ASSERT_TRUE(run_cli(rnstr_path(&a, td.path, "app [old]", NULL), "build", &out));
+	ASSERT_EQ(out.exit_code, 0);
+}

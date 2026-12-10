@@ -474,3 +474,31 @@ TEST(CliGit, a_fetch_leaves_the_repository_in_git_dir_alone)
 	);
 	ASSERT_EQ(system(unmoved), 0);
 }
+
+TEST(CliGit, an_exe_placeholder_may_share_a_git_library_with_the_build)
+{
+	TMPDIR_AUTO(td);
+	char url[700];
+	git_hello(td.path, 7, url, sizeof(url));
+	write_test_file(td.path, "gen.c", "int main(void) { return 0; }\n");
+	write_test_file(td.path, "main.c", "int main(void) { return 0; }\n");
+	arena_scratch(a, 4096);
+	write_test_file(
+		td.path, "project.nour",
+		rnstr_sprintf(
+			&a,
+			"Git hello = git(\"%s\", \"main\");\n"
+			"Library hello_lib = { .from = &hello, .sources = { \"src/*.c\" },\n"
+			"    .public_includes = { \"include\" } };\n"
+			"Executable gen = { .root = \"gen.c\", .deps = { &hello_lib } };\n"
+			"Executable app = { .root = \"main.c\", .deps = { &hello_lib },\n"
+			"    .before = { script { {exe:gen} } } };\n"
+			"Project P = { .targets = { &hello_lib, &app, &gen } };\n",
+			url
+		)
+	);
+
+	CliOutput out;
+	ASSERT_TRUE(run_cli(td.path, "build", &out));
+	ASSERT_EQ(out.exit_code, 0);
+}
