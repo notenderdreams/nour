@@ -113,7 +113,7 @@ static Result build_graph(const Project *proj, Arena *a, DepGraph *out_graph)
 			DepNode *dep_node = find_node(out_graph, dep_t);
 			if (!dep_node) {
 				const char *dep_name = (dep_t && dep_t->name) ? dep_t->name : "unknown";
-				return Err(ERR_INVALID_DEP, node->target->name, dep_name);
+				return Err(ERR_INVALID_DEP, node->target->name, dep_name, dep_name);
 			}
 			node->deps[j] = dep_node;
 		}
@@ -268,7 +268,7 @@ Result deps_resolve_test(const Project *proj, const Test *test, Arena *a, DepPla
 		DepNode *dep_node = find_node(&graph, dep_t);
 		if (!dep_node) {
 			const char *dep_name = (dep_t && dep_t->name) ? dep_t->name : "unknown";
-			return Err(ERR_INVALID_DEP, test->name, dep_name);
+			return Err(ERR_INVALID_DEP, test->name, dep_name, dep_name);
 		}
 		Try(dfs_sort(dep_node, &vstack, order, &order_len, 1, a));
 	}

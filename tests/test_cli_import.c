@@ -39,7 +39,7 @@ static void publish_foo(const char *dir, char *url, usize cap)
 	git_publish(dir, "foo", "v1", url, cap);
 }
 
-// An app that imports `export` from `url` as `lib` and prints what `main_c` says.
+// An app that imports `export` from `url` as `dep` and prints what `main_c` says.
 static void write_import_app(const char *dir, const char *cc, const char *url, const char *export)
 {
 	arena_scratch(a, 4096);
@@ -48,9 +48,9 @@ static void write_import_app(const char *dir, const char *cc, const char *url, c
 		rnstr_sprintf(
 			&a,
 			"Git foo = git(\"%s\", \"v1\");\n"
-			"Library lib = import(foo, \"%s\");\n"
-			"Executable app = {\n    .root = \"main.c\",\n    .deps = { &lib },\n};\n"
-			"Project P = {\n    .cc = \"%s\",\n    .targets = { &lib, &app },\n};\n",
+			"Library dep = import(foo, \"%s\");\n"
+			"Executable app = {\n    .root = \"main.c\",\n    .deps = { &dep },\n};\n"
+			"Project P = {\n    .cc = \"%s\",\n    .targets = { &dep, &app },\n};\n",
 			url, export, cc
 		)
 	);
@@ -640,4 +640,138 @@ TEST(CliImport, an_import_takes_no_type)
 	ASSERT_TRUE(run_cli(td.path, "build", &out));
 	ASSERT_NE(out.exit_code, 0);
 	ASSERT_STR_CONTAINS(out.stderr_str, "takes no other fields");
+}
+
+TEST(CliImport, a_shared_library_imports_and_the_app_runs)
+{
+	TMPDIR_AUTO(td);
+	LoggingCc w = logging_cc(td.path);
+	char url[700];
+	repo_file(
+		td.path, "foo", "project.nour",
+		"Library core = {\n    .type = SHARED,\n    .sources = { \"core.c\" },\n"
+		"    .public_includes = { \".\" },\n    .public_defines = { \"FOO=1\" },\n};\n"
+		"Project foo = {\n    .targets = { &core },\n};\n"
+	);
+	repo_file(td.path, "foo", "core.h", "int core(void);\n");
+	repo_file(td.path, "foo", "core.c", "int core(void) { return 9; }\n");
+	git_publish(td.path, "foo", "v1", url, sizeof(url));
+	write_import_app(td.path, w.cc, url, "core");
+
+	CliOutput out;
+	ASSERT_TRUE(run_cli(td.path, "run", &out));
+	ASSERT_STR_CONTAINS(out.stdout_str, "core=9 define=1");
+	// Found through the rpath, so it runs without being started by nour.
+	ASSERT_EQ(run_built(td.path, "build/debug/app"), 0);
+}
+
+TEST(CliImport, a_prebuilt_library_imports)
+{
+	TMPDIR_AUTO(td);
+	LoggingCc w = logging_cc(td.path);
+	char url[700];
+	repo_file(
+		td.path, "foo", "project.nour",
+		"Library core = {\n    .path = \"lib/libcore.a\",\n"
+		"    .public_includes = { \"include\" },\n    .public_defines = { \"FOO=1\" },\n};\n"
+		"Project foo = {\n    .targets = { &core },\n};\n"
+	);
+	repo_file(td.path, "foo", "include/core.h", "int core(void);\n");
+	repo_file(td.path, "foo", "lib/core.c", "int core(void) { return 11; }\n");
+	ASSERT_TRUE(
+		run_sh("cd '%s/remote/foo/lib' && cc -c core.c && ar rcs libcore.a core.o", td.path)
+	);
+	git_publish(td.path, "foo", "v1", url, sizeof(url));
+	write_import_app(td.path, w.cc, url, "core");
+
+	CliOutput out;
+	ASSERT_TRUE(run_cli(td.path, "run", &out));
+	ASSERT_STR_CONTAINS(out.stdout_str, "core=11 define=1");
+	ASSERT_EQ(cc_calls(&w).compiles, 1u); // main.c alone
+}
+
+TEST(CliImport, what_their_library_builds_from_a_git_comes_along)
+{
+	TMPDIR_AUTO(td);
+	LoggingCc w = logging_cc(td.path);
+	char raw[700], url[700];
+	git_hello(td.path, 7, raw, sizeof(raw)); // no project.nour
+	arena_scratch(a, 4096);
+	repo_file(
+		td.path, "foo", "project.nour",
+		rnstr_sprintf(
+			&a,
+			"Git raw = git(\"%s\", \"v7\");\n"
+			"Library hello = {\n    .from = &raw,\n    .sources = { \"src/*.c\" },\n"
+			"    .public_includes = { \"include\" },\n};\n"
+			"Library core = {\n    .sources = { \"core.c\" },\n    .public_includes = { \".\" },\n"
+			"    .public_defines = { \"FOO=1\" },\n    .deps = { &hello },\n};\n"
+			"Project foo = {\n    .targets = { &hello, &core },\n    .exports = { &core },\n};\n",
+			raw
+		)
+	);
+	repo_file(td.path, "foo", "core.h", "int core(void);\n");
+	repo_file(
+		td.path, "foo", "core.c", "#include <hello.h>\nint core(void) { return 30 + hello(); }\n"
+	);
+	git_publish(td.path, "foo", "v1", url, sizeof(url));
+	write_import_app(td.path, w.cc, url, "core");
+
+	CliOutput out;
+	ASSERT_TRUE(run_cli(td.path, "run", &out));
+	ASSERT_STR_CONTAINS(out.stdout_str, "core=37 define=1");
+	ASSERT_STR_CONTAINS(lock_text(&a, td.path), "foo/raw ");
+}
+
+/* A fresh copy of the project, and one cleaned, build the commits nour.lock
+ * holds although every branch has moved on. */
+TEST(CliImport, the_lock_gives_a_fresh_copy_and_a_cleaned_one_the_same_code)
+{
+	TMPDIR_AUTO(td);
+	LoggingCc w = logging_cc(td.path);
+	char base[700], one[700], two[700];
+	publish_base(td.path, 3, "v1", base, sizeof(base));
+	publish_user_of_base(td.path, "one", base, "main", one, sizeof(one));
+	publish_user_of_base(td.path, "two", base, "main", two, sizeof(two));
+	write_two_users_app(td.path, w.cc, one, two, "");
+
+	CliOutput out;
+	ASSERT_TRUE(run_cli(td.path, "build", &out));
+	ASSERT_EQ(out.exit_code, 0);
+	publish_base(td.path, 5, "v2", base, sizeof(base));
+
+	ASSERT_TRUE(run_sh("cd '%s' && mkdir copy && cp project.nour main.c nour.lock copy/", td.path));
+	arena_scratch(a, 1024);
+	ASSERT_TRUE(run_cli(rnstr_path(&a, td.path, "copy", NULL), "run", &out));
+	ASSERT_STR_CONTAINS(out.stdout_str, "sum=6");
+
+	ASSERT_TRUE(run_cli(td.path, "clean", &out));
+	ASSERT_TRUE(run_cli(td.path, "run", &out));
+	ASSERT_STR_CONTAINS(out.stdout_str, "fetch one/z");
+	ASSERT_STR_CONTAINS(out.stdout_str, "sum=6");
+}
+
+TEST(CliImport, an_import_left_out_of_targets_says_to_add_it)
+{
+	TMPDIR_AUTO(td);
+	LoggingCc w = logging_cc(td.path);
+	char url[700];
+	publish_foo(td.path, url, sizeof(url));
+	arena_scratch(a, 2048);
+	write_test_file(
+		td.path, "project.nour",
+		rnstr_sprintf(
+			&a,
+			"Git foo = git(\"%s\", \"v1\");\nLibrary lib = import(foo, \"core\");\n"
+			"Executable app = {\n    .root = \"main.c\",\n    .deps = { &lib },\n};\n"
+			"Project P = {\n    .cc = \"%s\",\n    .targets = { &app },\n};\n",
+			url, w.cc
+		)
+	);
+	write_test_file(td.path, "main.c", "int main(void) { return 0; }\n");
+
+	CliOutput out;
+	ASSERT_TRUE(run_cli(td.path, "build", &out));
+	ASSERT_NE(out.exit_code, 0);
+	ASSERT_STR_CONTAINS(out.stderr_str, "add &lib to .targets");
 }

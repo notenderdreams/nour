@@ -83,10 +83,12 @@ TEST(Error, deps_resolution_errors)
 	ASSERT_STR_EQ(r1.error, "circular dependency detected: app -> core -> app");
 	result_free(&r1);
 
-	Result r2 = Err(ERR_INVALID_DEP, "app", "unknown");
+	Result r2 = Err(ERR_INVALID_DEP, "app", "log", "log");
 	ASSERT_FALSE(r2.ok);
 	ASSERT_TRUE(r2.error != NULL);
-	ASSERT_STR_EQ(r2.error, "target 'app' has invalid dependency 'unknown'");
+	ASSERT_STR_EQ(
+		r2.error, "target 'app' depends on 'log', which is not listed: add &log to .targets"
+	);
 	result_free(&r2);
 }
 
