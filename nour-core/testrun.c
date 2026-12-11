@@ -319,7 +319,9 @@ Result testrun(
 	bool filtered = opts->filter && opts->filter[0];
 	for (void **t = proj->tests; *t; ++t) {
 		const Test *test = *t;
-		if (test->data && !fs_dir_exists(rnstr_path(a, env.dir, test->data, NULL))) {
+		bool selected = !opts->test_name || !opts->test_name[0] ||
+						(test->name && strcmp(test->name, opts->test_name) == 0);
+		if (selected && test->data && !fs_dir_exists(rnstr_path(a, env.dir, test->data, NULL))) {
 			return Err(ERR_TEST_NO_DATA, test->name, test->data);
 		}
 	}

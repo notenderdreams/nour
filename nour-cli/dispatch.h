@@ -34,14 +34,14 @@ typedef struct Command Command;
 typedef struct CLI	   CLI;
 
 typedef struct {
-	Command	   *cmd;
-	CLI		   *cli;
-	const char *args[MAX_ARGS];
-	u32			n_args;
-	const char *forwarded_args[MAX_ARGS];
-	u32			n_forwarded;
-	i32			exit_code; // set by an action whose outcome is not just success or error
-	bool		unknown_command; // set by the fallback when it does not know its first argument
+	Command			  *cmd;
+	CLI				  *cli;
+	const char		  *args[MAX_ARGS];
+	u32				   n_args;
+	const char *const *forwarded_args; // the rest of argv after `--`, however long
+	u32				   n_forwarded;
+	i32				   exit_code; // set by an action whose outcome is not just success or error
+	bool unknown_command; // set by the fallback when it does not know its first argument
 } Context;
 
 struct Command {

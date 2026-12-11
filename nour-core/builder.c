@@ -736,7 +736,9 @@ static Result check_output_names(const BuildEnv *env, Target *const *targets, us
 			continue;
 		}
 		const Library *lib = (const Library *)targets[i];
-		if (deps_lib_link(lib) != LIB_LINK_SHARED) {
+		// Header-only libraries and prebuilt static ones put nothing there.
+		LibLink link = deps_lib_link(lib);
+		if (link == LIB_LINK_NONE || (link == LIB_LINK_STATIC && lib->path)) {
 			continue;
 		}
 		const char *name = lib_file_name(&a, env, lib);
@@ -1817,35 +1819,46 @@ Result build_tests(
 		Try(
 			gits_prepare(&a, proj, env.project_dir, plan->targets, plan->count, build_events, &gits)
 		);
-		Try(check_prebuilt(&env, plan->targets, plan->count));
-		Try(check_target_os(&env, plan->targets, plan->count));
-		Try(resolve_system(&env, plan->targets, plan->count));
 		tests[num_selected++] = (Target *)test;
-		Try(resolve_system(&env, &tests[num_selected - 1], 1));
 		num_deps += plan->count;
 	}
 	if (!num_selected) {
 		return Err(ERR_TARGET_NOT_FOUND, test_name, proj->name);
 	}
 
-	// The libraries of every selected test, each once and dependencies first: a
-	// library's dependencies come before it in its test's plan, so they are
-	// already listed when it is. A tested executable is not built: its code is
-	// compiled into the test binaries.
-	Target **order = arena_alloc(&a, (num_deps + num_selected) * sizeof(*order));
-	usize num_libs = 0;
+	// Everything the selected tests are made of, each once and dependencies first:
+	// a target's dependencies come before it in its test's plan, so they are
+	// already listed when it is.
+	Target **parts = arena_alloc(&a, (num_deps ? num_deps : 1) * sizeof(*parts));
+	usize num_parts = 0;
 	for (usize s = 0; s < num_selected; ++s) {
 		for (usize i = 0; i < plans[s].count; ++i) {
 			Target *t = plans[s].targets[i];
-			if (t->kind == T_LIBRARY && !targets_contain(order, num_libs, t)) {
-				order[num_libs++] = t;
+			if (t->kind != T_TEST && !targets_contain(parts, num_parts, t)) {
+				parts[num_parts++] = t;
 			}
+		}
+	}
+	// A tested executable is not built, but its sources go into the test binaries,
+	// so what makes them must run too.
+	ActionQueue actions = {0};
+	Try(run_before_actions(&a, &env, parts, num_parts, &actions));
+	for (usize s = 0; s < num_selected; ++s) {
+		Try(check_prebuilt(&env, plans[s].targets, plans[s].count));
+		Try(check_target_os(&env, plans[s].targets, plans[s].count));
+		Try(resolve_system(&env, plans[s].targets, plans[s].count));
+	}
+	Try(resolve_system(&env, tests, num_selected));
+
+	Target **order = arena_alloc(&a, (num_parts + num_selected) * sizeof(*order));
+	usize num_libs = 0;
+	for (usize i = 0; i < num_parts; ++i) {
+		if (parts[i]->kind == T_LIBRARY) {
+			order[num_libs++] = parts[i];
 		}
 	}
 	memcpy(order + num_libs, tests, num_selected * sizeof(*order));
 	usize count = num_libs + num_selected;
-	ActionQueue actions = {0};
-	Try(run_before_actions(&a, &env, order, num_libs, &actions));
 
 	PlannedTarget *planned = arena_alloc(&a, count * sizeof(*planned));
 	CompilePool pool = compile_pool();

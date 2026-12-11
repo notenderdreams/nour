@@ -349,9 +349,8 @@ parse_flags(Command *cmd, i32 argc, char **argv, i32 start, Context *ctx, ParseO
 
 		// Everything after `--` belongs to the program being run.
 		if (strcmp(arg, "--") == 0) {
-			while (++i < argc && ctx->n_forwarded < MAX_ARGS) {
-				ctx->forwarded_args[ctx->n_forwarded++] = argv[i];
-			}
+			ctx->forwarded_args = (const char *const *)&argv[i + 1];
+			ctx->n_forwarded = argc - i - 1;
 			break;
 		}
 

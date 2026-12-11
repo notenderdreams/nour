@@ -1118,3 +1118,68 @@ TEST(Actions, a_placeholder_stays_quoted_after_quotes_comments_and_heredocs)
 		marker(&a, td.path), rnstr_sprintf(&a, "[%s]\n%s\nit's a heredoc\n%s\n", app, app, app)
 	);
 }
+
+TEST(Actions, clean_removes_what_an_action_made_during_a_failed_test)
+{
+	TMPDIR_AUTO(td);
+	write_test_file(td.path, "v.c", "int v(void) { return 0; }\n");
+	write_test_file(td.path, "t.c", "this does not compile\n");
+	write_test_file(
+		td.path, "project.nour",
+		"Library vl = { .sources = { \"v.c\" },\n"
+		"    .before = { script(makes: \"made.txt\") { touch made.txt } } };\n"
+		"Test unit = { .sources = { \"t.c\" }, .deps = { &vl } };\n"
+		"Project P = { .targets = { &vl }, .tests = { &unit } };\n"
+	);
+
+	arena_scratch(a, 1024);
+	const char *made = rnstr_path(&a, td.path, "made.txt", NULL);
+	CliOutput	out;
+	ASSERT_TRUE(run_cli(td.path, "test", &out));
+	ASSERT_NE(out.exit_code, 0);
+	ASSERT_TRUE(fs_file_exists(made));
+	ASSERT_TRUE(run_cli(td.path, "clean", &out));
+	ASSERT_FALSE(fs_file_exists(made));
+}
+
+TEST(Actions, test_runs_the_before_actions_of_an_executable_it_tests)
+{
+	TMPDIR_AUTO(td);
+	write_test_file(td.path, "main.c", "int v(void);\nint main(void) { return v(); }\n");
+	write_test_file(
+		td.path, "t.c", "#include <nour/test.h>\nint v(void);\nTEST(a, b) { ASSERT_EQ(v(), 0); }\n"
+	);
+	write_test_file(
+		td.path, "project.nour",
+		"Action gen = script {\n\tmkdir -p gen\n\techo 'int v(void) { return 0; }' > gen/v.c\n};\n"
+		"Executable app = { .root = \"main.c\", .sources = { \"gen/*.c\" }, .before = { &gen } };\n"
+		"Test unit = { .sources = { \"t.c\" }, .deps = { &app } };\n"
+		"Project P = { .targets = { &app }, .tests = { &unit } };\n"
+	);
+
+	CliOutput out;
+	ASSERT_TRUE(run_cli(td.path, "test", &out));
+	ASSERT_EQ(out.exit_code, 0);
+}
+
+TEST(Actions, test_looks_for_a_prebuilt_library_after_the_before_actions)
+{
+	TMPDIR_AUTO(td);
+	write_test_file(td.path, "pre.c", "int pre(void) { return 0; }\n");
+	write_test_file(td.path, "w.c", "int pre(void);\nint w(void) { return pre(); }\n");
+	write_test_file(
+		td.path, "t.c", "#include <nour/test.h>\nint w(void);\nTEST(a, b) { ASSERT_EQ(w(), 0); }\n"
+	);
+	write_test_file(
+		td.path, "project.nour",
+		"Action make_pre = script {\n\tcc -c pre.c -o pre.o\n\tar rcs libpre.a pre.o\n};\n"
+		"Library pre = { .path = \"libpre.a\" };\n"
+		"Library wrap = { .sources = { \"w.c\" }, .deps = { &pre }, .before = { &make_pre } };\n"
+		"Test unit = { .sources = { \"t.c\" }, .deps = { &wrap } };\n"
+		"Project P = { .targets = { &pre, &wrap }, .tests = { &unit } };\n"
+	);
+
+	CliOutput out;
+	ASSERT_TRUE(run_cli(td.path, "test", &out));
+	ASSERT_EQ(out.exit_code, 0);
+}
