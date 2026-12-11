@@ -607,9 +607,10 @@ static Result check_prebuilt(const BuildEnv *env, Target *const *targets, usize 
 
 /* ─── Linking ─── */
 
-static const char *lib_archive_prefix(const char *name)
+// `libfoo` already carries the prefix; `lib` alone is a name like any other.
+static bool has_lib_prefix(const char *name)
 {
-	return (strncmp(name, "lib", 3) == 0) ? "" : "lib";
+	return strncmp(name, "lib", 3) == 0 && name[3];
 }
 
 /* The host keeps its own names; a toolchain names shared libraries as its
@@ -620,7 +621,7 @@ static const char *lib_file_name(Arena *a, const BuildEnv *env, const Library *l
 	if (l->type != STATIC) {
 		ext = (env->toolchain && env->os == OS_MACOS) ? ".dylib" : ".so";
 	}
-	return rnstr_sprintf(a, "%s%s%s", lib_archive_prefix(l->name), l->name, ext);
+	return rnstr_sprintf(a, "%s%s%s", has_lib_prefix(l->name) ? "" : "lib", l->name, ext);
 }
 
 // An executable's file name: Windows programs end in .exe.
@@ -670,7 +671,7 @@ static Result append_dep_linkargs(Arena *a, const BuildEnv *env, const DepTransi
 				continue;
 			}
 			const char *name = l->name;
-			strbuf_printf(a, " -l%s", (strncmp(name, "lib", 3) == 0) ? name + 3 : name);
+			strbuf_printf(a, " -l%s", has_lib_prefix(name) ? name + 3 : name);
 		}
 		// $ORIGIN serves copies of the outputs. Run through the output symlink it
 		// resolves into the store, so the output directory is listed too.

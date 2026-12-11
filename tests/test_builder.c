@@ -879,6 +879,29 @@ TEST(Builder, build_executable_with_shared_library_dep)
 	ASSERT_EQ(system(bin_path), 0);
 }
 
+// "lib" is the whole name, not a prefix: stripping it would leave `-l` nothing.
+TEST(Builder, a_shared_library_named_lib_links)
+{
+	TMPDIR_AUTO(td);
+	write_test_file(td.path, "l.c", "int answer(void) { return 42; }\n");
+	write_test_file(
+		td.path, "main.c", "int answer(void);\nint main(void) { return answer() != 42; }\n"
+	);
+
+	Library lib = {
+		.kind	 = T_LIBRARY,
+		.name	 = "lib",
+		.type	 = SHARED,
+		.sources = (const char *[]){"l.c", NULL},
+	};
+	Executable app = EXE("app", "main.c");
+	app.deps = (void *[]){&lib, NULL};
+	Project proj = {.name = "P", .build_dir = "build", .targets = (void *[]){&app, &lib, NULL}};
+
+	ASSERT_RESULT_OK(build_project(&proj, td.path));
+	ASSERT_EQ(run_built(td.path, "build/debug/app"), 0);
+}
+
 TEST(Builder, circular_dependency_fails)
 {
 	TMPDIR_AUTO(td);
