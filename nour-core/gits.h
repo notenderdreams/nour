@@ -41,6 +41,10 @@ Result gits_checkout(
 	Arena *a, const Project *proj, const char *project_dir, const Git *g, const char *name,
 	const BuildEvents *events, const char **out_dir
 );
+/* Locks `g` at the commit checked out for it, ahead of the manifest declaring
+ * it, so what comes next need not fetch it again. A build drops the line if the
+ * manifest never does. */
+Result gits_keep(Arena *a, const char *project_dir, const Git *g);
 // Drops the line of `name`.
 Result gits_forget(Arena *a, const Project *proj, const char *project_dir, const char *name);
 // `url` without a trailing '/' or ".git", so one repository has one spelling.

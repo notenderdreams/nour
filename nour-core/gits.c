@@ -735,6 +735,20 @@ Result gits_checkout(
 	return write_lock(a, proj, lock_path, old, &lock);
 }
 
+Result gits_keep(Arena *a, const char *project_dir, const Git *g)
+{
+	const char *dir = rnstr_path(a, project_dir, gits_dir(a, g->name), NULL);
+	const char *commit = checkout_commit(a, dir);
+	if (!commit) {
+		return Ok(NULL);
+	}
+	const char *lock_path, *old;
+	GitLock lock = {0};
+	Try(read_lock(a, project_dir, &lock_path, &old, &lock));
+	gits_lock_set(a, &lock, &(GitLockEntry){g->name, g->url, g->rev, commit});
+	return fs_write_file_atomic(a, lock_path, gits_lock_format(a, &lock));
+}
+
 Result gits_prune(
 	Arena *a, const Project *proj, const char *project_dir, const char *parent, Git *const *gits
 ) {

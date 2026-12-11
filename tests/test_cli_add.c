@@ -326,3 +326,49 @@ TEST(CliAdd, a_repository_already_built_with_through_another_keeps_its_rev)
 	ASSERT_STR_CONTAINS(deps, "Git base = git(");
 	ASSERT_NULL(strstr(deps, "v2.0.0"));
 }
+
+// Takes the remote away, so that anything fetched afterwards fails.
+static bool hide_remote(const char *dir)
+{
+	return run_sh("cd '%s' && mv remote gone", dir);
+}
+
+TEST(CliAdd, the_build_after_an_add_fetches_nothing_again)
+{
+	TMPDIR_AUTO(td);
+	LoggingCc w = logging_cc(td.path);
+	char url[700];
+	publish_lib(td.path, "foo", ONE, 1, "v1.0.0", url, sizeof(url));
+	write_project(td.path, w.cc);
+
+	CliOutput out;
+	ASSERT_TRUE(add(td.path, url, &out));
+	ASSERT_EQ(out.exit_code, 0);
+	arena_scratch(a, 4096);
+	ASSERT_STR_CONTAINS(lock_text(&a, td.path), "foo ");
+
+	ASSERT_TRUE(hide_remote(td.path));
+	ASSERT_TRUE(run_cli(td.path, "build", &out));
+	ASSERT_EQ(out.exit_code, 0);
+	ASSERT_NULL(strstr(out.stdout_str, "fetch foo"));
+}
+
+TEST(CliAdd, naming_an_export_after_seeing_the_list_fetches_nothing_again)
+{
+	TMPDIR_AUTO(td);
+	LoggingCc w = logging_cc(td.path);
+	char url[700];
+	publish_lib(td.path, "foo", TWO, 1, "v1.0.0", url, sizeof(url));
+	write_project(td.path, w.cc);
+
+	CliOutput out;
+	ASSERT_TRUE(add(td.path, url, &out));
+	ASSERT_NE(out.exit_code, 0);
+
+	ASSERT_TRUE(hide_remote(td.path));
+	arena_scratch(a, 2048);
+	ASSERT_TRUE(add(td.path, rnstr_sprintf(&a, "%s core", url), &out));
+	ASSERT_EQ(out.exit_code, 0);
+	ASSERT_TRUE(run_cli(td.path, "build", &out));
+	ASSERT_EQ(out.exit_code, 0);
+}

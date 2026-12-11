@@ -292,7 +292,15 @@ Result add_dependency(
 	}
 	const char **chosen = NULL;
 	usize count = 0;
-	Try(choose(a, req, offered, &chosen, &count));
+	Result picked = choose(a, req, offered, &chosen, &count);
+	if (!picked.ok) {
+		// The next try, with a name, finds it already here.
+		if (!existing) {
+			Result kept = gits_keep(a, abs_dir, &git);
+			result_free(&kept); // the choice is what to report
+		}
+		return picked;
+	}
 
 	out->added = arena_alloc(a, count * sizeof(*out->added));
 	out->present = arena_alloc(a, count * sizeof(*out->present));
@@ -335,5 +343,6 @@ Result add_dependency(
 	for (usize i = 0; i < num_wanted; ++i) {
 		strbuf_printf(a, "Library %s = import(%s, \"%s\");\n", out->added[i], git.name, wanted[i]);
 	}
-	return write_lines(a, strbuf_finish(a));
+	Try(write_lines(a, strbuf_finish(a)));
+	return existing ? Ok(NULL) : gits_keep(a, abs_dir, &git);
 }

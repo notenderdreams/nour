@@ -100,6 +100,8 @@ time adds `#include "dependency.nour"` to `project.nour`. You write `.deps`.
 - What is declared already, in any file, is not added again. `nour add` never
   changes a version: edit the `Git` line for that.
 - A name your manifest uses is prefixed, as in `foo_core`.
+- The build that follows uses what `nour add` fetched, as does adding an export
+  after it listed them.
 - A repository without `project.nour` gets a printed starter instead.
 - If the manifest would not compile, both files are left as they were.
 
