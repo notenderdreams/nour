@@ -161,6 +161,7 @@ struct Project {
 	Action	  **actions; // set by Nour to every Action declared
 	Git		  **gits; // set by Nour to every Git declared
 	Toolchain **toolchains; // set by Nour to every Toolchain declared
+	Library	  **libraries; // set by Nour to every Library declared
 };
 extern Action fetch_schema;
 extern Action gen_bindings;
@@ -214,4 +215,5 @@ static Profile *nour_profiles[] = { NULL };
 static Action *nour_actions[] = { &fetch_schema, &gen_bindings, NULL };
 static Git *nour_gits[] = { NULL };
 static Toolchain *nour_toolchains[] = { NULL };
-Project *nour_get_project(void) { Api.profiles = nour_profiles; Api.actions = nour_actions; Api.gits = nour_gits; Api.toolchains = nour_toolchains; return &Api; }
+static Library *nour_libraries[] = { NULL };
+Project *nour_get_project(void) { Api.profiles = nour_profiles; Api.actions = nour_actions; Api.gits = nour_gits; Api.toolchains = nour_toolchains; Api.libraries = nour_libraries; return &Api; }

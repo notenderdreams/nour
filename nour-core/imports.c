@@ -119,6 +119,31 @@ static Binding *bind(const Library *theirs, Library *ours, bool declared)
 	return b;
 }
 
+void imports_list_targets(Arena *a, Project *proj)
+{
+	usize n = 0, imports = 0;
+	while (proj->targets && proj->targets[n]) {
+		n++;
+	}
+	for (Library **l = proj->libraries; l && *l; ++l) {
+		imports += (*l)->import && !listed(proj->targets, *l);
+	}
+	if (!imports) {
+		return;
+	}
+	void **targets = arena_alloc(a, (n + imports + 1) * sizeof(*targets));
+	if (n) {
+		memcpy(targets, proj->targets, n * sizeof(*targets));
+	}
+	for (Library **l = proj->libraries; *l; ++l) {
+		if ((*l)->import && !listed(proj->targets, *l)) {
+			targets[n++] = *l;
+		}
+	}
+	targets[n] = NULL;
+	proj->targets = targets;
+}
+
 // An import() Library of the user's that is still to be filled.
 static bool is_pending(const Library *lib)
 {
@@ -319,6 +344,7 @@ static Result load_repo(Repo *r)
 	const char *so = rnstr_path(a, dir, "manifest.so", NULL);
 	Try(loader_build(a, source, rnstr_path(a, dir, "manifest.c", NULL), so));
 	Try(loader_open(so, &r->handle, &r->proj));
+	imports_list_targets(a, r->proj);
 	Try(imports_check_exports(r->proj));
 	Try(gits_prune(a, state.root, state.project_dir, r->name, r->proj->gits));
 	return bind_declared(r);

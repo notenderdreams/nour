@@ -161,4 +161,5 @@ struct Project {
 	Action	  **actions; // set by Nour to every Action declared
 	Git		  **gits; // set by Nour to every Git declared
 	Toolchain **toolchains; // set by Nour to every Toolchain declared
+	Library	  **libraries; // set by Nour to every Library declared
 };

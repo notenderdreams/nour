@@ -161,6 +161,7 @@ struct Project {
 	Action	  **actions; // set by Nour to every Action declared
 	Git		  **gits; // set by Nour to every Git declared
 	Toolchain **toolchains; // set by Nour to every Toolchain declared
+	Library	  **libraries; // set by Nour to every Library declared
 };
 extern Action report;
 
@@ -197,4 +198,5 @@ static Profile *nour_profiles[] = { NULL };
 static Action *nour_actions[] = { &report, NULL };
 static Git *nour_gits[] = { NULL };
 static Toolchain *nour_toolchains[] = { NULL };
-Project *nour_get_project(void) { Body.profiles = nour_profiles; Body.actions = nour_actions; Body.gits = nour_gits; Body.toolchains = nour_toolchains; return &Body; }
+static Library *nour_libraries[] = { NULL };
+Project *nour_get_project(void) { Body.profiles = nour_profiles; Body.actions = nour_actions; Body.gits = nour_gits; Body.toolchains = nour_toolchains; Body.libraries = nour_libraries; return &Body; }

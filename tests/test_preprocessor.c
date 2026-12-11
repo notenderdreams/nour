@@ -143,7 +143,7 @@ TEST(Preprocessor, simple_executable)
 		"};\n",
 		".kind = T_EXECUTABLE,", ".name = \"app\",", "(const char*[]){ \"src/main.c\" , NULL }",
 		".name = \"SimpleProj\",", "(void*[]){ &app , NULL }",
-		"Project *nour_get_project(void) { SimpleProj.profiles = nour_profiles; SimpleProj.actions = nour_actions; SimpleProj.gits = nour_gits; SimpleProj.toolchains = nour_toolchains; return &SimpleProj; }"
+		"Project *nour_get_project(void) { SimpleProj.profiles = nour_profiles; SimpleProj.actions = nour_actions; SimpleProj.gits = nour_gits; SimpleProj.toolchains = nour_toolchains; SimpleProj.libraries = nour_libraries; return &SimpleProj; }"
 	);
 }
 
@@ -467,7 +467,7 @@ TEST(Preprocessor, include_nested_modules)
 	ASSERT_TRUE(
 		strstr(
 			buf,
-			"Project *nour_get_project(void) { NestedProj.profiles = nour_profiles; NestedProj.actions = nour_actions; NestedProj.gits = nour_gits; NestedProj.toolchains = nour_toolchains; return &NestedProj; }"
+			"Project *nour_get_project(void) { NestedProj.profiles = nour_profiles; NestedProj.actions = nour_actions; NestedProj.gits = nour_gits; NestedProj.toolchains = nour_toolchains; NestedProj.libraries = nour_libraries; return &NestedProj; }"
 		) != NULL
 	);
 }

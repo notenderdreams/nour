@@ -751,7 +751,7 @@ TEST(CliImport, the_lock_gives_a_fresh_copy_and_a_cleaned_one_the_same_code)
 	ASSERT_STR_CONTAINS(out.stdout_str, "sum=6");
 }
 
-TEST(CliImport, an_import_left_out_of_targets_says_to_add_it)
+TEST(CliImport, an_import_is_a_target_without_being_listed)
 {
 	TMPDIR_AUTO(td);
 	LoggingCc w = logging_cc(td.path);
@@ -768,12 +768,15 @@ TEST(CliImport, an_import_left_out_of_targets_says_to_add_it)
 			url, w.cc
 		)
 	);
-	write_test_file(td.path, "main.c", "int main(void) { return 0; }\n");
+	write_test_file(
+		td.path, "main.c", "#include <core.h>\nint main(void) { return core() != 42; }\n"
+	);
 
 	CliOutput out;
-	ASSERT_TRUE(run_cli(td.path, "build", &out));
-	ASSERT_NE(out.exit_code, 0);
-	ASSERT_STR_CONTAINS(out.stderr_str, "add &lib to .targets");
+	ASSERT_TRUE(run_cli(td.path, "build --target lib", &out));
+	ASSERT_EQ(out.exit_code, 0);
+	ASSERT_TRUE(run_cli(td.path, "run", &out));
+	ASSERT_EQ(out.exit_code, 0);
 }
 
 // What came with an import stays in the database until the import is gone.
