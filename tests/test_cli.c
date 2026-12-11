@@ -1989,3 +1989,25 @@ TEST(CLI, two_static_libraries_with_one_file_name_are_an_error)
 	ASSERT_NE(out.exit_code, 0);
 	ASSERT_STR_CONTAINS(out.stderr_str, "both put 'libfoo.a'");
 }
+
+TEST(CLI, libraries_of_different_tests_with_one_file_name_are_an_error)
+{
+	TMPDIR_AUTO(td);
+	write_test_file(td.path, "a.c", "int a(void) { return 0; }\n");
+	write_test_file(td.path, "b.c", "int b(void) { return 0; }\n");
+	write_test_file(td.path, "t1.c", "#include <nour/test.h>\nTEST(one, ok) { EXPECT_TRUE(1); }\n");
+	write_test_file(td.path, "t2.c", "#include <nour/test.h>\nTEST(two, ok) { EXPECT_TRUE(1); }\n");
+	write_test_file(
+		td.path, "project.nour",
+		"Library foo = { .sources = { \"a.c\" } };\n"
+		"Library libfoo = { .sources = { \"b.c\" } };\n"
+		"Test one = { .sources = { \"t1.c\" }, .deps = { &foo } };\n"
+		"Test two = { .sources = { \"t2.c\" }, .deps = { &libfoo } };\n"
+		"Project P = { .targets = { &foo, &libfoo }, .tests = { &one, &two } };\n"
+	);
+
+	CliOutput out;
+	ASSERT_TRUE(run_cli(td.path, "test", &out));
+	ASSERT_NE(out.exit_code, 0);
+	ASSERT_STR_CONTAINS(out.stderr_str, "both put 'libfoo.a'");
+}

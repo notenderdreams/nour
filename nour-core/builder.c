@@ -1871,11 +1871,10 @@ Result build_tests(
 	// so what makes them must run too.
 	ActionQueue actions = {0};
 	Try(run_before_actions(&a, &env, parts, num_parts, &actions));
-	for (usize s = 0; s < num_selected; ++s) {
-		Try(check_prebuilt(&env, plans[s].targets, plans[s].count));
-		Try(check_target_os(&env, plans[s].targets, plans[s].count));
-		Try(resolve_system(&env, plans[s].targets, plans[s].count));
-	}
+	// All at once: the libraries of every Test share one output directory.
+	Try(check_prebuilt(&env, parts, num_parts));
+	Try(check_target_os(&env, parts, num_parts));
+	Try(resolve_system(&env, parts, num_parts));
 	Try(resolve_system(&env, tests, num_selected));
 
 	Target **order = arena_alloc(&a, (num_parts + num_selected) * sizeof(*order));
