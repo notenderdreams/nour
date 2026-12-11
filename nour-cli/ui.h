@@ -17,6 +17,7 @@ PRINTF_FMT(1, 2) void ui_info(const char *fmt, ...);
 // Onboarding Guidance & Helpers
 void ui_next_steps(const char *dir, const char *cmd_hint);
 void ui_format_duration(char *buf, usize cap, f64 duration_ms);
+void ui_format_size(char *buf, usize cap, u64 bytes);
 
 // 54-column Tree Step
 void ui_tree_step(bool is_last, const char *label, f64 duration_ms);

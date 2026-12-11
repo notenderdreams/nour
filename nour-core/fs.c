@@ -176,23 +176,27 @@ Result fs_list_dir(Arena *a, const char *path, const char ***out_names, usize *o
 	return Ok(NULL);
 }
 
-u64 fs_tree_size(const char *dir)
+u64 fs_tree_size(const char *path)
 {
+	struct stat st;
+	if (lstat(path, &st) != 0) {
+		return 0;
+	}
+	if (!S_ISDIR(st.st_mode)) {
+		return (u64)st.st_size;
+	}
+
 	arena_scratch(a, 4096);
 	const char **names = NULL;
 	usize count = 0;
-	Result r = fs_list_dir(&a, dir, &names, &count);
+	Result r = fs_list_dir(&a, path, &names, &count);
 	if (!r.ok) {
 		result_free(&r);
 		return 0;
 	}
 	u64 total = 0;
 	for (usize i = 0; i < count; ++i) {
-		struct stat st;
-		const char *path = rnstr_path(&a, dir, names[i], NULL);
-		if (lstat(path, &st) == 0) {
-			total += S_ISDIR(st.st_mode) ? fs_tree_size(path) : (u64)st.st_size;
-		}
+		total += fs_tree_size(rnstr_path(&a, path, names[i], NULL));
 	}
 	return total;
 }

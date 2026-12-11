@@ -6,6 +6,7 @@
 
 #include "fetchview.h"
 #include "theme.h"
+#include "ui.h"
 #include "utils.h"
 
 #include <stdio.h>
@@ -64,15 +65,6 @@ static Item *item(const char *name, const char *rev)
 	set_rev(it, rev);
 	name_w = (i32)strlen(it->name) > name_w ? (i32)strlen(it->name) : name_w;
 	return it;
-}
-
-static void format_size(char *out, usize cap_, u64 bytes)
-{
-	if (bytes >= 1024 * 1024) {
-		snprintf(out, cap_, "%.1f MiB", (f64)bytes / (1024 * 1024));
-	} else {
-		snprintf(out, cap_, "%llu KiB", (unsigned long long)((bytes + 1023) / 1024));
-	}
 }
 
 static void terminal_size(usize *columns, usize *rows)
@@ -143,7 +135,7 @@ static void print_finished(const Item *it)
 		return;
 	}
 	char size[24];
-	format_size(size, sizeof(size), it->bytes);
+	ui_format_size(size, sizeof(size), it->bytes);
 	printf("  %s✓%s fetch ", th.emerald, th.reset);
 	print_body(it, "", "", size, "", false, it->ms);
 }
@@ -193,7 +185,7 @@ static void draw_tree(void)
 	usize left = folded ? active + (done > 0) + (waiting > 0) : count;
 	if (folded && done) {
 		char size[24];
-		format_size(size, sizeof(size), bytes);
+		ui_format_size(size, sizeof(size), bytes);
 		printf(
 			"     %s%s%s %s✓%s %zu done  %s%s%s\n", th.dim, --left ? th.branch : th.corner,
 			th.reset, th.emerald, th.reset, done, th.dim, size, th.reset
@@ -216,7 +208,7 @@ static void draw_tree(void)
 			print_hint(it, last ? "          " : "     │    ");
 		} else {
 			char size[24];
-			format_size(size, sizeof(size), it->bytes);
+			ui_format_size(size, sizeof(size), it->bytes);
 			bool ok = it->state == DONE;
 			printf("%s%s%s ", ok ? th.emerald : th.red, ok ? "✓" : "✗", th.reset);
 			print_body(it, "", "", ok ? size : "", "", false, it->ms);
@@ -320,7 +312,7 @@ void fetchview_finish(void)
 	// One repository's own line already says it all.
 	if (done > 1 && !failed) {
 		char size[24];
-		format_size(size, sizeof(size), bytes);
+		ui_format_size(size, sizeof(size), bytes);
 		printf(
 			"\n  %sFetched %zu repositories, %s, in %.1fs%s\n\n", th.dim, done, size,
 			(ended - started) / 1000.0, th.reset

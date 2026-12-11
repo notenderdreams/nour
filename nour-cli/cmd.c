@@ -882,16 +882,51 @@ Result cmd_action(Context *ctx)
 
 // Removes `path` and reports it. A failure is counted, not fatal: one locked
 // file must not stop the rest of the clean.
-static void remove_reported(const char *path, usize *failures)
+typedef struct {
+	u64	  bytes; // freed, dependencies included
+	usize removed;
+	usize failures;
+} Cleaned;
+
+static void remove_counted(const char *path, Cleaned *cleaned)
 {
-	bool is_dir = fs_dir_exists(path);
-	Result r = is_dir ? fs_remove_dir(path) : fs_remove_file(path);
+	u64 before = fs_tree_size(path);
+	Result r = fs_dir_exists(path) ? fs_remove_dir(path) : fs_remove_file(path);
 	if (r.ok) {
-		ui_status("Removed", "%s%s", path, is_dir ? "/" : "");
+		cleaned->removed++;
 	} else {
-		(*failures)++;
+		cleaned->failures++;
 		result_free(&r);
 	}
+	// A removal that failed part way still freed what it got to.
+	u64 after = r.ok ? 0 : fs_tree_size(path);
+	cleaned->bytes += before > after ? before - after : 0;
+}
+
+static void print_freed(const char *what, u64 bytes)
+{
+	char size[24];
+	ui_format_size(size, sizeof(size), bytes);
+	printf("  %s✓%s %-14s%12s\n", th.emerald, th.reset, what, size);
+}
+
+// `deps` is how much of what was freed had been downloaded.
+static Result report_cleaned(const Cleaned *cleaned, u64 deps)
+{
+	if (cleaned->removed) {
+		if (cleaned->bytes > deps) {
+			print_freed("build cache", cleaned->bytes - deps);
+		}
+		if (deps) {
+			print_freed("dependencies", deps);
+		}
+		char total[24];
+		ui_format_size(total, sizeof(total), cleaned->bytes);
+		printf("\n  %sCleaned %s%s\n", th.bold, total, th.reset);
+	} else if (!cleaned->failures) {
+		ui_info("Nothing to clean");
+	}
+	return cleaned->failures ? Err(ERR_CLEAN_FAILED, cleaned->failures) : Ok(NULL);
 }
 
 Result cmd_clean(Context *ctx)
@@ -901,7 +936,7 @@ Result cmd_clean(Context *ctx)
 		project_dir = ctx->args[0];
 
 	arena_scratch(a, 4096);
-	usize failures = 0;
+	Cleaned cleaned = {0};
 
 	const char *toolchain = flag(ctx, "toolchain", "");
 	if (toolchain[0]) {
@@ -929,11 +964,14 @@ Result cmd_clean(Context *ctx)
 		for (usize i = 0; i < sizeof(DIRS) / sizeof(DIRS[0]); ++i) {
 			const char *path = rnstr_path(&a, project_dir, DIRS[i], toolchain, NULL);
 			if (fs_dir_exists(path)) {
-				remove_reported(path, &failures);
+				remove_counted(path, &cleaned);
 			}
 		}
-		return failures ? Err(ERR_CLEAN_FAILED, failures) : Ok(NULL);
+		return report_cleaned(&cleaned, 0);
 	}
+
+	const char *deps_dir = rnstr_path(&a, project_dir, ".nour", "deps", NULL);
+	u64 deps = fs_tree_size(deps_dir);
 
 	// The build directories the last build recorded.
 	char *listed = NULL;
@@ -954,7 +992,7 @@ Result cmd_clean(Context *ctx)
 		}
 		const char *path = rnstr_path(&a, project_dir, rel, NULL);
 		if (fs_dir_exists(path) || fs_file_exists(path)) {
-			remove_reported(path, &failures);
+			remove_counted(path, &cleaned);
 		}
 	}
 
@@ -962,14 +1000,11 @@ Result cmd_clean(Context *ctx)
 	for (usize i = 0; i < sizeof(ALWAYS) / sizeof(ALWAYS[0]); ++i) {
 		const char *path = rnstr_path(&a, project_dir, ALWAYS[i], NULL);
 		if (fs_dir_exists(path)) {
-			remove_reported(path, &failures);
+			remove_counted(path, &cleaned);
 		}
 	}
 
-	if (failures) {
-		return Err(ERR_CLEAN_FAILED, failures);
-	}
-	return Ok(NULL);
+	return report_cleaned(&cleaned, deps - fs_tree_size(deps_dir));
 }
 
 Result cmd_gc(Context *ctx)

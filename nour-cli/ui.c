@@ -90,6 +90,15 @@ void ui_format_duration(char *buf, usize cap, f64 duration_ms)
 	}
 }
 
+void ui_format_size(char *buf, usize cap, u64 bytes)
+{
+	if (bytes >= 1024 * 1024) {
+		snprintf(buf, cap, "%.1f MiB", (f64)bytes / (1024 * 1024));
+	} else {
+		snprintf(buf, cap, "%llu KiB", (unsigned long long)((bytes + 1023) / 1024));
+	}
+}
+
 void ui_tree_step(bool is_last, const char *label, f64 duration_ms)
 {
 	const char *branch = is_last ? th.corner : th.branch;

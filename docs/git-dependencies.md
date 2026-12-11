@@ -139,7 +139,7 @@ that changed.
 |---|---|
 | `nour update` | Fetches every Git at its rev again and moves `nour.lock` to the commits found. |
 | `nour update <name>` | The same for one Git. |
-| `nour clean` | Also removes `.nour/deps/`. `nour.lock` stays, so the next build fetches the same commits. |
+| `nour clean` | Also removes `.nour/deps/`, and says how much space that freed. `nour.lock` stays, so the next build fetches the same commits. |
 
 ## Not yet
 

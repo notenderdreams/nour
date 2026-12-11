@@ -61,8 +61,9 @@ bool		fs_is_stale_temp(const char *name);
 // A new empty directory `<prefix>XXXXXX` under $TMPDIR (or /tmp); the caller removes it.
 Result fs_make_temp_dir(Arena *a, const char *prefix, const char **out);
 
-// The bytes of every file under `dir`; 0 when it cannot be read.
-u64 fs_tree_size(const char *dir);
+/* The bytes of the file at `path`, or of every file under it, without following
+ * links; 0 when it cannot be read. */
+u64 fs_tree_size(const char *path);
 
 // Names in a directory, sorted, without "." and "..". A missing directory is empty.
 Result fs_list_dir(Arena *a, const char *path, const char ***out_names, usize *out_count);

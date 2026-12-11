@@ -285,7 +285,7 @@ TEST(CLI, build_run_and_clean_workflow)
 	// 4. Clean
 	ASSERT_TRUE(run_cli(td.path, "clean calc_app", &out));
 	ASSERT_EQ(out.exit_code, 0);
-	ASSERT_STR_CONTAINS(out.stdout_str, "Removed");
+	ASSERT_STR_CONTAINS(out.stdout_str, "Cleaned");
 
 	char build_dir[512];
 	snprintf(build_dir, sizeof(build_dir), "%s/calc_app/build", td.path);
@@ -2010,4 +2010,30 @@ TEST(CLI, libraries_of_different_tests_with_one_file_name_are_an_error)
 	ASSERT_TRUE(run_cli(td.path, "test", &out));
 	ASSERT_NE(out.exit_code, 0);
 	ASSERT_STR_CONTAINS(out.stderr_str, "both put 'libfoo.a'");
+}
+
+TEST(CLI, clean_says_how_much_it_freed)
+{
+	TMPDIR_AUTO(td);
+	// 2 MiB of build output and 3 MiB of downloaded repository.
+	ASSERT_TRUE(run_sh(
+		"cd '%s' && mkdir -p build .nour/deps/foo && "
+		"dd if=/dev/zero of=build/blob bs=1024 count=2048 2>/dev/null && "
+		"dd if=/dev/zero of=.nour/deps/foo/blob bs=1024 count=3072 2>/dev/null",
+		td.path
+	));
+
+	CliOutput out;
+	ASSERT_TRUE(run_cli(td.path, "clean", &out));
+	ASSERT_EQ(out.exit_code, 0);
+	ASSERT_STR_CONTAINS(out.stdout_str, "build cache");
+	ASSERT_STR_CONTAINS(out.stdout_str, "2.0 MiB");
+	ASSERT_STR_CONTAINS(out.stdout_str, "dependencies");
+	ASSERT_STR_CONTAINS(out.stdout_str, "3.0 MiB");
+	ASSERT_STR_CONTAINS(out.stdout_str, "Cleaned 5.0 MiB");
+
+	ASSERT_TRUE(run_cli(td.path, "clean", &out));
+	ASSERT_EQ(out.exit_code, 0);
+	ASSERT_STR_CONTAINS(out.stdout_str, "Nothing to clean");
+	ASSERT_NULL(strstr(out.stdout_str, "Cleaned"));
 }
