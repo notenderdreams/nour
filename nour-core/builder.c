@@ -865,20 +865,24 @@ static Result write_compile_database(Arena *a, const Project *proj, const BuildE
 
 // Saves how each source of a target compiles, then refreshes the database.
 static Result record_compile_commands(
-	const Project *proj, const BuildEnv *env, const char *target, const char *flags,
+	const Project *proj, const BuildEnv *env, const CacheScope *scope, const char *flags,
 	const StrList *srcs
 ) {
+	const char *target = scope->target;
 	arena_scratch(a, 16 * 1024);
 
 	const char **entries = arena_alloc(&a, (srcs->count ? srcs->count : 1) * sizeof(*entries));
 	const char	*dir = json_escape(&a, env->project_dir);
 	for (usize i = 0; i < srcs->count; ++i) {
 		const char *src = srcs->items[i];
-		const char *command = rnstr_sprintf(&a, "%s -c %s%s", env->cc, sh_quote(&a, src), flags);
+		const char *command = rnstr_sprintf(
+			&a, "%s -c %s%s%s", env->cc, sh_quote(&a, src), cache_standard_flag(&a, scope, src),
+			flags
+		);
 		entries[i] = rnstr_sprintf(
-			 &a, "  {\"directory\": \"%s\", \"file\": \"%s\", \"command\": \"%s\"}", dir,
-			 json_escape(&a, src), json_escape(&a, command)
-		 );
+			&a, "  {\"directory\": \"%s\", \"file\": \"%s\", \"command\": \"%s\"}", dir,
+			json_escape(&a, src), json_escape(&a, command)
+		);
 	}
 
 	strbuf_open(&a);
@@ -1081,6 +1085,27 @@ typedef struct {
 	usize		 num_shared;
 } PlannedTarget;
 
+// A target's `.std`, or the Project's.
+static const char *target_standard(const Project *proj, const char *own)
+{
+	return own ? own : proj->std;
+}
+
+/* A Test compiles the sources of the executables it tests, so with none of its own
+ * it takes theirs. */
+static const char *test_standard(const Project *proj, const Test *test, const DepTransitive *trans)
+{
+	if (test->std) {
+		return test->std;
+	}
+	for (usize i = 0; i < trans->num_tested_exes; ++i) {
+		if (trans->tested_exes[i]->std) {
+			return trans->tested_exes[i]->std;
+		}
+	}
+	return proj->std;
+}
+
 static Result plan_library(
 	Arena *a, const Project *proj, const BuildEnv *env, CompilePool *pool, PlannedTarget *pt
 ) {
@@ -1126,9 +1151,10 @@ static Result plan_library(
 	};
 	// -fPIC for static libraries too: they may be linked into a shared one.
 	pt->flags = compile_flags(a, env, lib->name, &inputs, &pt->trans, true);
-	Try(record_compile_commands(proj, env, lib->name, pt->flags, &srcs));
-
 	pt->scope = cache_scope(env, CACHE_LIBRARY, lib->name);
+	pt->scope.std = target_standard(proj, lib->std);
+	Try(record_compile_commands(proj, env, &pt->scope, pt->flags, &srcs));
+
 	return cache_find_objects(a, &pt->scope, pt->flags, srcs.items, srcs.count, pool, &pt->objects);
 }
 
@@ -1215,9 +1241,10 @@ static Result plan_executable(
 		.system_cflags = pt->sys.cflags,
 	};
 	pt->flags = compile_flags(a, env, exe->name, &inputs, &pt->trans, false);
-	Try(record_compile_commands(proj, env, exe->name, pt->flags, &srcs));
-
 	pt->scope = cache_scope(env, CACHE_EXECUTABLE, exe->name);
+	pt->scope.std = target_standard(proj, exe->std);
+	Try(record_compile_commands(proj, env, &pt->scope, pt->flags, &srcs));
+
 	return cache_find_objects(a, &pt->scope, pt->flags, srcs.items, srcs.count, pool, &pt->objects);
 }
 
@@ -1477,9 +1504,10 @@ plan_test(Arena *a, const Project *proj, const BuildEnv *env, CompilePool *pool,
 		.system_cflags = pt->sys.cflags,
 	};
 	pt->flags = compile_flags(a, env, test->name, &inputs, &pt->trans, false);
-	Try(record_compile_commands(proj, env, test->name, pt->flags, &srcs));
-
 	pt->scope = cache_scope(env, CACHE_TEST, test->name);
+	pt->scope.std = test_standard(proj, test, &pt->trans);
+	Try(record_compile_commands(proj, env, &pt->scope, pt->flags, &srcs));
+
 	return cache_find_objects(a, &pt->scope, pt->flags, srcs.items, srcs.count, pool, &pt->objects);
 }
 
