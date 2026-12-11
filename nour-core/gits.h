@@ -43,6 +43,14 @@ Result gits_checkout(
 );
 // Drops the line of `name`.
 Result gits_forget(Arena *a, const Project *proj, const char *project_dir, const char *name);
+// `url` without a trailing '/' or ".git", so one repository has one spelling.
+const char *gits_url_key(Arena *a, const char *url);
+/* The highest version tag of the repository at `url`, such as "v1.10.0", or its
+ * default branch when it has none. */
+Result gits_newest_rev(Arena *a, const char *project_dir, const char *url, const char **out);
+/* The rev nour.lock holds for the repository at `url` under any name, such as
+ * one another repository asked for; NULL when it holds none. */
+Result gits_locked_rev(Arena *a, const char *project_dir, const char *url, const char **out);
 // Where the Git locked as `name` is checked out, relative to the project.
 const char *gits_dir(Arena *a, const char *name);
 // `path` under `base`, unless it is absolute or there already.

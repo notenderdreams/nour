@@ -1,6 +1,7 @@
 #define _DEFAULT_SOURCE 1 // realpath on glibc, hidden by _POSIX_C_SOURCE
 #include "cmd.h"
 #include "actions.h"
+#include "add.h"
 #include "arena.h"
 #include "builder.h"
 #include "progress.h"
@@ -142,6 +143,18 @@ Command update_cmd = {
 	.action		 = cmd_update,
 	.flags		 = {
 		  {"dir", 'C', FLAG_STR, .val.s = ".", "project directory", "<path>"},
+		  FLAG_END,
+	  },
+};
+
+Command add_cmd = {
+	.name		 = "add",
+	.usage		 = "Import a Library from a repository into " ADD_FILE,
+	.description = "nour add <repository> [library...]. Without --rev, takes the newest version.",
+	.action		 = cmd_add,
+	.flags		 = {
+		  {"dir", 'C', FLAG_STR, .val.s = ".", "project directory", "<path>"},
+		  {"rev", NO_SHORT, FLAG_STR, .val.s = "", "tag, branch or commit to use", "<rev>"},
 		  FLAG_END,
 	  },
 };
@@ -798,6 +811,40 @@ Result cmd_update(Context *ctx)
 	}
 	Try(gits_update(proj, project_dir, name, progress_start()));
 	ui_info("nour.lock is up to date");
+	return Ok(NULL);
+}
+
+Result cmd_add(Context *ctx)
+{
+	if (ctx->n_args < 1) {
+		return Err("'nour add' needs a repository, such as owner/name or a url");
+	}
+	const char *project_dir = flag(ctx, "dir", ".");
+	const char *rev = flag(ctx, "rev", "");
+	AddRequest	req = {
+				 .repo		   = ctx->args[0],
+				 .rev		   = rev[0] ? rev : NULL,
+				 .exports	   = ctx->args + 1,
+				 .export_count = (usize)(ctx->n_args - 1),
+	 };
+
+	arena_scratch(a, 4096);
+	const char *so_path = NULL;
+	Try(prepare_manifest(&a, project_dir, &so_path));
+	Project *proj = Unwrap(load_manifest(so_path));
+	defer(unload_manifest);
+	AddReport report;
+	Try(add_dependency(&a, proj, project_dir, &req, progress_start(), &report));
+
+	for (usize i = 0; i < report.present_count; ++i) {
+		ui_info("%s is already added", report.present[i]);
+	}
+	for (usize i = 0; i < report.added_count; ++i) {
+		ui_status("Added", "%s from %s %s to " ADD_FILE, report.added[i], req.repo, report.rev);
+	}
+	if (report.added_count) {
+		ui_info("Now put &%s in the .deps of what uses it", report.added[0]);
+	}
 	return Ok(NULL);
 }
 

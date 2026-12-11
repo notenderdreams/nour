@@ -20,6 +20,13 @@ Result imports_resolve(
 );
 void imports_release(void);
 
+/* The names of what the repository of `g` exports, in `a`; NULL when it has no
+ * project.nour. Checks it out; run inside `project_dir`, then imports_release. */
+Result imports_exports(
+	Arena *a, Project *proj, const char *project_dir, const Git *g, const BuildEvents *events,
+	const char ***out
+);
+
 /* The names of the Libraries that came with the import Library `name`, one per
  * line, as last resolved; "" when it never was. Kept on disk for a run that
  * does not reach it, such as a build of another target. */
