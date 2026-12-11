@@ -111,6 +111,14 @@ typedef enum {
 	ERR_TOOLCHAIN_CC_NO_TARGET,
 	ERR_TOOLCHAIN_CC_WRONG_MACHINE,
 	ERR_GIT_FROM_MODS,
+	ERR_IMPORT_NO_MANIFEST,
+	ERR_IMPORT_UNKNOWN,
+	ERR_IMPORT_FIELDS,
+	ERR_IMPORT_ACTIONS,
+	ERR_IMPORT_TWICE,
+	ERR_IMPORT_NOT_LIBRARY,
+	ERR_IMPORT_REV,
+	ERR_EXPORT_INVALID,
 	ERR_MAX,
 } ErrorCode;
 
@@ -240,6 +248,18 @@ __attribute__((unused)) static const char *const messages[] = {
 	[ERR_TOOLCHAIN_WINDOWS_SHARED] =
 		"Library '%s': Toolchain '%s' builds for Windows, which has no shared libraries in Nour",
 	[ERR_GIT_FROM_MODS] = "Library '%s': .mods cannot be used with .from",
+	[ERR_IMPORT_NO_MANIFEST] =
+		"Git '%s' has no project.nour to import from: use .from with .sources instead",
+	[ERR_IMPORT_UNKNOWN] = "Git '%s' exports no Library '%s'; it exports: %s",
+	[ERR_IMPORT_FIELDS] =
+		"Library '%s': an import takes no other fields; write `Library %s = import(git, \"name\");`",
+	[ERR_IMPORT_ACTIONS] =
+		"Library '%s' of Git '%s' has actions, which an import does not support yet",
+	[ERR_IMPORT_TWICE] = "Libraries '%s' and '%s' import the same Library '%s' of Git '%s'",
+	[ERR_IMPORT_NOT_LIBRARY] = "Library '%s' of Git '%s' depends on '%s', which is not a Library",
+	[ERR_IMPORT_REV] = ("two revs of %s: %s asks for '%s' and %s asks for '%s'; to choose one for "
+						"all, declare `Git %s = git(\"%s\", \"%s\");` in project.nour"),
+	[ERR_EXPORT_INVALID] = "Project '%s': .exports holds '%s', which is not a Library in .targets",
 };
 
 #define error_messages messages

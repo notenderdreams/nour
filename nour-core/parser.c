@@ -199,15 +199,19 @@ static bool is_declaration_start(StrView sv)
 }
 
 /* `Git x = git("url", "rev");` as the braced declaration the rest of the
- * preprocessor works on: `Git x = { git("url", "rev") };`. */
-static const char *brace_git_line(Arena *a, const char *line)
+ * preprocessor works on: `Git x = { git("url", "rev") };`. So too for a
+ * `Library x = import(g, "name");`. */
+static const char *brace_call_line(Arena *a, const char *line)
 {
 	const char *eq = strchr(line, '=');
-	if (!eq || !sv_starts(sv_trim(sv_fromc(line)), SV("Git "))) {
+	if (!eq) {
 		return line;
 	}
+	StrView start = sv_trim(sv_fromc(line));
 	StrView value = sv_trim(sv_fromc(eq + 1));
-	if (sv_empty(value) || value.data[0] == '{') {
+	bool	git = sv_starts(start, SV("Git "));
+	bool	import = sv_starts(start, SV("Library ")) && sv_starts(value, SV("import("));
+	if ((!git && !import) || sv_empty(value) || value.data[0] == '{') {
 		return line;
 	}
 	// The `)` closing the call, not one in a string or a trailing comment.
@@ -1122,7 +1126,7 @@ static bool is_field(StrView line, StrView name)
 static const char *get_array_cast(StrView line)
 {
 	if (is_field(line, SV(".targets")) || is_field(line, SV(".tests")) ||
-		is_field(line, SV(".deps")))
+		is_field(line, SV(".deps")) || is_field(line, SV(".exports")))
 		return "(void*[])";
 	if (is_field(line, SV(".before")) || is_field(line, SV(".after")))
 		return "(Action*[])";
@@ -1366,7 +1370,7 @@ static Result preprocess_text(Preprocessor *pp, const Source *src, const char *t
 	for (const char *cursor = text, *raw; (raw = next_line(pp->a, &cursor));) {
 		++line_no;
 		// A one-line declaration becomes several lines, all mapped to this one.
-		const char *line_text = brace_git_line(pp->a, raw);
+		const char *line_text = brace_call_line(pp->a, raw);
 		strbuf_open(pp->a);
 		append_normalized_line(pp->a, line_text);
 		const char *normalized = strbuf_finish(pp->a);

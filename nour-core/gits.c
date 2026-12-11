@@ -12,6 +12,18 @@ static const char *deps_dir(Arena *a, const char *project_dir)
 	return rnstr_path(a, project_dir, ".nour", "deps", NULL);
 }
 
+// Flat, so one checkout never sits inside another: Git names have no '.'.
+const char *gits_dir(Arena *a, const char *name)
+{
+	char *dir = rnstr_dup(a, name);
+	for (char *p = dir; *p; ++p) {
+		if (*p == '/') {
+			*p = '.';
+		}
+	}
+	return rnstr_path(a, ".nour", "deps", dir, NULL);
+}
+
 // The first non-empty line of `text`, or "" when it has none.
 static const char *first_line(Arena *a, const char *text)
 {
@@ -119,7 +131,7 @@ static Result fetch(
 	Arena *a, const char *project_dir, const Git *g, const char *want, const BuildEvents *events,
 	const char **out_commit
 ) {
-	const char *dir = rnstr_path(a, deps_dir(a, project_dir), g->name, NULL);
+	const char *dir = rnstr_path(a, project_dir, gits_dir(a, g->name), NULL);
 	const char *at = checkout_commit(a, dir);
 	if (want && at && strcmp(at, want) == 0) {
 		*out_commit = want;
@@ -263,10 +275,12 @@ const char *gits_lock_format(Arena *a, const GitLock *lock)
 	return strbuf_finish(a);
 }
 
+// Whether `name` is a Git of `proj`, or was fetched on behalf of one.
 static bool declared(const Project *proj, const char *name)
 {
+	usize n = strcspn(name, "/");
 	for (Git **g = proj->gits; g && *g; ++g) {
-		if (strcmp((*g)->name, name) == 0) {
+		if (strncmp((*g)->name, name, n) == 0 && !(*g)->name[n]) {
 			return true;
 		}
 	}
@@ -304,7 +318,7 @@ static Result keep_fetched(
 
 /* `path` under `base`, unless it is absolute or there already: a build inside a
  * build, as for {exe:}, meets the same library again. */
-static const char *rebase(Arena *a, const char *base, const char *path)
+const char *gits_rebase(Arena *a, const char *base, const char *path)
 {
 	usize n = strlen(base);
 	if (path[0] == '/' || (strncmp(path, base, n) == 0 && path[n] == '/')) {
@@ -314,7 +328,7 @@ static const char *rebase(Arena *a, const char *base, const char *path)
 }
 
 // `paths` with each relative one under `base`; NULL stays NULL.
-static const char **rebase_all(Arena *a, const char *base, const char **paths)
+const char **gits_rebase_all(Arena *a, const char *base, const char **paths)
 {
 	if (!paths) {
 		return NULL;
@@ -325,7 +339,7 @@ static const char **rebase_all(Arena *a, const char *base, const char **paths)
 	}
 	const char **out = arena_alloc(a, (n + 1) * sizeof(*out));
 	for (usize i = 0; i < n; ++i) {
-		out[i] = rebase(a, base, paths[i]);
+		out[i] = gits_rebase(a, base, paths[i]);
 	}
 	out[n] = NULL;
 	return out;
@@ -360,17 +374,90 @@ static void remember(Arena *a, GitPaths *paths, Library *lib)
 	};
 }
 
+// Drops every `<parent>/...` line.
+static void drop_nested(GitLock *lock, const char *parent)
+{
+	usize n = strlen(parent), kept = 0;
+	for (usize i = 0; i < lock->count; ++i) {
+		const char *name = lock->items[i].name;
+		if (strncmp(name, parent, n) != 0 || name[n] != '/') {
+			lock->items[kept++] = lock->items[i];
+		}
+	}
+	lock->count = kept;
+}
+
+// nour.lock as it is on disk: `*old` is its text, "" when there is none.
+static Result
+read_lock(Arena *a, const char *project_dir, const char **path, const char **old, GitLock *lock)
+{
+	*path		= rnstr_path(a, project_dir, "nour.lock", NULL);
+	char *text = NULL;
+	Result read = fs_read_file(a, *path, &text);
+	result_free(&read); // no lock yet
+	*old = read.ok ? text : "";
+	return gits_lock_parse(a, *old, lock);
+}
+
+/* Checks `g` out under `name` at its locked commit, or at its rev when the line
+ * is missing or stale, and records the commit in `lock`. */
+static Result checkout_locked(
+	Arena *a, const char *project_dir, const Git *g, const char *name, GitLock *lock,
+	const BuildEvents *events
+) {
+	Git named = {name, g->url, g->rev};
+	const GitLockEntry *entry = gits_lock_find(lock, name);
+	// A lock line for another url or rev is stale: the manifest was edited.
+	bool current = entry && g->url && g->rev && strcmp(entry->url, g->url) == 0 &&
+				   strcmp(entry->rev, g->rev) == 0;
+	const char *commit = NULL;
+	Try(fetch(a, project_dir, &named, current ? entry->commit : NULL, events, &commit));
+	gits_lock_set(a, lock, &(GitLockEntry){name, g->url, g->rev, commit});
+	return Ok(NULL);
+}
+
+Result gits_checkout(
+	Arena *a, const Project *proj, const char *project_dir, const Git *g, const char *name,
+	const BuildEvents *events, const char **out_dir
+) {
+	const char *lock_path, *old;
+	GitLock lock = {0};
+	Try(read_lock(a, project_dir, &lock_path, &old, &lock));
+	Try(checkout_locked(a, project_dir, g, name, &lock, events));
+	*out_dir = gits_dir(a, name);
+	return write_lock(a, proj, lock_path, old, &lock);
+}
+
+Result gits_prune(
+	Arena *a, const Project *proj, const char *project_dir, const char *parent, Git *const *gits
+) {
+	const char *lock_path, *old;
+	GitLock lock = {0};
+	Try(read_lock(a, project_dir, &lock_path, &old, &lock));
+	usize n = strlen(parent), kept = 0;
+	for (usize i = 0; i < lock.count; ++i) {
+		const char *name = lock.items[i].name;
+		bool keep = strncmp(name, parent, n) != 0 || name[n] != '/';
+		for (Git *const *g = gits; !keep && g && *g; ++g) {
+			usize len = strlen((*g)->name);
+			keep = strncmp(name + n + 1, (*g)->name, len) == 0 &&
+				   (!name[n + 1 + len] || name[n + 1 + len] == '/');
+		}
+		if (keep) {
+			lock.items[kept++] = lock.items[i];
+		}
+	}
+	lock.count = kept;
+	return write_lock(a, proj, lock_path, old, &lock);
+}
+
 Result gits_prepare(
 	Arena *a, const Project *proj, const char *project_dir, Target **targets, usize count,
 	const BuildEvents *events, GitPaths *paths
 ) {
-	const char *lock_path = rnstr_path(a, project_dir, "nour.lock", NULL);
-	char *old = NULL;
-	Result read = fs_read_file(a, lock_path, &old);
-	result_free(&read); // no lock yet
-	old = read.ok ? old : "";
+	const char *lock_path, *old;
 	GitLock lock = {0};
-	Try(gits_lock_parse(a, old, &lock));
+	Try(read_lock(a, project_dir, &lock_path, &old, &lock));
 
 	for (usize i = 0; i < count; ++i) {
 		Library *lib = targets[i]->kind == T_LIBRARY ? (Library *)targets[i] : NULL;
@@ -381,25 +468,19 @@ Result gits_prepare(
 			return Err(ERR_GIT_FROM_MODS, lib->name);
 		}
 		const Git *g = lib->from;
-		const GitLockEntry *entry = gits_lock_find(&lock, g->name);
-		// A lock line for another url or rev is stale: the manifest was edited.
-		bool current = entry && g->url && g->rev && strcmp(entry->url, g->url) == 0 &&
-					   strcmp(entry->rev, g->rev) == 0;
-		const char *commit = NULL;
-		Result r = fetch(a, project_dir, g, current ? entry->commit : NULL, events, &commit);
+		Result r = checkout_locked(a, project_dir, g, g->name, &lock, events);
 		if (!r.ok) {
 			return keep_fetched(a, proj, lock_path, old, &lock, r);
 		}
-		gits_lock_set(a, &lock, &(GitLockEntry){g->name, g->url, g->rev, commit});
 
 		remember(a, paths, lib);
 		// Relative to the project, like every other path, so the rest of the build is unchanged.
-		const char *base = rnstr_path(a, ".nour", "deps", g->name, NULL);
-		lib->sources = rebase_all(a, base, lib->sources);
-		lib->includes = rebase_all(a, base, lib->includes);
-		lib->public_includes = rebase_all(a, base, lib->public_includes);
+		const char *base = gits_dir(a, g->name);
+		lib->sources = gits_rebase_all(a, base, lib->sources);
+		lib->includes = gits_rebase_all(a, base, lib->includes);
+		lib->public_includes = gits_rebase_all(a, base, lib->public_includes);
 		if (lib->path) {
-			lib->path = rebase(a, base, lib->path);
+			lib->path = gits_rebase(a, base, lib->path);
 		}
 	}
 	return write_lock(a, proj, lock_path, old, &lock);
@@ -427,17 +508,15 @@ Result gits_update(
 		return Err(ERR_GIT_UNKNOWN, name, declared_names(&a, proj));
 	}
 
-	const char *lock_path = rnstr_path(&a, project_dir, "nour.lock", NULL);
-	char *old = NULL;
-	Result read = fs_read_file(&a, lock_path, &old);
-	result_free(&read); // no lock yet
-	old = read.ok ? old : "";
+	const char *lock_path, *old;
 	GitLock lock = {0};
-	Try(gits_lock_parse(&a, old, &lock));
+	Try(read_lock(&a, project_dir, &lock_path, &old, &lock));
 	for (Git **g = proj->gits; g && *g; ++g) {
 		if (name && strcmp((*g)->name, name) != 0) {
 			continue;
 		}
+		// What it fetches for its own manifest moves with it, at the next build.
+		drop_nested(&lock, (*g)->name);
 		const char *commit = NULL;
 		Result r = fetch(&a, project_dir, *g, NULL, events, &commit);
 		if (!r.ok) {

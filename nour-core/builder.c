@@ -8,6 +8,7 @@
 #include "deps.h"
 #include "fs.h"
 #include "gits.h"
+#include "imports.h"
 #include "libname.h"
 #include "templates.h"
 #include "utils.h"
@@ -47,13 +48,16 @@ Result generate_config_header(
 ) {
 	arena_scratch(a, 4096);
 
-	const char *proj_name = (proj->name && proj->name[0]) ? proj->name : "app";
+	// An imported Library's code was written against its own project's names.
+	const Library *lib = target && target->kind == T_LIBRARY ? (const Library *)target : NULL;
+	const Project *package = lib && lib->package ? lib->package : proj;
+	const char *proj_name = (package->name && package->name[0]) ? package->name : "app";
 	const char *tgt_name = (target && target->name) ? target->name : proj_name;
 	const char *include_dir = build_config_include_dir(&a, project_dir, profile, tgt_name);
 	Try(fs_create_dir(rnstr_path(&a, include_dir, "nour", NULL)));
 	const char *header_path = rnstr_path(&a, include_dir, "nour", "config.h", NULL);
 
-	const char *proj_ver = (proj->version && proj->version[0]) ? proj->version : "0.1.0";
+	const char *proj_ver = (package->version && package->version[0]) ? package->version : "0.1.0";
 	i32 major = 0, minor = 0, patch = 0;
 	parse_semver(proj_ver, &major, &minor, &patch);
 
@@ -61,7 +65,8 @@ Result generate_config_header(
 	sanitize_macro_name(profile_name(profile), prof_upper, sizeof(prof_upper));
 
 	const char *content = rnstr_sprintf(
-		&a, CONFIG_HEADER_TEMPLATE, proj_name, proj_ver, major, minor, patch, tgt_name, prof_upper
+		&a, CONFIG_HEADER_TEMPLATE, proj_name, proj_ver, major, minor, patch,
+		lib && lib->package ? lib->package_target : tgt_name, prof_upper
 	);
 
 	return fs_write_if_changed(&a, header_path, content);
@@ -1197,6 +1202,22 @@ static bool targets_contain(Target **targets, usize count, const Target *t)
 	return false;
 }
 
+// Turns the imports `name` needs, or every target's, into ordinary Libraries.
+static Result
+resolve_imports(Arena *a, const Project *proj, const char *project_dir, const char *name)
+{
+	usize n = 0;
+	Target **roots =
+		arena_alloc(a, (build_count_strings((const char **)proj->targets) + 1) * sizeof(*roots));
+	for (void **t = proj->targets; *t; ++t) {
+		if (!name || !name[0] || strcmp(((Target *)*t)->name, name) == 0) {
+			roots[n++] = *t;
+		}
+	}
+	// The manifest's own struct: resolving only adds to it.
+	return imports_resolve((Project *)proj, project_dir, roots, n, build_events);
+}
+
 Result build_target(
 	const Project *proj, const char *project_dir, const char *target_name, const char *profile
 ) {
@@ -1211,6 +1232,7 @@ Result build_target(
 	Build b __attribute__((cleanup(end_build))) = {.lock = CACHE_LOCK_NONE};
 	Try(begin_build(&a, proj, project_dir, profile, &b));
 
+	Try(resolve_imports(&a, proj, b.env.project_dir, target_name));
 	DepPlan plan = {0};
 	Try(deps_resolve(proj, target_name, &a, &plan));
 	Try(gits_prepare(&a, proj, b.env.project_dir, plan.targets, plan.count, build_events, &b.gits));
@@ -1235,30 +1257,28 @@ Result build_tests(
 	arena_scratch(a, 64 * 1024);
 	Build b __attribute__((cleanup(end_build))) = {.lock = CACHE_LOCK_NONE};
 	Try(begin_build(&a, proj, project_dir, profile, &b));
-
-	usize num_tests = 0;
-	for (void **t = proj->tests; *t; ++t) {
-		num_tests++;
-	}
+	usize num_tests = build_count_strings((const char **)proj->tests);
 	DepPlan *plans = arena_alloc(&a, num_tests * sizeof(*plans));
 	Target **tests = arena_alloc(&a, num_tests * sizeof(*tests));
 	usize num_selected = 0, num_deps = 0;
 	for (void **t = proj->tests; *t; ++t) {
 		Test *test = *t;
-		if (test_name && test_name[0] && (!test->name || strcmp(test->name, test_name) != 0)) {
-			continue;
+		if (!test_name || !test_name[0] || (test->name && strcmp(test->name, test_name) == 0)) {
+			tests[num_selected++] = (Target *)test;
 		}
-		DepPlan *plan = &plans[num_selected];
-		*plan		  = (DepPlan){0};
-		Try(deps_resolve_test(proj, test, &a, plan));
-		Try(gits_prepare(
-			&a, proj, b.env.project_dir, plan->targets, plan->count, build_events, &b.gits
-		));
-		tests[num_selected++] = (Target *)test;
-		num_deps += plan->count;
 	}
 	if (!num_selected) {
 		return Err(ERR_TARGET_NOT_FOUND, test_name, proj->name);
+	}
+	Try(imports_resolve((Project *)proj, b.env.project_dir, tests, num_selected, build_events));
+	for (usize s = 0; s < num_selected; ++s) {
+		DepPlan *plan = &plans[s];
+		*plan		  = (DepPlan){0};
+		Try(deps_resolve_test(proj, (const Test *)tests[s], &a, plan));
+		Try(gits_prepare(
+			&a, proj, b.env.project_dir, plan->targets, plan->count, build_events, &b.gits
+		));
+		num_deps += plan->count;
 	}
 
 	// Everything the selected tests are made of, each once and dependencies first:

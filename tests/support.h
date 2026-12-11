@@ -73,6 +73,9 @@ void vendor_hello_shared(const char *dir, i32 value, const char *file, const cha
 /* A Library `hello` prebuilt from `path`, a Library `mid` that uses it, and an
  * app that uses mid and includes <hello.h>. It prints "hello=<hello()> mid=<mid()>". */
 void write_prebuilt_app(const char *dir, const char *cc, const char *path);
+/* Commits what is in <dir>/remote/<name> on `main`, tags it `tag` and pushes to
+ * the bare <dir>/remote/<name>.git, whose url goes in `url` as file://. */
+void git_publish(const char *dir, const char *name, const char *tag, char *url, usize cap);
 /* A git repository <dir>/remote/hello.git, holding include/hello.h and
  * src/hello.c whose hello() returns `value`. Each call commits on `main` and
  * tags the commit `v<value>`. The url goes in `url`, as file://. */

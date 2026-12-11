@@ -265,48 +265,17 @@ static const char *resolve_profile(Context *ctx)
 	return is_release ? "release" : "debug";
 }
 
-typedef struct {
-	f64 preprocess_ms;
-	f64 load_ms;
-} ManifestTiming;
-
-/* Preprocesses project.nour into .nour/project.nour.c and compiles that into
- * .nour/libnour.so. Each is rewritten only when it changes, so repeated
- * commands keep the shared object and skip the compile. */
-static Result
-prepare_manifest(Arena *a, const char *project_dir, ManifestTiming *timing, const char **out_so)
+/* Builds .nour/libnour.so from project.nour. */
+static Result prepare_manifest(Arena *a, const char *project_dir, const char **out_so)
 {
 	const char *nour_path = rnstr_path(a, project_dir, "project.nour", NULL);
 	if (!fs_file_exists(nour_path)) {
 		return Err(ERR_FILE_NOT_FOUND, nour_path);
 	}
 	const char *dot_nour = rnstr_path(a, project_dir, ".nour", NULL);
-	const char *c_path = rnstr_path(a, dot_nour, "project.nour.c", NULL);
-	const char *so_path = rnstr_path(a, dot_nour, "libnour.so", NULL);
 	Try(fs_create_dir(dot_nour));
-
-	f64 start = time_ms();
-	char *generated = NULL;
-	Try(preprocess_file(nour_path, &generated));
-	defer(free, generated);
-
-	char *existing = NULL;
-	Result read = fs_read_file(a, c_path, &existing);
-	result_free(&read); // a missing file is simply written
-	bool changed = !read.ok || strcmp(existing, generated) != 0;
-	if (changed) {
-		Try(fs_write_file_atomic(a, c_path, generated));
-	}
-	timing->preprocess_ms = time_ms() - start;
-
-	start = time_ms();
-	if (changed || !fs_is_up_to_date(so_path, c_path)) {
-		Try(compile_manifest(c_path, so_path));
-	}
-	timing->load_ms = time_ms() - start;
-
-	*out_so = so_path;
-	return Ok(NULL);
+	*out_so = rnstr_path(a, dot_nour, "libnour.so", NULL);
+	return loader_build(a, nour_path, rnstr_path(a, dot_nour, "project.nour.c", NULL), *out_so);
 }
 
 /* `nour <name>` must always mean the command, so no action may take its name;
@@ -443,9 +412,8 @@ static Result execute_project_build(
 ) {
 	f64 total_start = time_ms();
 
-	ManifestTiming timing;
 	const char *so_path = NULL;
-	Try(prepare_manifest(a, project_dir, &timing, &so_path));
+	Try(prepare_manifest(a, project_dir, &so_path));
 
 	Project *proj = Unwrap(load_manifest(so_path));
 	defer(unload_manifest);
@@ -732,9 +700,8 @@ Result cmd_test(Context *ctx)
 
 	// Until the tests run, any failure is a build or manifest error.
 	ctx->exit_code = 2;
-	ManifestTiming timing;
 	const char *so_path = NULL;
-	Try(prepare_manifest(&a, project_dir, &timing, &so_path));
+	Try(prepare_manifest(&a, project_dir, &so_path));
 	Project *proj = Unwrap(load_manifest(so_path));
 	defer(unload_manifest);
 	Try(check_actions(ctx->cli, proj));
@@ -779,9 +746,8 @@ Result cmd_actions(Context *ctx)
 		project_dir = ctx->args[0];
 
 	arena_scratch(a, 4096);
-	ManifestTiming timing;
 	const char *so_path = NULL;
-	Try(prepare_manifest(&a, project_dir, &timing, &so_path));
+	Try(prepare_manifest(&a, project_dir, &so_path));
 	Project *proj = Unwrap(load_manifest(so_path));
 	defer(unload_manifest);
 	Try(check_actions(ctx->cli, proj));
@@ -822,9 +788,8 @@ Result cmd_update(Context *ctx)
 	}
 
 	arena_scratch(a, 4096);
-	ManifestTiming timing;
 	const char *so_path = NULL;
-	Try(prepare_manifest(&a, project_dir, &timing, &so_path));
+	Try(prepare_manifest(&a, project_dir, &so_path));
 	Project *proj = Unwrap(load_manifest(so_path));
 	defer(unload_manifest);
 	if (!name && (!proj->gits || !proj->gits[0])) {
@@ -847,9 +812,8 @@ Result cmd_action(Context *ctx)
 		return Ok(NULL);
 	}
 
-	ManifestTiming timing;
 	const char *so_path = NULL;
-	Try(prepare_manifest(&a, project_dir, &timing, &so_path));
+	Try(prepare_manifest(&a, project_dir, &so_path));
 	Project *proj = Unwrap(load_manifest(so_path));
 	defer(unload_manifest);
 	Try(check_actions(ctx->cli, proj));

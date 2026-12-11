@@ -321,28 +321,36 @@ void write_prebuilt_app(const char *dir, const char *cc, const char *path)
 	);
 }
 
-void git_hello(const char *dir, i32 value, char *url, usize cap)
+void git_publish(const char *dir, const char *name, const char *tag, char *url, usize cap)
 {
 	arena_scratch(a, 4096);
-	const char *work = rnstr_path(&a, dir, "remote", "work", NULL);
-	const char *bare = rnstr_path(&a, dir, "remote", "hello.git", NULL);
-	write_test_file(work, "include/hello.h", "int hello(void);\n");
-	write_test_file(
-		work, "src/hello.c", rnstr_sprintf(&a, "int hello(void) { return %d; }\n", value)
-	);
+	const char *remote = rnstr_path(&a, dir, "remote", NULL);
+	const char *work = rnstr_path(&a, remote, name, NULL);
+	const char *bare = rnstr_path(&a, remote, rnstr_sprintf(&a, "%s.git", name), NULL);
 	const char *cmd = rnstr_sprintf(
-		&a,
-		"cd %s && { [ -d %s ] || git init -q --bare -b main %s; } && "
-		"{ [ -d .git ] || git init -q -b main; } && git add -A && "
-		"git -c user.name=t -c user.email=t@t commit -q -m v%d && git tag -f v%d >/dev/null && "
-		"git push -q -f %s main v%d",
-		sh_quote(&a, work), sh_quote(&a, bare), sh_quote(&a, bare), value, value,
-		sh_quote(&a, bare), value
-	);
+		   &a,
+		   "cd %s && { [ -d %s ] || git init -q --bare -b main %s; } && "
+		   "{ [ -d .git ] || git init -q -b main; } && git add -A && "
+		   "git -c user.name=t -c user.email=t@t commit -q --allow-empty -m %s && "
+		   "git tag -f %s >/dev/null && git push -q -f %s main %s",
+		   sh_quote(&a, work), sh_quote(&a, bare), sh_quote(&a, bare), sh_quote(&a, tag),
+		   sh_quote(&a, tag), sh_quote(&a, bare), sh_quote(&a, tag)
+	   );
 	if (system(cmd) != 0) {
 		abort();
 	}
 	snprintf(url, cap, "file://%s", bare);
+}
+
+void git_hello(const char *dir, i32 value, char *url, usize cap)
+{
+	arena_scratch(a, 4096);
+	const char *work = rnstr_path(&a, dir, "remote", "hello", NULL);
+	write_test_file(work, "include/hello.h", "int hello(void);\n");
+	write_test_file(
+		work, "src/hello.c", rnstr_sprintf(&a, "int hello(void) { return %d; }\n", value)
+	);
+	git_publish(dir, "hello", rnstr_sprintf(&a, "v%d", value), url, cap);
 }
 
 void write_git_app(const char *dir, const char *cc, const char *url, const char *rev)
