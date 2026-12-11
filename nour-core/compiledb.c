@@ -1,6 +1,7 @@
 #include "build_internal.h"
 #include "arena.h"
 #include "fs.h"
+#include "imports.h"
 #include "utils.h"
 
 #include <string.h>
@@ -35,23 +36,39 @@ compile_entries_path(Arena *a, const char *project_dir, const char *profile, con
 // are absent until they are.
 static Result write_compile_database(Arena *a, const Project *proj, const BuildEnv *env)
 {
-	usize count = build_count_strings((const char **)proj->targets) +
-				  build_count_strings((const char **)proj->tests);
-	const char **parts = arena_alloc(a, (count ? count : 1) * sizeof(*parts));
-	usize n = 0;
-
+	StrList names = {0};
 	void **lists[] = {proj->targets, proj->tests};
 	for (usize l = 0; l < 2; ++l) {
 		for (void **t = lists[l]; t && *t; ++t) {
-			const Target *target = *t;
-			const char *path =
-				compile_entries_path(a, env->project_dir, env->profile, target->name);
-			char *entries = NULL;
-			Result read = fs_read_file(a, path, &entries);
-			result_free(&read); // not built yet
-			if (read.ok && entries[0]) {
-				parts[n++] = entries;
+			Try(build_strlist_push(a, &names, ((const Target *)*t)->name));
+		}
+	}
+	// What came with an import is among the targets only in a run that reaches it.
+	for (void **t = proj->targets; t && *t; ++t) {
+		const Library *lib = *t;
+		if (lib->kind != T_LIBRARY || !lib->import) {
+			continue;
+		}
+		StrView rest = sv_fromc(imports_brought(a, env->project_dir, lib->name));
+		while (!sv_empty(rest)) {
+			StrView line;
+			sv_split(rest, '\n', &line, &rest);
+			const char *name = rnstr_sv_dup(a, line);
+			if (name[0] && !build_strlist_contains(&names, name)) {
+				Try(build_strlist_push(a, &names, name));
 			}
+		}
+	}
+
+	const char **parts = arena_alloc(a, (names.count ? names.count : 1) * sizeof(*parts));
+	usize n = 0;
+	for (usize i = 0; i < names.count; ++i) {
+		const char *path = compile_entries_path(a, env->project_dir, env->profile, names.items[i]);
+		char *entries = NULL;
+		Result read = fs_read_file(a, path, &entries);
+		result_free(&read); // not built yet
+		if (read.ok && entries[0]) {
+			parts[n++] = entries;
 		}
 	}
 

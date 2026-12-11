@@ -113,8 +113,6 @@ that changed.
 - Actions in an imported Library (an error).
 - Relative paths inside an imported Library's `cflags` or `ldflags` are not
   rewritten into the checkout.
-- `compile_commands.json` lists the Libraries that came along with an import only
-  after a build that reached them.
 - `.from` on Executable, Test or Module, and `.mods` on a Library with `.from`
   (an error).
 - Locked commits are fetched by hash, which a server must allow. GitHub,

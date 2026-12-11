@@ -775,3 +775,47 @@ TEST(CliImport, an_import_left_out_of_targets_says_to_add_it)
 	ASSERT_NE(out.exit_code, 0);
 	ASSERT_STR_CONTAINS(out.stderr_str, "add &lib to .targets");
 }
+
+// What came with an import stays in the database until the import is gone.
+TEST(CliImport, building_one_target_keeps_the_database_entries_an_import_brought)
+{
+	TMPDIR_AUTO(td);
+	LoggingCc w = logging_cc(td.path);
+	char url[700];
+	publish_foo(td.path, url, sizeof(url));
+	arena_scratch(a, 4096);
+	write_test_file(
+		td.path, "main.c", "#include <core.h>\nint main(void) { return core() != 42; }\n"
+	);
+	write_test_file(td.path, "plain.c", "int main(void) { return 0; }\n");
+	const char *plain = "Executable plain = {\n    .root = \"plain.c\",\n};\n";
+	write_test_file(
+		td.path, "project.nour",
+		rnstr_sprintf(
+			&a,
+			"Git foo = git(\"%s\", \"v1\");\nLibrary dep = import(foo, \"core\");\n"
+			"Executable app = {\n    .root = \"main.c\",\n    .deps = { &dep },\n};\n%s"
+			"Project P = {\n    .cc = \"%s\",\n    .targets = { &dep, &app, &plain },\n};\n",
+			url, plain, w.cc
+		)
+	);
+
+	CliOutput out;
+	ASSERT_TRUE(run_cli(td.path, "build", &out));
+	ASSERT_EQ(out.exit_code, 0);
+	ASSERT_TRUE(run_sh("grep -q util/util.c '%s/compile_commands.json'", td.path));
+	ASSERT_TRUE(run_cli(td.path, "build --target plain", &out));
+	ASSERT_EQ(out.exit_code, 0);
+	ASSERT_TRUE(run_sh("grep -q util/util.c '%s/compile_commands.json'", td.path));
+	ASSERT_TRUE(run_sh("grep -q core/core.c '%s/compile_commands.json'", td.path));
+
+	write_test_file(
+		td.path, "project.nour",
+		rnstr_sprintf(
+			&a, "%sProject P = {\n    .cc = \"%s\",\n    .targets = { &plain },\n};\n", plain, w.cc
+		)
+	);
+	ASSERT_TRUE(run_cli(td.path, "build", &out));
+	ASSERT_EQ(out.exit_code, 0);
+	ASSERT_FALSE(run_sh("grep -q util/util.c '%s/compile_commands.json'", td.path));
+}

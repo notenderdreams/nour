@@ -424,6 +424,7 @@ static Result fill(Repo *r, const Library *theirs, Library **out)
 
 	Library lib = *theirs;
 	lib.name = b->ours->name;
+	lib.import = b->ours->import; // still marks the user's as an import
 	lib.from = NULL;
 	lib.sources = gits_rebase_all(a, base, theirs->sources);
 	lib.includes = gits_rebase_all(a, base, theirs->includes);
@@ -487,8 +488,8 @@ static bool visit(Arena *a, Seen *seen, const void *t)
 	return true;
 }
 
-// The pending imports among `t` and what it depends on, into `found`.
-static void find_pending(Arena *a, const Target *t, Seen *seen, Seen *found)
+// `t` and all it depends on into `seen`, the pending imports among them into `found`.
+static void find_reached(Arena *a, const Target *t, Seen *seen, Seen *found)
 {
 	if (!t || !visit(a, seen, t)) {
 		return;
@@ -506,7 +507,7 @@ static void find_pending(Arena *a, const Target *t, Seen *seen, Seen *found)
 		deps = lib->deps;
 	}
 	for (; deps && *deps; ++deps) {
-		find_pending(a, *deps, seen, found);
+		find_reached(a, *deps, seen, found);
 	}
 }
 
@@ -530,6 +531,44 @@ static void publish_added(void)
 	state.added_count = 0;
 }
 
+static const char *record_path(Arena *a, const char *project_dir, const char *name)
+{
+	// '-' is in no Git's name, so this never meets a repository's directory.
+	const char *file = rnstr_sprintf(a, "%s-brought", name);
+	return rnstr_path(a, project_dir, ".nour", "imports", file, NULL);
+}
+
+const char *imports_brought(Arena *a, const char *project_dir, const char *name)
+{
+	char *text = NULL;
+	Result read = fs_read_file(a, record_path(a, project_dir, name), &text);
+	result_free(&read); // never resolved
+	return read.ok ? text : "";
+}
+
+// Writes down what came with each import of the user's that has been filled.
+static Result record_brought(void)
+{
+	for (const Binding *b = state.bindings; b; b = b->next) {
+		if (!b->declared || !b->filled) {
+			continue;
+		}
+		arena_scratch(a, 4096);
+		Seen seen = {0}, found = {0};
+		find_reached(&a, (const Target *)b->ours, &seen, &found);
+		strbuf_open(&a);
+		for (usize i = 0; i < seen.count; ++i) {
+			if (seen.items[i] != b->ours) {
+				strbuf_printf(&a, "%s\n", ((const Target *)seen.items[i])->name);
+			}
+		}
+		const char *text = strbuf_finish(&a);
+		const char *path = record_path(&a, state.project_dir, b->ours->name);
+		Try(fs_write_if_changed(&a, path, text));
+	}
+	return Ok(NULL);
+}
+
 Result imports_resolve(
 	Project *proj, const char *project_dir, Target *const *roots, usize count,
 	const BuildEvents *events
@@ -538,7 +577,7 @@ Result imports_resolve(
 	arena_scratch(a, 4096);
 	Seen seen = {0}, found = {0};
 	for (usize i = 0; i < count; ++i) {
-		find_pending(&a, roots[i], &seen, &found);
+		find_reached(&a, roots[i], &seen, &found);
 	}
 	if (!found.count) {
 		return Ok(NULL);
@@ -571,5 +610,5 @@ Result imports_resolve(
 		Try(fill(repos[i], origins[i], &ours));
 	}
 	publish_added();
-	return Ok(NULL);
+	return record_brought();
 }

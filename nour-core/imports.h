@@ -1,5 +1,6 @@
 #pragma once
 
+#include "arena.h"
 #include "events.h"
 #include "nour.h"
 #include "types.h"
@@ -18,6 +19,11 @@ Result imports_resolve(
 	const BuildEvents *events
 );
 void imports_release(void);
+
+/* The names of the Libraries that came with the import Library `name`, one per
+ * line, as last resolved; "" when it never was. Kept on disk for a run that
+ * does not reach it, such as a build of another target. */
+const char *imports_brought(Arena *a, const char *project_dir, const char *name);
 
 // Each entry of `.exports` must be a Library in `.targets`.
 Result imports_check_exports(const Project *proj);
