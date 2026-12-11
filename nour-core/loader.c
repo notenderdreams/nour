@@ -49,7 +49,7 @@ Result loader_build(Arena *a, const char *source, const char *c_path, const char
 	return Ok(NULL);
 }
 
-Result open_manifest(const char *path, void **out_handle, Project **out_project)
+Result loader_open(const char *path, void **out_handle, Project **out_project)
 {
 	// Local: manifests declare the same names, and none may see another's.
 	void *handle = dlopen(path, RTLD_NOW | RTLD_LOCAL);
@@ -75,7 +75,7 @@ Result open_manifest(const char *path, void **out_handle, Project **out_project)
 	return Ok(NULL);
 }
 
-void close_manifest(void *handle)
+void loader_close(void *handle)
 {
 	if (handle) {
 		dlclose(handle);
@@ -86,13 +86,13 @@ Result load_manifest(const char *path)
 {
 	unload_manifest();
 	Project *project = NULL;
-	Try(open_manifest(path, &g_loader_handle, &project));
+	Try(loader_open(path, &g_loader_handle, &project));
 	return Ok(project);
 }
 
 void unload_manifest(void)
 {
 	imports_release(); // they hang off the manifest being unloaded
-	close_manifest(g_loader_handle);
+	loader_close(g_loader_handle);
 	g_loader_handle = NULL;
 }

@@ -14,9 +14,9 @@ Result compile_manifest(const char *src, const char *dest);
  * the shared object and skip the compile. */
 Result loader_build(Arena *a, const char *source, const char *c_path, const char *so_path);
 
-// Loads a compiled manifest beside any already loaded; close with close_manifest.
-Result open_manifest(const char *path, void **out_handle, Project **out_project);
-void   close_manifest(void *handle);
+// Loads a compiled manifest beside any already loaded; close with loader_close.
+Result loader_open(const char *path, void **out_handle, Project **out_project);
+void   loader_close(void *handle);
 
 Result load_manifest(const char *path);
 

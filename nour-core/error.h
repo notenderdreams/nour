@@ -118,6 +118,7 @@ typedef enum {
 	ERR_IMPORT_TWICE,
 	ERR_IMPORT_NOT_LIBRARY,
 	ERR_IMPORT_REV,
+	ERR_IMPORT_TWO_GITS,
 	ERR_EXPORT_INVALID,
 	ERR_MAX,
 } ErrorCode;
@@ -259,6 +260,8 @@ __attribute__((unused)) static const char *const messages[] = {
 	[ERR_IMPORT_NOT_LIBRARY] = "Library '%s' of Git '%s' depends on '%s', which is not a Library",
 	[ERR_IMPORT_REV] = ("two revs of %s: %s asks for '%s' and %s asks for '%s'; to choose one for "
 						"all, declare `Git %s = git(\"%s\", \"%s\");` in project.nour"),
+	[ERR_IMPORT_TWO_GITS] =
+		"your Gits '%s' and '%s' name %s at different revs, but an import needs one: keep one",
 	[ERR_EXPORT_INVALID] = "Project '%s': .exports holds '%s', which is not a Library in .targets",
 };
 

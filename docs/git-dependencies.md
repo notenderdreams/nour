@@ -73,7 +73,8 @@ Project foo = {
 ### Their dependencies
 
 A repository's own Gits are fetched too, and pinned in `nour.lock` as
-`<parent>/<name>`.
+`<parent>/<name>`. One that several need has a single line, under whichever asked
+first, and `nour update` of that parent moves it.
 
 - There is one copy per url (a trailing `/` or `.git` is ignored).
 - Revs are compared as written. Two different ones stop the build. Declare a

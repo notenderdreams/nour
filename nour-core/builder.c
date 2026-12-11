@@ -1270,6 +1270,7 @@ Result build_tests(
 	if (!num_selected) {
 		return Err(ERR_TARGET_NOT_FOUND, test_name, proj->name);
 	}
+	// As in resolve_imports, this adds to the manifest's own struct.
 	Try(imports_resolve((Project *)proj, b.env.project_dir, tests, num_selected, build_events));
 	for (usize s = 0; s < num_selected; ++s) {
 		DepPlan *plan = &plans[s];

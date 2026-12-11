@@ -1,0 +1,14 @@
+// A Library imported from a repository, and one the project exports.
+Git foo = github("x/foo", "v1.0");
+
+Library core = import(foo, "core");
+
+Library api = {
+    .sources = { "api.c" },
+    .deps = { &core },
+};
+
+Project demo = {
+    .targets = { &core, &api },
+    .exports = { &api },
+};

@@ -414,14 +414,6 @@ static void write_two_users_app(
 	);
 }
 
-static const char *read_lock(Arena *a, const char *dir)
-{
-	char *text = NULL;
-	Result r = fs_read_file(a, rnstr_path(a, dir, "nour.lock", NULL), &text);
-	result_free(&r);
-	return r.ok ? text : "";
-}
-
 TEST(CliImport, a_repository_two_imports_need_is_built_once_and_locked)
 {
 	TMPDIR_AUTO(td);
@@ -437,8 +429,8 @@ TEST(CliImport, a_repository_two_imports_need_is_built_once_and_locked)
 	ASSERT_STR_CONTAINS(out.stdout_str, "sum=6");
 	ASSERT_EQ(cc_calls(&w).compiles, 4u); // main.c, two api.c and one base.c
 	arena_scratch(a, 4096);
-	ASSERT_STR_CONTAINS(read_lock(&a, td.path), "one/z ");
-	ASSERT_NULL(strstr(read_lock(&a, td.path), "two/z "));
+	ASSERT_STR_CONTAINS(lock_text(&a, td.path), "one/z ");
+	ASSERT_NULL(strstr(lock_text(&a, td.path), "two/z "));
 
 	// A new commit of the shared repository is used only after an update.
 	publish_base(td.path, 5, "v2", base, sizeof(base));
@@ -475,6 +467,7 @@ TEST(CliImport, two_revs_of_one_repository_stop_the_build_until_you_choose)
 	);
 	ASSERT_TRUE(run_cli(td.path, "run", &out));
 	ASSERT_STR_CONTAINS(out.stdout_str, "sum=10");
+	ASSERT_NULL(strstr(lock_text(&a, td.path), "/z "));
 }
 
 TEST(CliImport, repositories_that_need_each_other_are_a_cycle)
@@ -515,4 +508,136 @@ TEST(CliImport, repositories_that_need_each_other_are_a_cycle)
 	ASSERT_TRUE(run_cli(td.path, "build", &out));
 	ASSERT_NE(out.exit_code, 0);
 	ASSERT_STR_CONTAINS(out.stderr_str, "circular dependency");
+}
+
+TEST(CliImport, partial_builds_pin_a_shared_repository_once)
+{
+	TMPDIR_AUTO(td);
+	LoggingCc w = logging_cc(td.path);
+	char base[700], one[700], two[700];
+	publish_base(td.path, 3, "v1", base, sizeof(base));
+	publish_user_of_base(td.path, "one", base, "main", one, sizeof(one));
+	publish_user_of_base(td.path, "two", base, "main", two, sizeof(two));
+	write_two_users_app(td.path, w.cc, one, two, "");
+
+	CliOutput out;
+	ASSERT_TRUE(run_cli(td.path, "build --target a", &out));
+	ASSERT_EQ(out.exit_code, 0);
+	publish_base(td.path, 5, "v2", base, sizeof(base));
+	ASSERT_TRUE(run_cli(td.path, "build --target b", &out));
+	ASSERT_EQ(out.exit_code, 0);
+	arena_scratch(a, 4096);
+	ASSERT_NULL(strstr(lock_text(&a, td.path), "two/z "));
+	ASSERT_TRUE(run_cli(td.path, "run", &out));
+	ASSERT_STR_CONTAINS(out.stdout_str, "sum=6");
+}
+
+TEST(CliImport, a_failed_update_keeps_the_pins_of_what_did_not_move)
+{
+	TMPDIR_AUTO(td);
+	LoggingCc w = logging_cc(td.path);
+	char base[700], one[700], two[700];
+	publish_base(td.path, 3, "v1", base, sizeof(base));
+	publish_user_of_base(td.path, "one", base, "main", one, sizeof(one));
+	publish_user_of_base(td.path, "two", base, "main", two, sizeof(two));
+	write_two_users_app(td.path, w.cc, one, two, "");
+
+	CliOutput out;
+	ASSERT_TRUE(run_cli(td.path, "build", &out));
+	ASSERT_TRUE(run_sh("rm -rf '%s/remote/one.git'", td.path));
+	ASSERT_TRUE(run_cli(td.path, "update", &out));
+	ASSERT_NE(out.exit_code, 0);
+	arena_scratch(a, 4096);
+	ASSERT_STR_CONTAINS(lock_text(&a, td.path), "one/z ");
+}
+
+TEST(CliImport, two_of_your_gits_for_one_url_are_reported_in_either_order)
+{
+	TMPDIR_AUTO(td);
+	LoggingCc w = logging_cc(td.path);
+	char base[700], one[700], two[700];
+	publish_base(td.path, 3, "v1", base, sizeof(base));
+	publish_base(td.path, 5, "v2", base, sizeof(base));
+	publish_user_of_base(td.path, "one", base, "v1", one, sizeof(one));
+	publish_user_of_base(td.path, "two", base, "v1", two, sizeof(two));
+
+	arena_scratch(a, 2048);
+	const char *revs[][2] = {{"v1", "v2"}, {"v2", "v1"}};
+	for (usize i = 0; i < 2; ++i) {
+		write_two_users_app(
+			td.path, w.cc, one, two,
+			rnstr_sprintf(
+				&a, "Git x = git(\"%s\", \"%s\");\nGit y = git(\"%s\", \"%s\");\n", base,
+				revs[i][0], base, revs[i][1]
+			)
+		);
+		CliOutput out;
+		ASSERT_TRUE(run_cli(td.path, "build", &out));
+		ASSERT_NE(out.exit_code, 0);
+		ASSERT_STR_CONTAINS(out.stderr_str, "your Gits 'x' and 'y'");
+	}
+}
+
+TEST(CliImport, a_build_inside_an_action_keeps_the_name_you_gave_a_passed_on_export)
+{
+	TMPDIR_AUTO(td);
+	LoggingCc w = logging_cc(td.path);
+	char base[700], bar[700];
+	publish_base(td.path, 3, "v1", base, sizeof(base));
+	arena_scratch(a, 4096);
+	repo_file(
+		td.path, "bar", "project.nour",
+		rnstr_sprintf(
+			&a,
+			"Git z = git(\"%s\", \"v1\");\nLibrary base = import(z, \"base\");\n"
+			"Library api = {\n    .sources = { \"api.c\" },\n    .deps = { &base },\n};\n"
+			"Project bar_p = {\n    .targets = { &base, &api },\n};\n",
+			base
+		)
+	);
+	repo_file(td.path, "bar", "api.c", "int base(void);\nint api(void) { return base(); }\n");
+	git_publish(td.path, "bar", "v1", bar, sizeof(bar));
+	write_test_file(
+		td.path, "project.nour",
+		rnstr_sprintf(
+			&a,
+			"Git bar = git(\"%s\", \"v1\");\nLibrary api = import(bar, \"api\");\n"
+			"Library mine = import(bar, \"base\");\n"
+			"Executable one = {\n    .root = \"one.c\",\n    .deps = { &api },\n};\n"
+			"Executable two = {\n    .root = \"two.c\",\n    .deps = { &mine },\n};\n"
+			"Action both = script {\n\t{exe:one}\n\t{exe:two}\n};\n"
+			"Project P = {\n    .cc = \"%s\",\n    .targets = { &api, &mine, &one, &two },\n};\n",
+			bar, w.cc
+		)
+	);
+	write_test_file(td.path, "one.c", "int api(void);\nint main(void) { return api() != 3; }\n");
+	write_test_file(td.path, "two.c", "int base(void);\nint main(void) { return base() != 3; }\n");
+
+	CliOutput out;
+	ASSERT_TRUE(run_cli(td.path, "both", &out));
+	ASSERT_EQ(out.exit_code, 0);
+}
+
+TEST(CliImport, an_import_takes_no_type)
+{
+	TMPDIR_AUTO(td);
+	LoggingCc w = logging_cc(td.path);
+	char url[700];
+	publish_foo(td.path, url, sizeof(url));
+	arena_scratch(a, 2048);
+	write_test_file(
+		td.path, "project.nour",
+		rnstr_sprintf(
+			&a,
+			"Git foo = git(\"%s\", \"v1\");\n"
+			"Library lib = { .from = &foo, .import = \"core\", .type = SHARED };\n"
+			"Project P = {\n    .cc = \"%s\",\n    .targets = { &lib },\n};\n",
+			url, w.cc
+		)
+	);
+
+	CliOutput out;
+	ASSERT_TRUE(run_cli(td.path, "build", &out));
+	ASSERT_NE(out.exit_code, 0);
+	ASSERT_STR_CONTAINS(out.stderr_str, "takes no other fields");
 }

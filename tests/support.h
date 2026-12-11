@@ -4,6 +4,7 @@
  * public build calls with a compiler wrapper that logs each call. */
 
 #include "test.h"
+#include "arena.h"
 #include "nour.h"
 #include "types.h"
 
@@ -73,6 +74,8 @@ void vendor_hello_shared(const char *dir, i32 value, const char *file, const cha
 /* A Library `hello` prebuilt from `path`, a Library `mid` that uses it, and an
  * app that uses mid and includes <hello.h>. It prints "hello=<hello()> mid=<mid()>". */
 void write_prebuilt_app(const char *dir, const char *cc, const char *path);
+// nour.lock's text in `a`, or "" when there is none.
+const char *lock_text(Arena *a, const char *dir);
 /* Commits what is in <dir>/remote/<name> on `main`, tags it `tag` and pushes to
  * the bare <dir>/remote/<name>.git, whose url goes in `url` as file://. */
 void git_publish(const char *dir, const char *name, const char *tag, char *url, usize cap);

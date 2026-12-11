@@ -321,6 +321,14 @@ void write_prebuilt_app(const char *dir, const char *cc, const char *path)
 	);
 }
 
+const char *lock_text(Arena *a, const char *dir)
+{
+	char *text = NULL;
+	Result r = fs_read_file(a, rnstr_path(a, dir, "nour.lock", NULL), &text);
+	result_free(&r);
+	return r.ok ? text : "";
+}
+
 void git_publish(const char *dir, const char *name, const char *tag, char *url, usize cap)
 {
 	arena_scratch(a, 4096);

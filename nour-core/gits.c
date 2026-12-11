@@ -451,6 +451,21 @@ Result gits_prune(
 	return write_lock(a, proj, lock_path, old, &lock);
 }
 
+Result gits_forget(Arena *a, const Project *proj, const char *project_dir, const char *name)
+{
+	const char *lock_path, *old;
+	GitLock lock = {0};
+	Try(read_lock(a, project_dir, &lock_path, &old, &lock));
+	usize kept = 0;
+	for (usize i = 0; i < lock.count; ++i) {
+		if (strcmp(lock.items[i].name, name) != 0) {
+			lock.items[kept++] = lock.items[i];
+		}
+	}
+	lock.count = kept;
+	return write_lock(a, proj, lock_path, old, &lock);
+}
+
 Result gits_prepare(
 	Arena *a, const Project *proj, const char *project_dir, Target **targets, usize count,
 	const BuildEvents *events, GitPaths *paths
@@ -515,14 +530,14 @@ Result gits_update(
 		if (name && strcmp((*g)->name, name) != 0) {
 			continue;
 		}
-		// What it fetches for its own manifest moves with it, at the next build.
-		drop_nested(&lock, (*g)->name);
 		const char *commit = NULL;
 		Result r = fetch(&a, project_dir, *g, NULL, events, &commit);
 		if (!r.ok) {
 			return keep_fetched(&a, proj, lock_path, old, &lock, r);
 		}
 		gits_lock_set(&a, &lock, &(GitLockEntry){(*g)->name, (*g)->url, (*g)->rev, commit});
+		// What it fetches for its own manifest moves with it, at the next build.
+		drop_nested(&lock, (*g)->name);
 	}
 	return write_lock(&a, proj, lock_path, old, &lock);
 }

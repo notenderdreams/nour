@@ -41,6 +41,8 @@ Result gits_checkout(
 	Arena *a, const Project *proj, const char *project_dir, const Git *g, const char *name,
 	const BuildEvents *events, const char **out_dir
 );
+// Drops the line of `name`.
+Result gits_forget(Arena *a, const Project *proj, const char *project_dir, const char *name);
 // Where the Git locked as `name` is checked out, relative to the project.
 const char *gits_dir(Arena *a, const char *name);
 // `path` under `base`, unless it is absolute or there already.

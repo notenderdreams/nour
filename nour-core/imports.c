@@ -20,6 +20,7 @@ struct Repo {
 	const char *rev; // as asked for
 	const char *name; // its nour.lock name: "foo", or "foo/zlib"
 	const char *asker; // who first asked for it, for a rev conflict
+	const char *own; // the name of the user's Git for it, or NULL
 	const char *dir; // the checkout, relative to the project
 	Project	   *proj; // its manifest, once something is imported from it
 	void	   *handle;
@@ -54,7 +55,7 @@ static Imports state;
 void imports_release(void)
 {
 	for (Repo *r = state.repos; r; r = r->next) {
-		close_manifest(r->handle);
+		loader_close(r->handle);
 	}
 	if (state.root) {
 		arena_destroy(&state.arena);
@@ -124,26 +125,54 @@ static bool is_pending(const Library *lib)
 	return lib->import && lib->from;
 }
 
-static Result check_bare(const Library *lib)
+static Result check_no_fields(const Library *lib)
 {
-	if (lib->path || lib->sources || lib->includes || lib->mods || lib->public_includes ||
-		lib->defines || lib->public_defines || lib->std || lib->cflags || lib->ldflags ||
-		lib->system || lib->deps || lib->before || lib->after) {
+	if (lib->type != STATIC || lib->path || lib->sources || lib->includes || lib->mods ||
+		lib->public_includes || lib->defines || lib->public_defines || lib->std || lib->cflags ||
+		lib->ldflags || lib->system || lib->deps || lib->before || lib->after) {
 		return Err(ERR_IMPORT_FIELDS, lib->name, lib->name);
 	}
 	return Ok(NULL);
 }
 
 /* The Git of the user's manifest for `url`, or NULL. Their own choice of rev
- * settles what the repositories they use ask for. */
-static const Git *user_git(const char *url)
+ * settles what the repositories they use ask for, so they may make only one. */
+static Result user_git(const char *url, const Git **out)
 {
+	arena_scratch(a, 1024);
+	*out = NULL;
 	for (Git **g = state.root->gits; g && *g; ++g) {
-		if (strcmp(normalize_url(&state.arena, (*g)->url), url) == 0) {
-			return *g;
+		if (strcmp(normalize_url(&a, (*g)->url), url) != 0) {
+			continue;
+		}
+		if (*out && strcmp((*out)->rev ? (*out)->rev : "", (*g)->rev ? (*g)->rev : "") != 0) {
+			return Err(ERR_IMPORT_TWO_GITS, (*out)->name, (*g)->name, url);
+		}
+		*out = *g;
+	}
+	return Ok(NULL);
+}
+
+/* The line nour.lock already has for `url` at `rev` on some repository's
+ * behalf, so one shared by several keeps one pin whichever of them asks first. */
+static Result shared_pin(const char *url, const char *rev, const GitLockEntry **out)
+{
+	Arena *a = &state.arena;
+	*out		= NULL;
+	char *text = NULL;
+	Result read = fs_read_file(a, rnstr_path(a, state.project_dir, "nour.lock", NULL), &text);
+	result_free(&read); // no lock yet
+	GitLock *lock = arena_alloc(a, sizeof(*lock));
+	*lock		  = (GitLock){0};
+	Try(gits_lock_parse(a, read.ok ? text : "", lock));
+	for (usize i = 0; i < lock->count && !*out; ++i) {
+		const GitLockEntry *e = &lock->items[i];
+		if (strchr(e->name, '/') && strcmp(e->rev, rev) == 0 &&
+			strcmp(normalize_url(a, e->url), url) == 0) {
+			*out = e;
 		}
 	}
-	return NULL;
+	return Ok(NULL);
 }
 
 /* The checkout of `g`, which `from`'s manifest declares; the user's own when
@@ -152,10 +181,15 @@ static Result repo_for(const Repo *from, const Git *g, Repo **out)
 {
 	Arena *a = &state.arena;
 	const char *url = normalize_url(a, g->url);
-	const Git *own = from ? user_git(url) : NULL;
-	if (own) {
-		g = own;
-		from = NULL;
+	if (from) {
+		const Git *own = NULL;
+		Try(user_git(url, &own));
+		if (own) {
+			const char *line = rnstr_sprintf(a, "%s/%s", from->name, g->name);
+			Try(gits_forget(a, state.root, state.project_dir, line));
+			g = own;
+			from = NULL;
+		}
 	}
 	const char *rev = g->rev ? g->rev : "";
 	const char *asker = from ? rnstr_sprintf(a, "Git '%s'", from->name) :
@@ -166,31 +200,50 @@ static Result repo_for(const Repo *from, const Git *g, Repo **out)
 			continue;
 		}
 		if (strcmp(r->rev, rev) != 0) {
+			if (!from && r->own) {
+				return Err(ERR_IMPORT_TWO_GITS, r->own, g->name, url);
+			}
 			return Err(ERR_IMPORT_REV, url, r->asker, r->rev, asker, rev, g->name, g->url, r->rev);
 		}
 		*out = r;
 		return Ok(NULL);
 	}
 
+	Git git = *g;
+	if (from) {
+		git.name = rnstr_sprintf(a, "%s/%s", from->name, g->name);
+		const GitLockEntry *pin = NULL;
+		Try(shared_pin(url, rev, &pin));
+		if (pin) {
+			git.name = pin->name;
+			git.url = pin->url; // as locked, or the pin would look stale
+		}
+	}
 	Repo *r = arena_alloc(a, sizeof(*r));
 	*r		= (Repo){
 			 .url	= url,
 			 .rev	= rnstr_dup(a, rev),
-			 .name	= from ? rnstr_sprintf(a, "%s/%s", from->name, g->name) : rnstr_dup(a, g->name),
+			 .name	= rnstr_dup(a, git.name),
 			 .asker = asker,
+			 .own	= from ? NULL : rnstr_dup(a, g->name),
 	 };
-	Try(gits_checkout(a, state.root, state.project_dir, g, r->name, state.events, &r->dir));
+	Try(gits_checkout(a, state.root, state.project_dir, &git, r->name, state.events, &r->dir));
 	r->next = state.repos;
 	state.repos = r;
 	*out		= r;
 	return Ok(NULL);
 }
 
+// What `r` offers: its .exports, or else its targets, of which only Libraries count.
+static void **export_list(const Repo *r)
+{
+	return r->proj->exports ? r->proj->exports : r->proj->targets;
+}
+
 // The Library `r` exports as `name`, or NULL.
 static Library *find_export(const Repo *r, const char *name)
 {
-	void **list = r->proj->exports ? r->proj->exports : r->proj->targets;
-	for (; list && *list; ++list) {
+	for (void **list = export_list(r); list && *list; ++list) {
 		if (is_library(*list) && strcmp(((Target *)*list)->name, name) == 0) {
 			return *list;
 		}
@@ -200,37 +253,45 @@ static Library *find_export(const Repo *r, const char *name)
 
 static const char *export_names(const Repo *r)
 {
-	void **list = r->proj->exports ? r->proj->exports : r->proj->targets;
-	const char *names = "";
-	for (; list && *list; ++list) {
+	strbuf_open(&state.arena);
+	bool any = false;
+	for (void **list = export_list(r); list && *list; ++list) {
 		if (is_library(*list)) {
-			names = rnstr_sprintf(
-				&state.arena, "%s%s%s", names, names[0] ? ", " : "", ((Target *)*list)->name
-			);
+			strbuf_printf(&state.arena, "%s%s", any ? ", " : "", ((Target *)*list)->name);
+			any = true;
 		}
 	}
-	return names[0] ? names : "none";
+	const char *names = strbuf_finish(&state.arena);
+	return any ? names : "none";
 }
+
+static Result
+find_origin(const Repo *from, const Git *git, const char *name, Repo **out_repo, Library **out);
 
 /* Every import() of the user's that names an export of `r` stands for it from
  * now on, so what depends on that export uses the user's Library, not a copy. */
-static Result bind_declared(const Repo *r)
+static Result bind_declared(Repo *r)
 {
+	arena_scratch(a, 1024);
 	for (void **t = state.root->targets; t && *t; ++t) {
 		Library *lib = *t;
 		if (!is_library(lib) || !is_pending(lib) || !lib->from->rev ||
 			strcmp(lib->from->rev, r->rev) != 0 ||
-			strcmp(normalize_url(&state.arena, lib->from->url), r->url) != 0) {
+			strcmp(normalize_url(&a, lib->from->url), r->url) != 0) {
 			continue;
 		}
-		const Library *theirs = find_export(r, lib->import);
-		// A missing or passed-on export is dealt with when something needs it.
-		if (!theirs || theirs->import) {
+		Library *theirs = find_export(r, lib->import);
+		// A missing export is reported when something needs it.
+		if (!theirs) {
 			continue;
+		}
+		Repo *origin = r;
+		if (is_pending(theirs)) {
+			Try(find_origin(r, theirs->from, theirs->import, &origin, &theirs));
 		}
 		const Binding *b = find_binding(theirs);
 		if (b && b->ours != lib) {
-			return Err(ERR_IMPORT_TWICE, b->ours->name, lib->name, theirs->name, r->name);
+			return Err(ERR_IMPORT_TWICE, b->ours->name, lib->name, theirs->name, origin->name);
 		}
 		if (!b) {
 			bind(theirs, lib, true);
@@ -257,7 +318,7 @@ static Result load_repo(Repo *r)
 	Try(fs_create_dir(dir));
 	const char *so = rnstr_path(a, dir, "manifest.so", NULL);
 	Try(loader_build(a, source, rnstr_path(a, dir, "manifest.c", NULL), so));
-	Try(open_manifest(so, &r->handle, &r->proj));
+	Try(loader_open(so, &r->handle, &r->proj));
 	Try(imports_check_exports(r->proj));
 	Try(gits_prune(a, state.root, state.project_dir, r->name, r->proj->gits));
 	return bind_declared(r);
@@ -276,7 +337,7 @@ find_origin(const Repo *from, const Git *git, const char *name, Repo **out_repo,
 		if (!lib) {
 			return Err(ERR_IMPORT_UNKNOWN, r->name, name, export_names(r));
 		}
-		if (!lib->import || !lib->from) {
+		if (!is_pending(lib)) {
 			*out_repo = r;
 			*out	  = lib;
 			return Ok(NULL);
@@ -386,7 +447,7 @@ static Result fill(Repo *r, const Library *theirs, Library **out)
 		}
 		Repo	*dep_repo = r;
 		Library *origin = theirs->deps[i];
-		if (dep->import && dep->from) {
+		if (is_pending(dep)) {
 			Try(find_origin(r, dep->from, dep->import, &dep_repo, &origin));
 		}
 		Library *ours = NULL;
@@ -494,7 +555,7 @@ Result imports_resolve(
 	Library **origins = arena_alloc(&a, found.count * sizeof(*origins));
 	for (usize i = 0; i < found.count; ++i) {
 		Library *lib = (Library *)found.items[i];
-		Try(check_bare(lib));
+		Try(check_no_fields(lib));
 		Try(find_origin(NULL, lib->from, lib->import, &repos[i], &origins[i]));
 		const Binding *b = find_binding(origins[i]);
 		if (!b) {
