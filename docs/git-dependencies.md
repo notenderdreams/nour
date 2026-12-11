@@ -4,7 +4,8 @@ A manifest names a git repository with `Git`, and a `Library` builds from it
 with `.from`. Nour fetches the repository and pins the exact commit in
 `nour.lock`.
 
-The requirements are in `.scratch/git-deps/spec.md` (local, gitignored).
+The requirements are in `.scratch/git-deps/spec.md` and `.scratch/imports/spec.md`
+(local, gitignored).
 
 ## Declaring one
 
@@ -31,6 +32,55 @@ Executable app = {
   `.from` are relative to the repository. Absolute paths stay as written.
 - Several Libraries may build from one Git. It is fetched once.
 - A Git may be declared below the Library that uses it.
+
+## Importing from a repository's own manifest
+
+When the repository has a `project.nour`, import a Library from it instead of
+listing its files:
+
+```c
+Git foo = github("x/foo", "v1.0");
+
+Library core = import(foo, "core"); // the Library `core` that foo exports
+
+Executable app = {
+	.sources = { "src/*.c" },
+	.deps    = { &core },
+};
+
+Project app_project = { .targets = { &core, &app } };
+```
+
+The author says what is public:
+
+```c
+Project foo = {
+	.targets = { &core, &simd, &bench_helper },
+	.exports = { &core, &simd }, // without .exports, every Library in .targets
+};
+```
+
+- The name you declare (`core` above) is yours. It names the output file, and an
+  import takes no other fields.
+- What the export depends on comes along, named after the Git: `foo_util`.
+- Their sources, Modules, includes, defines, flags, standard and system
+  libraries apply. So does `<nour/config.h>` with their name and version.
+- Your compiler, profile and toolchain apply. Their Tests, Executables,
+  profiles and toolchains are ignored.
+- Their manifest is compiled and run on your machine. `.from` with `.sources`
+  runs none of it.
+
+### Their dependencies
+
+A repository's own Gits are fetched too, and pinned in `nour.lock` as
+`<parent>/<name>`. One that several need has a single line, under whichever asked
+first, and `nour update` of that parent moves it.
+
+- There is one copy per url (a trailing `/` or `.git` is ignored).
+- Revs are compared as written. Two different ones stop the build. Declare a
+  `Git` for that url in your manifest and everyone uses yours.
+- `nour update` drops these lines for the Gits it moves; the next build fetches
+  them at their rev again.
 
 ## What a build does
 
@@ -60,7 +110,11 @@ that changed.
 ## Not yet
 
 - Archive URLs with checksums.
-- Including a fetched repository's own `.nour` manifest.
+- Actions in an imported Library (an error).
+- Relative paths inside an imported Library's `cflags` or `ldflags` are not
+  rewritten into the checkout.
+- `compile_commands.json` lists the Libraries that came along with an import only
+  after a build that reached them.
 - `.from` on Executable, Test or Module, and `.mods` on a Library with `.from`
   (an error).
 - Locked commits are fetched by hash, which a server must allow. GitHub,

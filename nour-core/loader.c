@@ -1,12 +1,16 @@
 #include "loader.h"
 #include "nour.h"
 #include "arena.h"
+#include "fs.h"
+#include "imports.h"
+#include "parser.h"
 #include "utils.h"
 
 #include <dlfcn.h>
 #include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 
 static void *g_loader_handle = NULL;
 
@@ -26,34 +30,69 @@ Result compile_manifest(const char *src, const char *dest)
 	return Ok(NULL);
 }
 
-Result load_manifest(const char *path)
+Result loader_build(Arena *a, const char *source, const char *c_path, const char *so_path)
 {
-	unload_manifest();
-	g_loader_handle = dlopen(path, RTLD_NOW);
-	if (!g_loader_handle) {
+	char *generated = NULL;
+	Try(preprocess_file(source, &generated));
+	defer(free, generated);
+
+	char *existing = NULL;
+	Result read = fs_read_file(a, c_path, &existing);
+	result_free(&read); // a missing file is simply written
+	bool changed = !read.ok || strcmp(existing, generated) != 0;
+	if (changed) {
+		Try(fs_write_file_atomic(a, c_path, generated));
+	}
+	if (changed || !fs_is_up_to_date(so_path, c_path)) {
+		Try(compile_manifest(c_path, so_path));
+	}
+	return Ok(NULL);
+}
+
+Result loader_open(const char *path, void **out_handle, Project **out_project)
+{
+	// Local: manifests declare the same names, and none may see another's.
+	void *handle = dlopen(path, RTLD_NOW | RTLD_LOCAL);
+	if (!handle) {
 		return Err(ERR_DLOPEN, dlerror());
 	}
 
-	NourGetProjectFn get_project = (NourGetProjectFn)dlsym(g_loader_handle, "nour_get_project");
+	NourGetProjectFn get_project = (NourGetProjectFn)dlsym(handle, "nour_get_project");
 	if (!get_project) {
 		Result r = Err(ERR_DLSYM, dlerror());
-		unload_manifest();
+		dlclose(handle);
 		return r;
 	}
 
 	Project *project = get_project();
 	if (!project) {
-		unload_manifest();
+		dlclose(handle);
 		return Err(ERR_NULL_PROJECT);
 	}
 
+	*out_handle	 = handle;
+	*out_project = project;
+	return Ok(NULL);
+}
+
+void loader_close(void *handle)
+{
+	if (handle) {
+		dlclose(handle);
+	}
+}
+
+Result load_manifest(const char *path)
+{
+	unload_manifest();
+	Project *project = NULL;
+	Try(loader_open(path, &g_loader_handle, &project));
 	return Ok(project);
 }
 
 void unload_manifest(void)
 {
-	if (g_loader_handle) {
-		dlclose(g_loader_handle);
-		g_loader_handle = NULL;
-	}
+	imports_release(); // they hang off the manifest being unloaded
+	loader_close(g_loader_handle);
+	g_loader_handle = NULL;
 }

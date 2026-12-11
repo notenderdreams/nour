@@ -242,7 +242,7 @@ static bool list_takes(const char *type, const char *kind)
 	}
 	usize len = strlen(kind);
 	if (strcmp(type, "Module list") == 0 || strcmp(type, "Test list") == 0 ||
-		strcmp(type, "Action list") == 0) {
+		strcmp(type, "Library list") == 0 || strcmp(type, "Action list") == 0) {
 		return strncmp(type, kind, len) == 0 && type[len] == ' ';
 	}
 	return true;

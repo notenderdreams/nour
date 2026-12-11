@@ -251,7 +251,9 @@ TEST(Deps, invalid_dependency_pointer)
 	Result	r = deps_resolve(&proj, NULL, &a, &plan);
 	ASSERT_FALSE(r.ok);
 	ASSERT_TRUE(r.error != NULL);
-	ASSERT_STR_EQ(r.error, "target 'app' has invalid dependency 'ghost'");
+	ASSERT_STR_EQ(
+		r.error, "target 'app' depends on 'ghost', which is not listed: add &ghost to .targets"
+	);
 	result_free(&r);
 }
 
@@ -518,7 +520,9 @@ TEST(Deps, test_with_unknown_dependency_rejected)
 	DepPlan plan = {0};
 	Result	r = deps_resolve_test(&proj, &unit, &a, &plan);
 	ASSERT_FALSE(r.ok);
-	ASSERT_STR_CONTAINS(r.error, "target 'unit' has invalid dependency 'stray'");
+	ASSERT_STR_CONTAINS(
+		r.error, "target 'unit' depends on 'stray', which is not listed: add &stray to .targets"
+	);
 	result_free(&r);
 }
 

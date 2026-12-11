@@ -53,6 +53,10 @@ static const SchemaField library_fields[] = {
 		Library, from, "Git",
 		"The fetched repository its sources, includes and path are relative to."
 	),
+	FIELD(
+		Library, import, "string",
+		"The export of .from's own project.nour this stands for. Set by import()."
+	),
 	FIELD(Library, sources, "string list", DOC_SOURCES " With none, the library is header-only."),
 	FIELD(Library, includes, "string list", DOC_INCLUDES),
 	FIELD(Library, mods, "Module list", DOC_MODS),
@@ -139,6 +143,10 @@ static const SchemaField project_fields[] = {
 		"Where outputs go, under <build_dir>/<profile>. Defaults to \"build\"."
 	),
 	FIELD(Project, targets, "target list", "Executables and libraries that nour build builds."),
+	FIELD(
+		Project, exports, "Library list",
+		"What others may import. Every library in .targets when not set."
+	),
 	FIELD(Project, tests, "Test list", "Tests that nour test runs. Never listed in .targets."),
 };
 

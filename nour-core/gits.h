@@ -34,6 +34,25 @@ Result gits_prepare(
 );
 void gits_restore(GitPaths *paths);
 
+/* Checks `g` out as gits_prepare does, under the nour.lock name `name`: its own,
+ * or `<parent>/<name>` for one fetched on behalf of another. `*out_dir` is the
+ * checkout, relative to the project. */
+Result gits_checkout(
+	Arena *a, const Project *proj, const char *project_dir, const Git *g, const char *name,
+	const BuildEvents *events, const char **out_dir
+);
+// Drops the line of `name`.
+Result gits_forget(Arena *a, const Project *proj, const char *project_dir, const char *name);
+// Where the Git locked as `name` is checked out, relative to the project.
+const char *gits_dir(Arena *a, const char *name);
+// `path` under `base`, unless it is absolute or there already.
+const char	*gits_rebase(Arena *a, const char *base, const char *path);
+const char **gits_rebase_all(Arena *a, const char *base, const char **paths);
+// Drops the lines `<parent>/<name>` for names not among `gits`, which `parent` declares.
+Result gits_prune(
+	Arena *a, const Project *proj, const char *project_dir, const char *parent, Git *const *gits
+);
+
 /* Fetches every Git `proj` declares, or only the one named, at its rev again,
  * and rewrites their nour.lock lines with the commits it found. */
 Result gits_update(

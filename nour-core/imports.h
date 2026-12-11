@@ -1,0 +1,23 @@
+#pragma once
+
+#include "events.h"
+#include "nour.h"
+#include "types.h"
+
+/* `Library name = import(git, "export");` stands for a Library that the Git's
+ * own project.nour exports. Resolving turns it into an ordinary Library, so
+ * nothing past this point knows about imports. */
+
+/* Resolves each import that `roots` reach: checks its Git out, loads that
+ * manifest and fills the Library from the export, with paths into the checkout.
+ * What the export depends on is added to `proj->targets`. Run inside
+ * `project_dir`. Calling again for the same manifest adds only what is new.
+ * Everything added lives until imports_release. */
+Result imports_resolve(
+	Project *proj, const char *project_dir, Target *const *roots, usize count,
+	const BuildEvents *events
+);
+void imports_release(void);
+
+// Each entry of `.exports` must be a Library in `.targets`.
+Result imports_check_exports(const Project *proj);

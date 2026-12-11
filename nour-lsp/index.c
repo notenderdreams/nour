@@ -120,9 +120,12 @@ static usize skip_ident(StrView text, usize i, usize end)
 	return i;
 }
 
-// `github(` or `git(` opening the value of a Git: a declaration with no block.
-static bool git_call(const SchemaKind *kind, StrView value)
+// A call that stands for a block: `github(` or `git(` of a Git, `import(` of a Library.
+static bool is_call(const SchemaKind *kind, StrView value)
 {
+	if (sv_eq_cstr(sv_fromc(kind->name), "Library")) {
+		return sv_starts(value, SV("import("));
+	}
 	return sv_eq_cstr(sv_fromc(kind->name), "Git") &&
 		   (sv_starts(value, SV("github(")) || sv_starts(value, SV("git(")));
 }
@@ -146,7 +149,7 @@ static bool scan_declaration(StrView text, usize start, usize end, Symbol *out)
 	usize	brace = skip_spaces(text, eq + 1, end);
 	StrView value = sv_sub(text, brace, end - brace);
 	bool	script = sv_eq_cstr(sv_fromc(kind->name), "Action") && sv_starts(value, SV("script"));
-	if (brace == end || (text.data[brace] != '{' && !script && !git_call(kind, value))) {
+	if (brace == end || (text.data[brace] != '{' && !script && !is_call(kind, value))) {
 		return false;
 	}
 	*out = (Symbol){
@@ -340,7 +343,7 @@ static void scan_line(Scan *sc, StrView text, usize start, usize end)
 		sc->open = (i64)push_symbol(&sc->syms, sym);
 		sc->depth = 0;
 		usize value = skip_spaces(text, skip_spaces(text, sym.span.end, end) + 1, end); // past `=`
-		if (git_call(sym.kind, sv_sub(text, value, end - value))) {
+		if (is_call(sym.kind, sv_sub(text, value, end - value))) {
 			close_block(sc, end); // it ends on its own line
 		}
 	} else if (code && scan_include(text, start, end, &sym)) {

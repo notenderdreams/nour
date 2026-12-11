@@ -60,6 +60,7 @@ struct Library {
 	LibraryType	 type;
 	const char	*path; // a prebuilt .a, .so, .so.<version> or .dylib, used instead of building
 	Git			*from; // the fetched repository its paths are relative to
+	const char	*import; // the export of .from's own project.nour this Library stands for
 	const char **sources;
 	const char **includes;
 	Module	   **mods;
@@ -73,6 +74,9 @@ struct Library {
 	void	   **deps;
 	Action	   **before; // run before the target builds
 	Action	   **after; // run after the target links
+	// Set by Nour on a Library that came from another manifest, for its config header.
+	const Project *package;
+	const char	  *package_target;
 };
 
 // Each source matched by `sources` builds into its own test binary.
@@ -127,6 +131,10 @@ struct Git {
 #define github(repo, rev_) .url = "https://github.com/" repo ".git", .rev = (rev_)
 #define git(url_, rev_)	   .url = (url_), .rev = (rev_)
 
+/* A Library that stands for one the repository's own project.nour exports,
+ * written as `Library name = import(git_name, "export");`. */
+#define import(git_, name_) .from = &(git_), .import = (name_)
+
 /* The machine to build for, chosen with --toolchain. `target` is a clang triple;
  * a gcc cross compiler named by `cc` already knows its own. `sysroot` is
  * relative to the project. At least one of `target` and `cc` is required. */
@@ -148,6 +156,7 @@ struct Project {
 	const char *build_dir;
 	void	  **targets;
 	void	  **tests;
+	void	  **exports; // Libraries others may import; every one in .targets when NULL
 	Profile	  **profiles; // set by Nour to every Profile declared
 	Action	  **actions; // set by Nour to every Action declared
 	Git		  **gits; // set by Nour to every Git declared

@@ -855,6 +855,18 @@ TEST(Preprocessor, git_is_named_found_and_declared_ahead)
 	);
 }
 
+TEST(Preprocessor, import_is_a_library_declaration_and_exports_a_list)
+{
+	ASSERT_PREPROCESS(
+		"Library core = import(foo, \"core\"); // theirs\n"
+		"Git foo = github(\"x/foo\", \"v1\");\n"
+		"Project P = { .targets = { &core }, .exports = { &core } };\n",
+		"Library core = {\n    .kind = T_LIBRARY,\n    .name = \"core\",\n"
+		"    import(foo, \"core\"),\n};",
+		".exports = (void*[]){ &core , NULL }"
+	);
+}
+
 TEST(Preprocessor, toolchain_is_named_found_and_declared_ahead)
 {
 	ASSERT_PREPROCESS(

@@ -1062,21 +1062,14 @@ static const PublicField executable_public[] = {
 	PF(Executable, deps),	 PF(Executable, before),  PF(Executable, after),
 };
 static const PublicField library_public[] = {
-	PF(Library, from),
-	PF(Library, type),
-	PF(Library, path),
-	PF(Library, sources),
-	PF(Library, includes),
-	PF(Library, mods),
-	PF(Library, public_includes),
-	PF(Library, defines),
-	PF(Library, public_defines),
-	PF(Library, std),
-	PF(Library, cflags),
-	PF(Library, ldflags),
-	PF(Library, system),
-	PF(Library, deps),
-	PF(Library, before),
+	PF(Library, from),	  PF(Library, import),
+	PF(Library, type),	  PF(Library, path),
+	PF(Library, sources), PF(Library, includes),
+	PF(Library, mods),	  PF(Library, public_includes),
+	PF(Library, defines), PF(Library, public_defines),
+	PF(Library, std),	  PF(Library, cflags),
+	PF(Library, ldflags), PF(Library, system),
+	PF(Library, deps),	  PF(Library, before),
 	PF(Library, after),
 };
 static const PublicField module_public[] = {
@@ -1102,8 +1095,8 @@ static const PublicField toolchain_public[] = {
 	PF(Toolchain, sysroot), PF(Toolchain, cflags), PF(Toolchain, ldflags),
 };
 static const PublicField project_public[] = {
-	PF(Project, version), PF(Project, cc),	  PF(Project, build_dir),
-	PF(Project, targets), PF(Project, tests), PF(Project, std),
+	PF(Project, version), PF(Project, cc),	PF(Project, build_dir), PF(Project, targets),
+	PF(Project, tests),	  PF(Project, std), PF(Project, exports),
 };
 
 typedef struct {

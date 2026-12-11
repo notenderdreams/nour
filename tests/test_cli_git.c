@@ -229,14 +229,6 @@ static const char *remote_commit(Arena *a, const char *dir, const char *ref)
 	return rnstr_dup(a, line);
 }
 
-static const char *lock_text(Arena *a, const char *dir)
-{
-	char *text = NULL;
-	Result r = fs_read_file(a, rnstr_path(a, dir, "nour.lock", NULL), &text);
-	result_free(&r);
-	return r.ok ? text : "";
-}
-
 TEST(CliGit, the_first_build_writes_the_commit_to_the_lock)
 {
 	TMPDIR_AUTO(td);
