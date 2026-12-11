@@ -63,19 +63,6 @@ void imports_release(void)
 	state = (Imports){0};
 }
 
-// `url` without a trailing '/' or ".git", so one repository has one spelling.
-static const char *normalize_url(Arena *a, const char *url)
-{
-	StrView s = sv_fromc(url ? url : "");
-	while (sv_ends(s, SV("/"))) {
-		s = sv_sub(s, 0, s.len - 1);
-	}
-	if (sv_ends(s, SV(".git"))) {
-		s = sv_sub(s, 0, s.len - 4);
-	}
-	return rnstr_sv_dup(a, s);
-}
-
 static bool is_library(const void *t)
 {
 	return ((const Target *)t)->kind == T_LIBRARY;
@@ -167,7 +154,7 @@ static Result user_git(const char *url, const Git **out)
 	arena_scratch(a, 1024);
 	*out = NULL;
 	for (Git **g = state.root->gits; g && *g; ++g) {
-		if (strcmp(normalize_url(&a, (*g)->url), url) != 0) {
+		if (strcmp(gits_url_key(&a, (*g)->url), url) != 0) {
 			continue;
 		}
 		if (*out && strcmp((*out)->rev ? (*out)->rev : "", (*g)->rev ? (*g)->rev : "") != 0) {
@@ -193,7 +180,7 @@ static Result shared_pin(const char *url, const char *rev, const GitLockEntry **
 	for (usize i = 0; i < lock->count && !*out; ++i) {
 		const GitLockEntry *e = &lock->items[i];
 		if (strchr(e->name, '/') && strcmp(e->rev, rev) == 0 &&
-			strcmp(normalize_url(a, e->url), url) == 0) {
+			strcmp(gits_url_key(a, e->url), url) == 0) {
 			*out = e;
 		}
 	}
@@ -205,7 +192,7 @@ static Result shared_pin(const char *url, const char *rev, const GitLockEntry **
 static Result repo_for(const Repo *from, const Git *g, Repo **out)
 {
 	Arena *a = &state.arena;
-	const char *url = normalize_url(a, g->url);
+	const char *url = gits_url_key(a, g->url);
 	if (from) {
 		const Git *own = NULL;
 		Try(user_git(url, &own));
@@ -302,7 +289,7 @@ static Result bind_declared(Repo *r)
 		Library *lib = *t;
 		if (!is_library(lib) || !is_pending(lib) || !lib->from->rev ||
 			strcmp(lib->from->rev, r->rev) != 0 ||
-			strcmp(normalize_url(&a, lib->from->url), r->url) != 0) {
+			strcmp(gits_url_key(&a, lib->from->url), r->url) != 0) {
 			continue;
 		}
 		Library *theirs = find_export(r, lib->import);
@@ -592,6 +579,38 @@ static Result record_brought(void)
 		const char *path = record_path(&a, state.project_dir, b->ours->name);
 		Try(fs_write_if_changed(&a, path, text));
 	}
+	return Ok(NULL);
+}
+
+Result imports_exports(
+	Arena *a, Project *proj, const char *project_dir, const Git *g, const BuildEvents *events,
+	const char ***out
+) {
+	*out = NULL;
+	imports_release();
+	state = (Imports){.arena = arena_new(0), .root = proj};
+	state.project_dir = rnstr_dup(&state.arena, project_dir);
+	state.events = events;
+
+	Repo *r = NULL;
+	Try(repo_for(NULL, g, &r));
+	if (!fs_file_exists(rnstr_path(&state.arena, r->dir, "project.nour", NULL))) {
+		return Ok(NULL);
+	}
+	Try(load_repo(r));
+	usize n = 0;
+	for (void **list = export_list(r); list && *list; ++list) {
+		n++;
+	}
+	const char **names = arena_alloc(a, (n + 1) * sizeof(*names));
+	n = 0;
+	for (void **list = export_list(r); list && *list; ++list) {
+		if (is_library(*list)) {
+			names[n++] = rnstr_dup(a, ((const Target *)*list)->name);
+		}
+	}
+	names[n] = NULL;
+	*out	 = names;
 	return Ok(NULL);
 }
 

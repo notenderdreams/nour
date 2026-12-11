@@ -77,6 +77,115 @@ static bool plain_value(const char *s)
 	return true;
 }
 
+const char *gits_url_key(Arena *a, const char *url)
+{
+	StrView s = sv_fromc(url ? url : "");
+	while (sv_ends(s, SV("/"))) {
+		s = sv_sub(s, 0, s.len - 1);
+	}
+	if (sv_ends(s, SV(".git"))) {
+		s = sv_sub(s, 0, s.len - 4);
+	}
+	return rnstr_sv_dup(a, s);
+}
+
+// Whether `tag` is a version: numbers joined by dots, with an optional leading 'v'.
+static bool is_version_tag(const char *tag)
+{
+	const char *p = tag + (*tag == 'v');
+	for (;;) {
+		if (!isdigit((u8)*p)) {
+			return false;
+		}
+		while (isdigit((u8)*p)) {
+			p++;
+		}
+		if (*p != '.') {
+			return !*p;
+		}
+		p++;
+	}
+}
+
+// Whether version tag `a` is later than `b`, number by number.
+static bool later(const char *a, const char *b)
+{
+	a += *a == 'v';
+	b += *b == 'v';
+	while (*a || *b) {
+		char *a_end = (char *)a, *b_end = (char *)b;
+		unsigned long x = *a ? strtoul(a, &a_end, 10) : 0;
+		unsigned long y = *b ? strtoul(b, &b_end, 10) : 0;
+		if (x != y) {
+			return x > y;
+		}
+		a = a_end + (*a_end == '.');
+		b = b_end + (*b_end == '.');
+	}
+	return false;
+}
+
+// What `git ls-remote <option> <url> [<ref>]` prints.
+static Result ls_remote(
+	Arena *a, const char *project_dir, const char *url, const char *option, const char *ref,
+	char **out
+) {
+	const char *git = fs_find_program(a, "git");
+	if (!git) {
+		return Err(ERR_GIT_NOT_FOUND, url);
+	}
+	Try(fs_create_dir(rnstr_path(a, project_dir, ".nour", NULL)));
+	Try(fs_create_dir(deps_dir(a, project_dir)));
+	const char *log = fs_temp_path(a, rnstr_path(a, deps_dir(a, project_dir), "ls-remote", NULL));
+	const char *const argv[] = {git, "ls-remote", option, url, ref, NULL};
+	i32 code = 0;
+	Try(run_git(argv, log, &code));
+	*out		= NULL;
+	Result read = fs_read_file(a, log, out);
+	result_free(&read); // git printed nothing
+	read = fs_remove_file(log);
+	result_free(&read);
+	if (code != 0) {
+		return Err(ERR_ADD_UNREACHABLE, url, first_line(a, *out));
+	}
+	return Ok(NULL);
+}
+
+Result gits_newest_rev(Arena *a, const char *project_dir, const char *url, const char **out)
+{
+	*out	   = NULL;
+	char *text = NULL;
+	Try(ls_remote(a, project_dir, url, "--tags", NULL, &text));
+	static const StrView TAGS = {"refs/tags/", 10};
+	for (StrView rest = sv_fromc(text ? text : ""); !sv_empty(rest);) {
+		StrView line, sha, ref;
+		sv_split(rest, '\n', &line, &rest);
+		if (!sv_split(line, '\t', &sha, &ref) || !sv_starts(ref, TAGS)) {
+			continue;
+		}
+		const char *tag = rnstr_sv_dup(a, sv_sub(ref, TAGS.len, ref.len - TAGS.len));
+		if (is_version_tag(tag) && (!*out || later(tag, *out))) {
+			*out = tag;
+		}
+	}
+	if (*out) {
+		return Ok(NULL);
+	}
+
+	// No versions: the branch HEAD points at, from "ref: refs/heads/main\tHEAD".
+	Try(ls_remote(a, project_dir, url, "--symref", "HEAD", &text));
+	static const StrView HEADS = {"ref: refs/heads/", 16};
+	for (StrView rest = sv_fromc(text ? text : ""); !sv_empty(rest);) {
+		StrView line, ref, name;
+		sv_split(rest, '\n', &line, &rest);
+		if (sv_starts(line, HEADS) && sv_split(line, '\t', &ref, &name)) {
+			*out = rnstr_sv_dup(a, sv_sub(ref, HEADS.len, ref.len - HEADS.len));
+			return Ok(NULL);
+		}
+	}
+	return Err(ERR_ADD_NO_REV, url);
+}
+
 // The commit a checkout is at, read from its detached HEAD without running git; NULL when none.
 static const char *checkout_commit(Arena *a, const char *dir)
 {

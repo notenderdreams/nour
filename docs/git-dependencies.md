@@ -82,6 +82,26 @@ first, and `nour update` of that parent moves it.
 - `nour update` drops these lines for the Gits it moves; the next build fetches
   them at their rev again.
 
+## `nour add`
+
+```sh
+nour add x/foo               # owner/name is a GitHub repository
+nour add x/foo core simd     # which Libraries, when it exports several
+nour add x/foo --rev v1.0    # a tag, branch or commit
+nour add https://gitlab.com/x/foo.git core
+```
+
+It appends the `Git` and `import()` lines to `dependency.nour`, and the first
+time adds `#include "dependency.nour"` to `project.nour`. You write `.deps`.
+
+- Without `--rev` it takes the highest version tag, or the default branch. A
+  repository you already declare keeps its rev.
+- What is declared already, in any file, is not added again. `nour add` never
+  changes a version: edit the `Git` line for that.
+- A name your manifest uses is prefixed, as in `foo_core`.
+- A repository without `project.nour` gets a printed starter instead.
+- If the manifest would not compile, both files are left as they were.
+
 ## What a build does
 
 Before anything compiles, each Git a planned Library uses is checked out under

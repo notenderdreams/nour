@@ -120,6 +120,14 @@ typedef enum {
 	ERR_IMPORT_REV,
 	ERR_IMPORT_TWO_GITS,
 	ERR_EXPORT_INVALID,
+	ERR_ADD_BAD_VALUE,
+	ERR_ADD_OTHER_REV,
+	ERR_ADD_CHOOSE,
+	ERR_ADD_NOTHING,
+	ERR_ADD_NO_MANIFEST,
+	ERR_ADD_NO_REV,
+	ERR_ADD_BROKE,
+	ERR_ADD_UNREACHABLE,
 	ERR_MAX,
 } ErrorCode;
 
@@ -262,6 +270,20 @@ __attribute__((unused)) static const char *const messages[] = {
 						"all, declare `Git %s = git(\"%s\", \"%s\");` in project.nour"),
 	[ERR_IMPORT_TWO_GITS] =
 		"your Gits '%s' and '%s' name %s at different revs, but an import needs one: keep one",
+	[ERR_ADD_BAD_VALUE] = ("'%s' cannot go in a manifest: no spaces, quotes or backslashes, and no "
+						   "leading '-'"),
+	[ERR_ADD_OTHER_REV] = "%s is already declared at '%s' by Git '%s': change the rev there",
+	[ERR_ADD_CHOOSE] = "%s exports %s; name the ones you want, as in `nour add %s %s`",
+	[ERR_ADD_NOTHING] = "%s exports no Library",
+	[ERR_ADD_NO_MANIFEST] =
+		("%s has no project.nour, so nothing was added. Describe its Library yourself:\n\n"
+		 "Git %s = git(\"%s\", \"%s\");\n"
+		 "Library %s_lib = { .from = &%s, .sources = { \"src/*.c\" }, "
+		 ".public_includes = { \"include\" } };"),
+	[ERR_ADD_NO_REV] = "%s has no version tag and no default branch: name one with --rev",
+	[ERR_ADD_BROKE] =
+		"the manifest does not compile with these lines, so nothing was changed:\n\n%s",
+	[ERR_ADD_UNREACHABLE] = "cannot reach %s: %s",
 	[ERR_EXPORT_INVALID] = "Project '%s': .exports holds '%s', which is not a Library in .targets",
 };
 
