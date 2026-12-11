@@ -121,7 +121,7 @@ static void print_live(const Item *it)
 {
 	const FetchStatus *s = &it->status;
 	bool warn = s->quiet_ms >= QUIET_AFTER_MS;
-	char percent[8] = "", rate[40] = "";
+	char percent[16] = "", rate[40] = ""; // GCC sizes %d for any int
 	if (s->percent >= 0) {
 		snprintf(percent, sizeof(percent), "%d%%", (int)s->percent);
 	}
