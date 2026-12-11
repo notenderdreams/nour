@@ -13,6 +13,7 @@
 #include <string.h>
 
 static void *g_loader_handle = NULL;
+static Arena g_loader_arena; // what loading added to the manifest, while g_loader_handle is set
 
 typedef Project *(*NourGetProjectFn)(void);
 
@@ -87,12 +88,17 @@ Result load_manifest(const char *path)
 	unload_manifest();
 	Project *project = NULL;
 	Try(loader_open(path, &g_loader_handle, &project));
+	g_loader_arena = arena_new(0);
+	imports_list_targets(&g_loader_arena, project);
 	return Ok(project);
 }
 
 void unload_manifest(void)
 {
 	imports_release(); // they hang off the manifest being unloaded
+	if (g_loader_handle) {
+		arena_destroy(&g_loader_arena);
+	}
 	loader_close(g_loader_handle);
 	g_loader_handle = NULL;
 }

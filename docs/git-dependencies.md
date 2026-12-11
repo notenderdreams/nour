@@ -48,7 +48,7 @@ Executable app = {
 	.deps    = { &core },
 };
 
-Project app_project = { .targets = { &core, &app } };
+Project app_project = { .targets = { &app } }; // an import need not be listed
 ```
 
 The author says what is public:

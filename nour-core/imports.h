@@ -25,5 +25,9 @@ void imports_release(void);
  * does not reach it, such as a build of another target. */
 const char *imports_brought(Arena *a, const char *project_dir, const char *name);
 
+/* Adds each import() the manifest declares to its targets, so none has to be
+ * listed. The new list lives in `a`. */
+void imports_list_targets(Arena *a, Project *proj);
+
 // Each entry of `.exports` must be a Library in `.targets`.
 Result imports_check_exports(const Project *proj);

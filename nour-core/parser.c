@@ -39,6 +39,7 @@ typedef struct {
 	const char				*actions; // `&a, &b, ` for every Action declared so far
 	const char				*gits; // `&a, &b, ` for every Git declared so far
 	const char				*toolchains; // `&a, &b, ` for every Toolchain declared so far
+	const char				*libraries; // `&a, &b, ` for every Library declared so far
 	ActionRef				*after_refs;
 	usize					 after_ref_count;
 	usize					 after_ref_cap;
@@ -91,12 +92,14 @@ static void attach_entrypoint(FILE *out, const Preprocessor *pp)
 	fprintf(out, "static Action *nour_actions[] = { %sNULL };\n", pp->actions);
 	fprintf(out, "static Git *nour_gits[] = { %sNULL };\n", pp->gits);
 	fprintf(out, "static Toolchain *nour_toolchains[] = { %sNULL };\n", pp->toolchains);
+	fprintf(out, "static Library *nour_libraries[] = { %sNULL };\n", pp->libraries);
 	fprintf(
 		out,
 		"Project *nour_get_project(void) { %s.profiles = nour_profiles; "
 		"%s.actions = nour_actions; %s.gits = nour_gits; %s.toolchains = nour_toolchains; "
-		"return &%s; }\n",
-		pp->project_name, pp->project_name, pp->project_name, pp->project_name, pp->project_name
+		"%s.libraries = nour_libraries; return &%s; }\n",
+		pp->project_name, pp->project_name, pp->project_name, pp->project_name, pp->project_name,
+		pp->project_name
 	);
 }
 
@@ -1111,6 +1114,8 @@ handle_declaration(Preprocessor *pp, const Source *src, const char *line, u32 li
 		pp->gits = rnstr_sprintf(pp->a, "%s&%s, ", pp->gits, name);
 	} else if (sv_eq(type, SV("Toolchain"))) {
 		pp->toolchains = rnstr_sprintf(pp->a, "%s&%s, ", pp->toolchains, name);
+	} else if (sv_eq(type, SV("Library"))) {
+		pp->libraries = rnstr_sprintf(pp->a, "%s&%s, ", pp->libraries, name);
 	}
 	return true;
 }
@@ -1429,6 +1434,7 @@ preprocess_into(FILE *out, const char *source_name, const char *text, const Prep
 		.actions	   = "",
 		.gits		   = "",
 		.toolchains	   = "",
+		.libraries	   = "",
 		.at_line_start = true,
 		.opt		   = opt
 	};
