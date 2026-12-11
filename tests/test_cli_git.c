@@ -78,9 +78,9 @@ TEST(CliGit, two_libraries_from_one_git_fetch_it_once)
 	ASSERT_TRUE(run_cli(td.path, "run", &out));
 	ASSERT_EQ(out.exit_code, 0);
 	ASSERT_STR_CONTAINS(out.stdout_str, "hello=7");
-	const char *first = strstr(out.stdout_str, "fetch hello");
+	const char *first = strstr(out.stdout_str, "✓ fetch hello");
 	ASSERT_NOT_NULL(first);
-	ASSERT_NULL(strstr(first + 1, "fetch hello"));
+	ASSERT_NULL(strstr(first + 1, "✓ fetch hello"));
 }
 
 TEST(CliGit, a_bad_url_fails_before_any_compile_naming_the_git)

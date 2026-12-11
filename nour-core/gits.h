@@ -47,7 +47,17 @@ Result gits_forget(Arena *a, const Project *proj, const char *project_dir, const
 const char *gits_url_key(Arena *a, const char *url);
 /* The highest version tag of the repository at `url`, such as "v1.10.0", or its
  * default branch when it has none. */
-Result gits_newest_rev(Arena *a, const char *project_dir, const char *url, const char **out);
+Result gits_newest_rev(
+	Arena *a, const char *project_dir, const char *url, const char *name, const BuildEvents *events,
+	const char **out
+);
+/* Tells `events` which of `gits` are about to be fetched: those whose checkout is
+ * not at what nour.lock holds. */
+void gits_queue(
+	const char *project_dir, const Git *const *gits, usize count, const BuildEvents *events
+);
+// Updates `status` from what git printed while fetching.
+void gits_read_progress(const char *output, FetchStatus *status);
 /* The rev nour.lock holds for the repository at `url` under any name, such as
  * one another repository asked for; NULL when it holds none. */
 Result gits_locked_rev(Arena *a, const char *project_dir, const char *url, const char **out);

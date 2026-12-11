@@ -176,6 +176,27 @@ Result fs_list_dir(Arena *a, const char *path, const char ***out_names, usize *o
 	return Ok(NULL);
 }
 
+u64 fs_tree_size(const char *dir)
+{
+	arena_scratch(a, 4096);
+	const char **names = NULL;
+	usize count = 0;
+	Result r = fs_list_dir(&a, dir, &names, &count);
+	if (!r.ok) {
+		result_free(&r);
+		return 0;
+	}
+	u64 total = 0;
+	for (usize i = 0; i < count; ++i) {
+		struct stat st;
+		const char *path = rnstr_path(&a, dir, names[i], NULL);
+		if (lstat(path, &st) == 0) {
+			total += S_ISDIR(st.st_mode) ? fs_tree_size(path) : (u64)st.st_size;
+		}
+	}
+	return total;
+}
+
 const char *fs_glob_escape(Arena *a, const char *path)
 {
 	strbuf_open(a);

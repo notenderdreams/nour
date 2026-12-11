@@ -225,7 +225,7 @@ static Result write_lines(Arena *a, const char *lines)
 
 	// Beside the loaded manifest's files, which must not change under it.
 	Try(fs_create_dir(".nour"));
-	Result built = loader_build(a, "project.nour", ".nour/add.c", ".nour/add.so");
+	Result built = loader_build(a, "project.nour", ".nour/add.c", ".nour/add.so", NULL);
 	if (built.ok) {
 		return Ok(NULL);
 	}
@@ -262,26 +262,29 @@ Result add_dependency(
 	Try(fs_enter_dir(abs_dir, &home));
 	defer(fs_leave_dir, &home);
 
+	defer(events_end_fetches, events);
 	Git git = {0};
 	if (existing) {
 		git = *existing;
 	} else {
+		const char *name = free_name(a, proj, out, base_name(a, url));
 		const char *rev = req->rev;
 		// What a dependency already builds with it: a newer one would move that too.
 		if (!rev) {
 			Try(gits_locked_rev(a, abs_dir, url, &rev));
 		}
 		if (!rev) {
-			Try(gits_newest_rev(a, abs_dir, url, &rev));
+			Try(gits_newest_rev(a, abs_dir, url, name, events, &rev));
 		}
 		Try(check_value(rev));
-		git = (Git){free_name(a, proj, out, base_name(a, url)), url, rev};
+		git = (Git){name, url, rev};
 	}
 	out->rev = rnstr_dup(a, git.rev);
 
 	const char **offered = NULL;
 	Result listed = imports_exports(a, proj, abs_dir, &git, events, &offered);
 	imports_release(); // `offered` is a copy
+	events_end_fetches(events); // a compiler may print from here on
 	Try(listed);
 	if (!offered) {
 		const char *name = base_name(a, url);

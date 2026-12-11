@@ -329,7 +329,22 @@ static Result load_repo(Repo *r)
 	Try(fs_create_dir(base));
 	Try(fs_create_dir(dir));
 	const char *so = rnstr_path(a, dir, "manifest.so", NULL);
-	Try(loader_build(a, source, rnstr_path(a, dir, "manifest.c", NULL), so));
+	// What its compiler says goes through the caller, which may be drawing.
+	const char *log = rnstr_path(a, dir, "manifest.log", NULL);
+	Result built = loader_build(a, source, rnstr_path(a, dir, "manifest.c", NULL), so, log);
+	char *said = NULL;
+	Result read = fs_read_file(a, log, &said);
+	result_free(&read); // nothing was compiled
+	Result removed = fs_remove_file(log);
+	result_free(&removed);
+	if (said && said[0]) {
+		if (state.events && state.events->compiler_output) {
+			state.events->compiler_output(said);
+		} else {
+			fputs(said, stderr);
+		}
+	}
+	Try(built);
 	Try(loader_open(so, &r->handle, &r->proj));
 	imports_list_targets(a, r->proj);
 	Try(imports_check_exports(r->proj));
@@ -633,6 +648,17 @@ Result imports_resolve(
 	}
 	state.project_dir = rnstr_dup(&state.arena, project_dir);
 	state.events = events;
+
+	// Everything these roots fetch, so even a plain `.from` shows as waiting.
+	const Git **wanted = arena_alloc(&a, seen.count * sizeof(*wanted));
+	usize num_wanted = 0;
+	for (usize i = 0; i < seen.count; ++i) {
+		const Library *lib = seen.items[i];
+		if (((const Target *)lib)->kind == T_LIBRARY && lib->from) {
+			wanted[num_wanted++] = lib->from;
+		}
+	}
+	gits_queue(state.project_dir, wanted, num_wanted, events);
 
 	// All origins first, so each Library the user names is bound before any is filled.
 	Repo	**repos = arena_alloc(&a, found.count * sizeof(*repos));

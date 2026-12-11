@@ -288,7 +288,9 @@ static Result prepare_manifest(Arena *a, const char *project_dir, const char **o
 	const char *dot_nour = rnstr_path(a, project_dir, ".nour", NULL);
 	Try(fs_create_dir(dot_nour));
 	*out_so = rnstr_path(a, dot_nour, "libnour.so", NULL);
-	return loader_build(a, nour_path, rnstr_path(a, dot_nour, "project.nour.c", NULL), *out_so);
+	return loader_build(
+		a, nour_path, rnstr_path(a, dot_nour, "project.nour.c", NULL), *out_so, NULL
+	);
 }
 
 /* `nour <name>` must always mean the command, so no action may take its name;

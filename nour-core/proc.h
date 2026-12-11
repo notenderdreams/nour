@@ -26,4 +26,7 @@ Result proc_spawn(const ProcSpec *spec, i32 *out_pid);
 Result proc_wait(i32 pid, i32 *out_pid, ProcExit *out);
 // As proc_wait for any child, without blocking: *out_pid is 0 when none has ended.
 Result proc_poll(i32 *out_pid, ProcExit *out);
+// As proc_wait for `pid`, without blocking: *out_pid is 0 while it runs.
+Result proc_check(i32 pid, i32 *out_pid, ProcExit *out);
+void   proc_sleep_ms(u32 ms);
 u32	   proc_cpu_count(void);

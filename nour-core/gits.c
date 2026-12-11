@@ -24,24 +24,139 @@ const char *gits_dir(Arena *a, const char *name)
 	return rnstr_path(a, ".nour", "deps", dir, NULL);
 }
 
-// The first non-empty line of `text`, or "" when it has none.
-static const char *first_line(Arena *a, const char *text)
+// What is known of a fetch that someone is watching.
+typedef struct {
+	const BuildEvents *events;
+	FetchStatus		   status;
+	f64				   started;
+	f64				   heard; // when git last said something new
+	usize			   seen; // how much it had said by then
+} Watch;
+
+// Whether the line `s` is git reporting how far it is, or what it did.
+static bool is_progress_line(StrView s)
 {
-	StrView rest = sv_fromc(text ? text : "");
-	while (!sv_empty(rest)) {
-		StrView line;
-		sv_split(rest, '\n', &line, &rest);
-		line = sv_trim(line);
-		if (!sv_empty(line)) {
+	static const char *const prefixes[] = {
+		"remote: Enumerating",
+		"remote: Counting",
+		"remote: Compressing",
+		"remote: Total",
+		"Receiving objects",
+		"Unpacking objects",
+		"Resolving deltas",
+		"Updating files",
+		"From ",
+		"* ",
+		"HEAD is now",
+		NULL,
+	};
+	for (const char *const *p = prefixes; *p; ++p) {
+		if (sv_starts(s, sv_fromc(*p))) {
+			return true;
+		}
+	}
+	return false;
+}
+
+// The next line of git's output, which ends a progress line with '\r'.
+static StrView next_line(StrView *rest)
+{
+	usize n = 0;
+	while (n < rest->len && rest->data[n] != '\n' && rest->data[n] != '\r') {
+		n++;
+	}
+	StrView line = sv_sub(*rest, 0, n);
+	usize	past = n < rest->len ? n + 1 : n;
+	*rest		 = sv_sub(*rest, past, rest->len - past);
+	return sv_trim(line);
+}
+
+// The first thing git said that is not progress, or "" when there is none.
+static const char *git_reason(Arena *a, const char *output)
+{
+	for (StrView rest = sv_fromc(output ? output : ""); !sv_empty(rest);) {
+		StrView line = next_line(&rest);
+		if (!sv_empty(line) && !is_progress_line(line)) {
 			return rnstr_sv_dup(a, line);
 		}
 	}
 	return "";
 }
 
-// Runs git with `argv`, its output written to `log`; the exit code in *out_code.
-static Result run_git(const char *const *argv, const char *log, i32 *out_code)
+static void copy_word(char *to, usize cap, const char *from, const char *end)
 {
+	snprintf(to, cap, "%.*s", (int)(end - from), from);
+}
+
+void gits_read_progress(const char *output, FetchStatus *status)
+{
+	static const struct {
+		const char *prefix;
+		const char *phase;
+	} phases[] = {
+		{"remote: Enumerating", "preparing"}, {"remote: Counting", "preparing"},
+		{"remote: Compressing", "preparing"}, {"Receiving objects", "downloading"},
+		{"Unpacking objects", "downloading"}, {"Resolving deltas", "unpacking"},
+		{"Updating files", "checking out"},
+	};
+	for (StrView rest = sv_fromc(output ? output : ""); !sv_empty(rest);) {
+		StrView line = next_line(&rest);
+		usize	i = 0, count = sizeof(phases) / sizeof(phases[0]);
+		while (i < count && !sv_starts(line, sv_fromc(phases[i].prefix))) {
+			i++;
+		}
+		if (i == count) {
+			continue;
+		}
+		char text[160];
+		snprintf(text, sizeof(text), "%.*s", (int)line.len, line.data);
+		status->phase = phases[i].phase;
+		status->percent = -1;
+		status->rate[0] = '\0';
+		const char *sign = strchr(text, '%');
+		if (sign) {
+			const char *digits = sign;
+			while (digits > text && isdigit((unsigned char)digits[-1])) {
+				digits--;
+			}
+			status->percent = (i32)strtol(digits, NULL, 10);
+		}
+		// "... (45/100), 1.20 MiB | 600.00 KiB/s, done."
+		const char *size = strstr(text, "), ");
+		const char *bar = size ? strstr(size, " | ") : NULL;
+		if (!bar) {
+			continue;
+		}
+		copy_word(status->size, sizeof(status->size), size + 3, bar);
+		const char *rate = bar + 3;
+		const char *end = strchr(rate, ',');
+		copy_word(status->rate, sizeof(status->rate), rate, end ? end : rate + strlen(rate));
+	}
+}
+
+static void watch_tick(Watch *w, const char *log)
+{
+	arena_scratch(a, 4096);
+	char *output = NULL;
+	Result r = fs_read_file(&a, log, &output);
+	result_free(&r); // not created yet
+	f64 now = time_ms();
+	usize len = output ? strlen(output) : 0;
+	if (len != w->seen) {
+		w->seen = len;
+		w->heard = now;
+		gits_read_progress(output, &w->status);
+	}
+	w->status.ms = now - w->started;
+	w->status.quiet_ms = now - w->heard;
+	w->events->fetching(&w->status);
+}
+
+/* Runs git with `argv`, its output written to `log`; the exit code in *out_code.
+ * `env` is set for it; with `watch`, the caller is told how it is going. */
+static Result spawn_git(
+	const char *const *argv, const char *log, const char *const *env, Watch *watch, i32 *out_code
+) {
 	/* A git hook exports these to name its own repository. They override -C, so a
 	 * fetch would check the dependency out over the user's HEAD. */
 	static const char *const repository[] = {
@@ -53,13 +168,87 @@ static Result run_git(const char *const *argv, const char *log, i32 *out_code)
 		"GIT_NAMESPACE",
 		NULL,
 	};
-	ProcSpec spec = {.argv = argv, .out_path = log, .unset = repository};
-	i32 pid = 0;
+	ProcSpec spec = {.argv = argv, .env = env, .out_path = log, .unset = repository};
+	i32 pid = 0, done = 0;
 	ProcExit exit = {0};
 	Try(proc_spawn(&spec, &pid));
-	Try(proc_wait(pid, &pid, &exit));
+	if (!watch) {
+		Try(proc_wait(pid, &done, &exit));
+	}
+	while (watch && !done) {
+		Try(proc_check(pid, &done, &exit));
+		watch_tick(watch, log);
+		if (!done) {
+			proc_sleep_ms(80);
+		}
+	}
 	*out_code = exit.signaled ? 128 + exit.signal : exit.code;
 	return Ok(NULL);
+}
+
+// Whether git failed because it was not allowed to ask for something.
+static bool needs_prompt(const char *log)
+{
+	static const char *const signs[] = {
+		"terminal prompts disabled",
+		"could not read Username",
+		"could not read Password",
+		"Permission denied (",
+		"Host key verification failed",
+		"Authentication failed",
+		NULL,
+	};
+	arena_scratch(a, 4096);
+	char *output = NULL;
+	Result r = fs_read_file(&a, log, &output);
+	result_free(&r);
+	for (const char *const *s = signs; output && *s; ++s) {
+		if (strstr(output, *s)) {
+			return true;
+		}
+	}
+	return false;
+}
+
+/* spawn_git, in a way fit for a view that redraws. A password or host question
+ * would be drawn over, so git is first kept from asking; when it had to, the
+ * view comes down and it runs again as if nobody watched. */
+static Result run_git(const char *const *argv, const char *log, Watch *watch, i32 *out_code)
+{
+	if (!watch) {
+		return spawn_git(argv, log, NULL, NULL, out_code);
+	}
+	static const char *const quiet[] = {
+		"LC_ALL=C", // its progress is read
+		"GIT_TERMINAL_PROMPT=0",
+		"SSH_ASKPASS=false",
+		"SSH_ASKPASS_REQUIRE=force",
+		NULL,
+	};
+	Try(spawn_git(argv, log, quiet, watch, out_code));
+	if (*out_code == 0 || !needs_prompt(log)) {
+		return Ok(NULL);
+	}
+	events_end_fetches(watch->events);
+	return spawn_git(argv, log, NULL, NULL, out_code);
+}
+
+// A watch of `name`, or NULL when the caller does not draw fetches as they go.
+static Watch *watch_start(
+	Watch *w, const BuildEvents *events, const char *name, const char *rev, const char *url,
+	const char *phase
+) {
+	if (!events || !events->fetching) {
+		return NULL;
+	}
+	*w = (Watch){
+		.events	 = events,
+		.status	 = {.name = name, .rev = rev, .url = url, .phase = phase, .percent = -1},
+		.started = time_ms(),
+	};
+	w->heard = w->started;
+	events->fetching(&w->status);
+	return w;
 }
 
 // A url, rev or commit git cannot misread: no whitespace, which would split a
@@ -128,7 +317,7 @@ static bool later(const char *a, const char *b)
 // What `git ls-remote <option> <url> [<ref>]` prints.
 static Result ls_remote(
 	Arena *a, const char *project_dir, const char *url, const char *option, const char *ref,
-	char **out
+	Watch *watch, char **out
 ) {
 	const char *git = fs_find_program(a, "git");
 	if (!git) {
@@ -139,23 +328,27 @@ static Result ls_remote(
 	const char *log = fs_temp_path(a, rnstr_path(a, deps_dir(a, project_dir), "ls-remote", NULL));
 	const char *const argv[] = {git, "ls-remote", option, url, ref, NULL};
 	i32 code = 0;
-	Try(run_git(argv, log, &code));
+	Try(run_git(argv, log, watch, &code));
 	*out		= NULL;
 	Result read = fs_read_file(a, log, out);
 	result_free(&read); // git printed nothing
 	read = fs_remove_file(log);
 	result_free(&read);
 	if (code != 0) {
-		return Err(ERR_ADD_UNREACHABLE, url, first_line(a, *out));
+		return Err(ERR_ADD_UNREACHABLE, url, git_reason(a, *out));
 	}
 	return Ok(NULL);
 }
 
-Result gits_newest_rev(Arena *a, const char *project_dir, const char *url, const char **out)
-{
-	*out	   = NULL;
+Result gits_newest_rev(
+	Arena *a, const char *project_dir, const char *url, const char *name, const BuildEvents *events,
+	const char **out
+) {
+	Watch storage;
+	Watch *watch = watch_start(&storage, events, name, "", url, "finding versions");
+	*out		 = NULL;
 	char *text = NULL;
-	Try(ls_remote(a, project_dir, url, "--tags", NULL, &text));
+	Try(ls_remote(a, project_dir, url, "--tags", NULL, watch, &text));
 	static const StrView TAGS = {"refs/tags/", 10};
 	for (StrView rest = sv_fromc(text ? text : ""); !sv_empty(rest);) {
 		StrView line, sha, ref;
@@ -173,7 +366,7 @@ Result gits_newest_rev(Arena *a, const char *project_dir, const char *url, const
 	}
 
 	// No versions: the branch HEAD points at, from "ref: refs/heads/main\tHEAD".
-	Try(ls_remote(a, project_dir, url, "--symref", "HEAD", &text));
+	Try(ls_remote(a, project_dir, url, "--symref", "HEAD", watch, &text));
 	static const StrView HEADS = {"ref: refs/heads/", 16};
 	for (StrView rest = sv_fromc(text ? text : ""); !sv_empty(rest);) {
 		StrView line, ref, name;
@@ -199,8 +392,8 @@ static const char *checkout_commit(Arena *a, const char *dir)
 /* Fetches `what`, a rev or commit of `g`, into `dir` through a temporary
  * directory, so a fetch that fails leaves the old checkout, or nothing, behind. */
 static Result fetch_into(
-	Arena *a, const char *git, const Git *g, const char *what, const char *dir,
-	const char **out_error
+	Arena *a, const char *git, const Git *g, const char *what, const char *dir, Watch *watch,
+	u64 *out_bytes, const char **out_error
 ) {
 	*out_error		= NULL;
 	const char *tmp = fs_temp_path(a, dir);
@@ -208,15 +401,22 @@ static Result fetch_into(
 	Result r = fs_remove_dir(tmp);
 	result_free(&r); // nothing left from an earlier run
 
+	// Progress when someone reads it, silence otherwise.
+	const char *talk = watch ? "--progress" : "-q";
 	const char *const steps[][12] = {
 		{git, "init", "-q", tmp, NULL},
-		{git, "-C", tmp, "fetch", "-q", "--depth", "1", g->url, what, NULL},
-		{git, "-C", tmp, "-c", "advice.detachedHead=false", "checkout", "-q", "--detach",
+		{git, "-C", tmp, "fetch", talk, "--depth", "1", g->url, what, NULL},
+		{git, "-C", tmp, "-c", "advice.detachedHead=false", "checkout", talk, "--detach",
 		 "FETCH_HEAD", NULL},
 	};
 	i32 code = 0;
 	for (usize i = 0; i < sizeof(steps) / sizeof(steps[0]) && code == 0; ++i) {
-		Try(run_git(steps[i], log, &code));
+		if (watch && i == 2) {
+			watch->status.phase = "checking out";
+			watch->status.percent = -1;
+			watch->status.rate[0] = '\0';
+		}
+		Try(run_git(steps[i], log, i ? watch : NULL, &code));
 	}
 	char *output = NULL;
 	r = fs_read_file(a, log, &output);
@@ -226,10 +426,11 @@ static Result fetch_into(
 	if (code != 0) {
 		r = fs_remove_dir(tmp);
 		result_free(&r);
-		const char *why = first_line(a, output);
+		const char *why = git_reason(a, output);
 		*out_error		= why[0] ? why : rnstr_sprintf(a, "git exited with status %d", code);
 		return Ok(NULL);
 	}
+	*out_bytes = fs_tree_size(rnstr_path(a, tmp, ".git", "objects", NULL));
 	Try(fs_remove_dir(dir));
 	return fs_rename(tmp, dir);
 }
@@ -262,25 +463,22 @@ static Result fetch(
 	}
 	Try(fs_create_dir(deps_dir(a, project_dir)));
 
-	const char *label = rnstr_sprintf(a, "fetch %s", g->name);
-	if (events && events->action_begin) {
-		events->action_begin(label, false);
+	if (events && events->fetch_begin) {
+		events->fetch_begin(g->name, g->rev);
 	}
 	f64 start = time_ms();
 	const char *what = want ? want : g->rev;
 	const char *error = NULL;
-	Try(fetch_into(a, git, g, what, dir, &error));
+	Watch storage;
+	Watch *watch = watch_start(&storage, events, g->name, g->rev, g->url, "connecting");
+	u64 bytes = 0;
+	Try(fetch_into(a, git, g, what, dir, watch, &bytes, &error));
 	*out_commit = error ? NULL : checkout_commit(a, dir);
 	if (!error && !*out_commit) {
 		error = "no commit was checked out";
 	}
-	ActionEnd end = {
-		.name	 = label,
-		.outcome = error ? ACTION_FAILED : ACTION_RAN,
-		.ms		 = time_ms() - start,
-	};
-	if (events && events->action_end) {
-		events->action_end(&end);
+	if (events && events->fetch_end) {
+		events->fetch_end(&(FetchEnd){g->name, g->rev, !error, bytes, time_ms() - start});
 	}
 	if (error) {
 		return Err(ERR_GIT_FETCH, g->name, g->url, what, error);
@@ -591,6 +789,39 @@ Result gits_locked_rev(Arena *a, const char *project_dir, const char *url, const
 	return Ok(NULL);
 }
 
+void gits_queue(
+	const char *project_dir, const Git *const *gits, usize count, const BuildEvents *events
+) {
+	if (!events || !events->fetch_queued) {
+		return;
+	}
+	arena_scratch(a, 4096);
+	const char *lock_path, *old;
+	GitLock lock = {0};
+	Result r = read_lock(&a, project_dir, &lock_path, &old, &lock);
+	if (!r.ok) {
+		result_free(&r); // the fetch will report it
+		return;
+	}
+	for (usize i = 0; i < count; ++i) {
+		const Git *g = gits[i];
+		usize seen = 0;
+		while (seen < i && gits[seen] != g) {
+			seen++;
+		}
+		if (seen < i || !g->name || !g->url || !g->rev) {
+			continue;
+		}
+		const GitLockEntry *e = gits_lock_find(&lock, g->name);
+		const char *dir = rnstr_path(&a, project_dir, gits_dir(&a, g->name), NULL);
+		const char *at = checkout_commit(&a, dir);
+		if (!e || !at || strcmp(e->commit, at) != 0 || strcmp(e->url, g->url) != 0 ||
+			strcmp(e->rev, g->rev) != 0) {
+			events->fetch_queued(g->name, g->rev);
+		}
+	}
+}
+
 Result gits_prepare(
 	Arena *a, const Project *proj, const char *project_dir, Target **targets, usize count,
 	const BuildEvents *events, GitPaths *paths
@@ -598,6 +829,16 @@ Result gits_prepare(
 	const char *lock_path, *old;
 	GitLock lock = {0};
 	Try(read_lock(a, project_dir, &lock_path, &old, &lock));
+
+	const Git **wanted = arena_alloc(a, (count ? count : 1) * sizeof(*wanted));
+	usize num_wanted = 0;
+	for (usize i = 0; i < count; ++i) {
+		Library *lib = targets[i]->kind == T_LIBRARY ? (Library *)targets[i] : NULL;
+		if (lib && lib->from && !rebased_already(paths, lib)) {
+			wanted[num_wanted++] = lib->from;
+		}
+	}
+	gits_queue(project_dir, wanted, num_wanted, events);
 
 	for (usize i = 0; i < count; ++i) {
 		Library *lib = targets[i]->kind == T_LIBRARY ? (Library *)targets[i] : NULL;
@@ -651,6 +892,13 @@ Result gits_update(
 	const char *lock_path, *old;
 	GitLock lock = {0};
 	Try(read_lock(&a, project_dir, &lock_path, &old, &lock));
+	for (Git **g = proj->gits; g && *g; ++g) {
+		if ((!name || strcmp((*g)->name, name) == 0) && events && events->fetch_queued &&
+			(*g)->rev) {
+			events->fetch_queued((*g)->name, (*g)->rev);
+		}
+	}
+	defer(events_end_fetches, events);
 	for (Git **g = proj->gits; g && *g; ++g) {
 		if (name && strcmp((*g)->name, name) != 0) {
 			continue;

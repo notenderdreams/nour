@@ -1233,6 +1233,7 @@ Result build_target(
 	Build b __attribute__((cleanup(end_build))) = {.lock = CACHE_LOCK_NONE};
 	Try(begin_build(&a, proj, project_dir, profile, &b));
 
+	defer(events_end_fetches, build_events);
 	Try(resolve_imports(&a, proj, b.env.project_dir, target_name));
 	DepPlan plan = {0};
 	Try(deps_resolve(proj, target_name, &a, &plan));
@@ -1271,6 +1272,7 @@ Result build_tests(
 	if (!num_selected) {
 		return Err(ERR_TARGET_NOT_FOUND, test_name, proj->name);
 	}
+	defer(events_end_fetches, build_events);
 	// As in resolve_imports, this adds to the manifest's own struct.
 	Try(imports_resolve((Project *)proj, b.env.project_dir, tests, num_selected, build_events));
 	for (usize s = 0; s < num_selected; ++s) {

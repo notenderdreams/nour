@@ -17,12 +17,17 @@ static Arena g_loader_arena; // what loading added to the manifest, while g_load
 
 typedef Project *(*NourGetProjectFn)(void);
 
-Result compile_manifest(const char *src, const char *dest)
+// What the compiler says goes to `log`, or to our stderr when it is NULL.
+static Result compile_to(const char *src, const char *dest, const char *log)
 {
 	arena_scratch(a, 512);
 	const char *cmd = rnstr_sprintf(
 		&a, MANIFEST_CC " -shared -fPIC %s -o %s", sh_quote(&a, src), sh_quote(&a, dest)
 	);
+
+	if (log) {
+		cmd = rnstr_sprintf(&a, "%s 2>%s", cmd, sh_quote(&a, log));
+	}
 
 	i32 ret = system(cmd);
 	if (ret) {
@@ -31,7 +36,13 @@ Result compile_manifest(const char *src, const char *dest)
 	return Ok(NULL);
 }
 
-Result loader_build(Arena *a, const char *source, const char *c_path, const char *so_path)
+Result compile_manifest(const char *src, const char *dest)
+{
+	return compile_to(src, dest, NULL);
+}
+
+Result
+loader_build(Arena *a, const char *source, const char *c_path, const char *so_path, const char *log)
 {
 	char *generated = NULL;
 	Try(preprocess_file(source, &generated));
@@ -45,7 +56,7 @@ Result loader_build(Arena *a, const char *source, const char *c_path, const char
 		Try(fs_write_file_atomic(a, c_path, generated));
 	}
 	if (changed || !fs_is_up_to_date(so_path, c_path)) {
-		Try(compile_manifest(c_path, so_path));
+		Try(compile_to(c_path, so_path, log));
 	}
 	return Ok(NULL);
 }

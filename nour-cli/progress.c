@@ -5,6 +5,7 @@
 #endif
 
 #include "progress.h"
+#include "fetchview.h"
 #include "theme.h"
 #include "utils.h"
 
@@ -36,6 +37,7 @@ static void clear_live(void)
 // Every target begins while the build is planned, before anything compiles.
 static void target_begin(void)
 {
+	fetchview_finish();
 	if (!timing) {
 		since = time_ms();
 		timing = true;
@@ -91,6 +93,7 @@ static void draw_files(ActiveCompile *active, usize count)
 
 static void compiling(usize done, usize total, ActiveCompile *active, usize count)
 {
+	fetchview_finish();
 	clear_live();
 	printf("\033[?7l"); // long lines are cut, not wrapped, so `drawn` stays true
 	printf(
@@ -105,6 +108,7 @@ static void compiling(usize done, usize total, ActiveCompile *active, usize coun
 
 static void compiler_output(const char *text)
 {
+	fetchview_finish();
 	for (const char *w = text; (w = strstr(w, "warning:")); ++w) {
 		totals.warnings++;
 	}
@@ -115,6 +119,7 @@ static void compiler_output(const char *text)
 
 static void target_end(const char *target, usize compiled, usize reused, const char *outcome)
 {
+	fetchview_finish();
 	clear_live();
 	totals.targets++;
 	totals.compiled += compiled;
@@ -143,6 +148,7 @@ static const char *action_indent(bool after)
 // Only a terminal shows the action that is running; a log gets its line when it ends.
 static void action_begin(const char *name, bool after)
 {
+	fetchview_finish();
 	clear_live();
 	printf("%s%s▸ %-18s running%s\n", action_indent(after), th.dim, name, th.reset);
 	drawn++;
@@ -151,6 +157,7 @@ static void action_begin(const char *name, bool after)
 
 static void action_end(const ActionEnd *end)
 {
+	fetchview_finish();
 	clear_live();
 	const char *indent = action_indent(end->after);
 	switch (end->outcome) {
@@ -196,6 +203,11 @@ const BuildEvents *progress_start(void)
 		.target_end		 = target_end,
 		.action_begin	 = theme_has_color() ? action_begin : NULL,
 		.action_end		 = action_end,
+		.fetch_queued	 = theme_has_color() ? fetchview_queued : NULL,
+		.fetch_begin	 = fetchview_begin,
+		.fetching		 = theme_has_color() ? fetchview_fetching : NULL,
+		.fetch_end		 = fetchview_end,
+		.fetches_end	 = fetchview_finish,
 	};
 	totals = (ProgressTotals){0};
 	timing = false;

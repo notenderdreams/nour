@@ -11,6 +11,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/wait.h>
+#include <time.h>
 #include <unistd.h>
 
 // Only async-signal-safe calls between fork and exec; any failure exits 127.
@@ -103,6 +104,18 @@ Result proc_wait(i32 pid, i32 *out_pid, ProcExit *out)
 Result proc_poll(i32 *out_pid, ProcExit *out)
 {
 	return wait_child(-1, WNOHANG, out_pid, out);
+}
+
+Result proc_check(i32 pid, i32 *out_pid, ProcExit *out)
+{
+	return wait_child(pid, WNOHANG, out_pid, out);
+}
+
+void proc_sleep_ms(u32 ms)
+{
+	struct timespec left = {.tv_sec = ms / 1000, .tv_nsec = (long)(ms % 1000) * 1000000};
+	while (nanosleep(&left, &left) != 0 && errno == EINTR) {
+	}
 }
 
 u32 proc_cpu_count(void)

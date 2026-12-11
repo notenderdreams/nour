@@ -2,6 +2,8 @@
 
 #include "types.h"
 
+#include <stddef.h>
+
 typedef struct {
 	const char *target;
 	const char *path; // relative to the project
@@ -23,6 +25,27 @@ typedef struct {
 	f64			  ms;
 } ActionEnd;
 
+// A repository on its way. Its strings last only for the call.
+typedef struct {
+	const char *name; // as nour.lock names it
+	const char *rev; // "" while it is still being looked up
+	const char *url;
+	const char *phase; // "connecting", "downloading", ...
+	i32			percent; // -1 until git says
+	char		size[24]; // received so far, as git prints it, such as "1.20 MiB"; ""
+	char		rate[24]; // such as "600.00 KiB/s"; ""
+	f64			ms; // since it started
+	f64			quiet_ms; // since git last said anything
+} FetchStatus;
+
+typedef struct {
+	const char *name;
+	const char *rev;
+	bool		ok;
+	u64			bytes; // of what was fetched
+	f64			ms;
+} FetchEnd;
+
 /* What a build tells its caller as it goes. Core draws nothing itself; the one
  * default is that compiler output goes to stderr when nobody takes it. Every
  * member may be NULL. */
@@ -37,4 +60,21 @@ typedef struct {
 	void (*target_end)(const char *target, usize compiled, usize reused, const char *outcome);
 	void (*action_begin)(const char *name, bool after);
 	void (*action_end)(const ActionEnd *end);
+	// A repository that will be fetched, so it can be shown waiting.
+	void (*fetch_queued)(const char *name, const char *rev);
+	void (*fetch_begin)(const char *name, const char *rev);
+	/* Called repeatedly while git runs. Taking it asks for git's progress, and
+	 * keeps git from prompting under what the caller draws. */
+	void (*fetching)(const FetchStatus *status);
+	void (*fetch_end)(const FetchEnd *end);
+	// No more fetches for now: something else may print.
+	void (*fetches_end)(void);
 } BuildEvents;
+
+// Run at scope exit by what fetches, so an error is never printed under a view of fetches.
+static inline void events_end_fetches(const BuildEvents *events)
+{
+	if (events && events->fetches_end) {
+		events->fetches_end();
+	}
+}

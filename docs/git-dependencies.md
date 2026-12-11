@@ -106,8 +106,19 @@ time adds `#include "dependency.nour"` to `project.nour`. You write `.deps`.
 ## What a build does
 
 Before anything compiles, each Git a planned Library uses is checked out under
-`.nour/deps/<name>/`, drawn as a `▸ fetch <name>` line. The fetch is shallow
-and needs the `git` program.
+`.nour/deps/<name>/`. The fetch is shallow and needs the `git` program.
+
+On a terminal each running fetch shows its phase, percent, size and speed, with
+a tree when there are several; after 10 seconds without data it says so and
+shows the url. When they are done, each leaves a line:
+
+```
+  ✓ fetch raylib  6.2                     48.6 MiB                25.9s
+```
+
+Piped, as in CI, a fetch prints a line when it starts and one when it ends. If
+git has to ask for a password or about a host key, the view comes down first so
+the question stays readable.
 
 - **First build:** fetches the rev and writes `<name> <url> <rev> <commit>` to
   `nour.lock`. Commit this file.
