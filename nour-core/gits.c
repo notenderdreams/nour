@@ -575,6 +575,22 @@ Result gits_forget(Arena *a, const Project *proj, const char *project_dir, const
 	return write_lock(a, proj, lock_path, old, &lock);
 }
 
+Result gits_locked_rev(Arena *a, const char *project_dir, const char *url, const char **out)
+{
+	*out = NULL;
+	const char *lock_path, *old;
+	GitLock lock = {0};
+	Try(read_lock(a, project_dir, &lock_path, &old, &lock));
+	const char *key = gits_url_key(a, url);
+	for (usize i = 0; i < lock.count; ++i) {
+		if (strcmp(gits_url_key(a, lock.items[i].url), key) == 0) {
+			*out = lock.items[i].rev;
+			break;
+		}
+	}
+	return Ok(NULL);
+}
+
 Result gits_prepare(
 	Arena *a, const Project *proj, const char *project_dir, Target **targets, usize count,
 	const BuildEvents *events, GitPaths *paths

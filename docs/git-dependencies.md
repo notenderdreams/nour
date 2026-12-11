@@ -95,7 +95,8 @@ It appends the `Git` and `import()` lines to `dependency.nour`, and the first
 time adds `#include "dependency.nour"` to `project.nour`. You write `.deps`.
 
 - Without `--rev` it takes the highest version tag, or the default branch. A
-  repository you already declare keeps its rev.
+  repository you already declare, or that `nour.lock` holds because another
+  repository needs it, keeps its rev.
 - What is declared already, in any file, is not added again. `nour add` never
   changes a version: edit the `Git` line for that.
 - A name your manifest uses is prefixed, as in `foo_core`.

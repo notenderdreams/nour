@@ -128,6 +128,7 @@ typedef enum {
 	ERR_ADD_NO_REV,
 	ERR_ADD_BROKE,
 	ERR_ADD_UNREACHABLE,
+	ERR_ADD_UNKNOWN,
 	ERR_MAX,
 } ErrorCode;
 
@@ -283,6 +284,7 @@ __attribute__((unused)) static const char *const messages[] = {
 	[ERR_ADD_NO_REV] = "%s has no version tag and no default branch: name one with --rev",
 	[ERR_ADD_BROKE] =
 		"the manifest does not compile with these lines, so nothing was changed:\n\n%s",
+	[ERR_ADD_UNKNOWN] = "%s exports no Library '%s'; it exports: %s",
 	[ERR_ADD_UNREACHABLE] = "cannot reach %s: %s",
 	[ERR_EXPORT_INVALID] = "Project '%s': .exports holds '%s', which is not a Library in .targets",
 };

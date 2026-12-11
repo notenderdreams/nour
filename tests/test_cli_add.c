@@ -291,3 +291,38 @@ TEST(CliAdd, a_value_that_would_break_out_of_a_string_is_refused)
 	ASSERT_NE(out.exit_code, 0);
 	ASSERT_STR_CONTAINS(out.stderr_str, "cannot go in a manifest");
 }
+
+TEST(CliAdd, a_repository_already_built_with_through_another_keeps_its_rev)
+{
+	TMPDIR_AUTO(td);
+	LoggingCc w = logging_cc(td.path);
+	char base[700], mid[700];
+	publish_lib(td.path, "base", ONE, 1, "v1.0.0", base, sizeof(base));
+	arena_scratch(a, 4096);
+	repo_file(
+		td.path, "mid", "project.nour",
+		rnstr_sprintf(
+			&a,
+			"Git b = git(\"%s\", \"v1.0.0\");\nLibrary core = import(b, \"core\");\n"
+			"Library api = {\n    .sources = { \"api.c\" },\n    .deps = { &core },\n};\n"
+			"Project mid_p = {\n    .targets = { &api },\n};\n",
+			base
+		)
+	);
+	repo_file(td.path, "mid", "api.c", "int api(void) { return 0; }\n");
+	git_publish(td.path, "mid", "v1.0.0", mid, sizeof(mid));
+	publish_lib(td.path, "base", ONE, 2, "v2.0.0", base, sizeof(base));
+	write_project(td.path, w.cc);
+
+	CliOutput out;
+	ASSERT_TRUE(add(td.path, rnstr_sprintf(&a, "%s api", mid), &out));
+	ASSERT_EQ(out.exit_code, 0);
+	ASSERT_TRUE(run_cli(td.path, "build", &out));
+	ASSERT_EQ(out.exit_code, 0);
+
+	ASSERT_TRUE(add(td.path, base, &out));
+	ASSERT_EQ(out.exit_code, 0);
+	const char *deps = text_of(&a, td.path, "dependency.nour");
+	ASSERT_STR_CONTAINS(deps, "Git base = git(");
+	ASSERT_NULL(strstr(deps, "v2.0.0"));
+}

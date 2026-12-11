@@ -163,7 +163,7 @@ choose(Arena *a, const AddRequest *req, const char *const *offered, const char *
 			j++;
 		}
 		if (j == n) {
-			return Err(ERR_IMPORT_UNKNOWN, req->repo, want, joined(a, offered));
+			return Err(ERR_ADD_UNKNOWN, req->repo, want, joined(a, offered));
 		}
 		usize seen = 0;
 		while (seen < m && strcmp(chosen[seen], want) != 0) {
@@ -267,10 +267,14 @@ Result add_dependency(
 		git = *existing;
 	} else {
 		const char *rev = req->rev;
+		// What a dependency already builds with it: a newer one would move that too.
+		if (!rev) {
+			Try(gits_locked_rev(a, abs_dir, url, &rev));
+		}
 		if (!rev) {
 			Try(gits_newest_rev(a, abs_dir, url, &rev));
-			Try(check_value(rev));
 		}
+		Try(check_value(rev));
 		git = (Git){free_name(a, proj, out, base_name(a, url)), url, rev};
 	}
 	out->rev = rnstr_dup(a, git.rev);
