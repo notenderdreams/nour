@@ -37,6 +37,8 @@ Result fs_read_link(Arena *a, const char *path, const char **out);
 
 // Writes through a temporary name and renames, so a reader never sees half a file.
 Result fs_write_file_atomic(Arena *a, const char *path, const char *content);
+// For generated files that sources include or compile: one left unchanged keeps its timestamp.
+Result fs_write_if_changed(Arena *a, const char *path, const char *content);
 
 /* Copies `from` to `to` through a temporary name and renames, keeping its mode.
  * When `to` already holds the same bytes nothing is written and `*out_changed`

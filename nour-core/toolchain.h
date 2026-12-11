@@ -1,0 +1,25 @@
+// Which machine a Toolchain's compiler builds for, found by asking the compiler.
+#pragma once
+
+#include "arena.h"
+#include "nour.h"
+#include "types.h"
+
+// The operating system a build is for, which decides names and link flags.
+typedef enum { OS_OTHER, OS_LINUX, OS_MACOS, OS_WINDOWS } TargetOs;
+
+// The manifest's toolchain of that name, or NULL.
+const Toolchain *toolchain_find(const Project *proj, const char *name);
+// What `tc` targets; this machine's OS without one, or when it cannot be told.
+TargetOs toolchain_os(const Toolchain *tc);
+// Whether the toolchain's compiler takes --target: one the user did not name, or a
+// clang, which may go by another name, such as `cc` on macOS or `zig cc`.
+bool toolchain_takes_target_flag(const Toolchain *tc);
+/* The triple `tc` builds for when that is another OS or CPU than this machine's,
+ * else NULL, also when it cannot be told. */
+const char *toolchain_foreign_triple(Arena *a, const Project *proj, const Toolchain *tc);
+/* Fails unless `name`, when given, names a machine and its tools exist. `tc` is
+ * what the manifest declares under that name, and `cc` the compiler it comes to. */
+Result toolchain_check(
+	Arena *a, const Project *proj, const char *name, const Toolchain *tc, const char *cc
+);

@@ -425,3 +425,17 @@ Result fs_read_link(Arena *a, const char *path, const char **out)
 	*out	  = rnstr_dup(a, target);
 	return Ok(NULL);
 }
+
+Result fs_write_if_changed(Arena *a, const char *path, const char *content)
+{
+	// Left alone when unchanged, so its timestamp does not move.
+	char *existing = NULL;
+	Result read = fs_read_file(a, path, &existing);
+	result_free(&read); // a missing file is simply written
+	if (read.ok && strcmp(existing, content) == 0) {
+		return Ok(NULL);
+	}
+
+	// Renamed into place so a concurrent build never reads a half-written file.
+	return fs_write_file_atomic(a, path, content);
+}
