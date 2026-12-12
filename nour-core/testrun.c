@@ -18,6 +18,7 @@ typedef struct {
 	const char		  *dir; // absolute project directory
 	const char		  *runs_dir; // where each binary's output and report land
 	const TestOptions *opts;
+	const TestEvents  *events; // may be NULL
 } RunEnv;
 
 static const char *run_file(Arena *a, const RunEnv *env, const TestBinary *bin, const char *ext)
@@ -155,40 +156,86 @@ static void add_failure(Arena *a, CaseResult *c, const char *where, const char *
 	c->failures = grown;
 }
 
-static void read_report(Arena *a, const char *text, FileResult *file)
-{
-	char *copy = rnstr_dup(a, text);
-	CaseResult *running = NULL;
-	for (char *line = copy, *end; (end = strchr(line, '\n')); line = end + 1) {
-		*end			 = '\0';
-		char *f[4] = {0};
-		usize n = split_fields(line, f, 4);
-		CaseResult *c = n >= 2 ? find_case(file, sv_fromc(f[1])) : NULL;
-		if (!c) {
-			continue;
-		}
+/* Reads a report as it grows. Each line is parsed once, when complete, wherever
+ * it is read from, so the live events and the final result cannot disagree. */
+typedef struct {
+	FileResult		 *file;
+	const TestEvents *events;
+	CaseResult		 *running; // started, no result yet
+	usize			  offset; // of the report text already parsed
+} ReportReader;
 
-		if (strcmp(f[0], "start") == 0) {
-			running = c;
-			c->status = CASE_CRASHED; // until a result arrives
-		} else if (strcmp(f[0], "failure") == 0 && n == 4) {
-			add_failure(a, c, f[2], f[3]);
-		} else if ((strcmp(f[0], "pass") == 0 || strcmp(f[0], "fail") == 0) && n >= 3) {
-			c->status = (strcmp(f[0], "pass") == 0) ? CASE_PASSED : CASE_FAILED;
-			c->ms = strtod(f[2], NULL);
-			running = (running == c) ? NULL : running;
-		} else if (strcmp(f[0], "skip") == 0) {
-			c->status = CASE_SKIPPED;
-			c->skip_reason = n >= 3 ? f[2] : "";
-		}
+static void parse_report_line(Arena *a, ReportReader *rd, char *line)
+{
+	char *f[4] = {0};
+	usize n = split_fields(line, f, 4);
+	CaseResult *c = n >= 2 ? find_case(rd->file, sv_fromc(f[1])) : NULL;
+	if (!c) {
+		return;
 	}
 
+	const TestEvents *ev = rd->events;
+	if (strcmp(f[0], "start") == 0) {
+		rd->running = c;
+		c->status = CASE_CRASHED; // until a result arrives
+		if (ev && ev->case_start) {
+			ev->case_start(c->id);
+		}
+	} else if (strcmp(f[0], "failure") == 0 && n == 4) {
+		add_failure(a, c, f[2], f[3]);
+		if (ev && ev->case_failure) {
+			ev->case_failure(c->id, f[2], f[3]);
+		}
+	} else if ((strcmp(f[0], "pass") == 0 || strcmp(f[0], "fail") == 0) && n >= 3) {
+		c->status = (strcmp(f[0], "pass") == 0) ? CASE_PASSED : CASE_FAILED;
+		c->ms = strtod(f[2], NULL);
+		rd->running = (rd->running == c) ? NULL : rd->running;
+		if (ev && ev->case_done) {
+			ev->case_done(c->id, c->status, c->ms);
+		}
+	} else if (strcmp(f[0], "skip") == 0) {
+		c->status = CASE_SKIPPED;
+		c->skip_reason = n >= 3 ? f[2] : "";
+		if (ev && ev->case_done) {
+			ev->case_done(c->id, c->status, 0);
+		}
+	}
+}
+
+// Parses the complete lines of `text` past what was already read.
+static void read_report_lines(Arena *a, ReportReader *rd, const char *text)
+{
+	if (strlen(text) <= rd->offset) {
+		return;
+	}
+	const char *from = text + rd->offset;
+	const char *last = NULL;
+	for (const char *p = from; (p = strchr(p, '\n')); ++p) {
+		last = p;
+	}
+	if (!last) {
+		return; // a line still being written
+	}
+
+	// The lines are kept (failures point into them), so they are cut from a copy.
+	char *chunk = rnstr_sprintf(a, "%.*s", (int)(last + 1 - from), from);
+	rd->offset += (usize)(last + 1 - from);
+	for (char *line = chunk, *end; (end = strchr(line, '\n')); line = end + 1) {
+		*end = '\0';
+		parse_report_line(a, rd, line);
+	}
+}
+
+// The file's verdict, once its binary has exited and its whole report is read.
+static void finish_report(ReportReader *rd)
+{
+	FileResult *file = rd->file;
 	bool any_failed = false;
 	for (usize i = 0; i < file->num_cases; ++i) {
 		any_failed |= file->cases[i].status == CASE_FAILED;
 	}
 
-	bool died = file->exit.signaled || running;
+	bool died = file->exit.signaled || rd->running;
 	if (died) {
 		file->status = FILE_CRASHED;
 	} else if (any_failed || file->exit.code != 0) {
@@ -197,27 +244,61 @@ static void read_report(Arena *a, const char *text, FileResult *file)
 	} else {
 		file->status = FILE_PASSED;
 	}
+
+	const TestEvents *ev = rd->events;
+	if (rd->running && ev && ev->case_done) {
+		ev->case_done(rd->running->id, CASE_CRASHED, 0);
+	}
+	if (ev && ev->file_done) {
+		ev->file_done(file->bin->path);
+	}
 }
 
 /* ─── Scheduling ─── */
 
+#define POLL_MS 50
+
 typedef struct {
-	i32	  pid;
-	usize file;
+	i32			 pid;
+	usize		 file;
+	ReportReader reader;
 } Running;
 
 static Result start_file(Arena *a, const RunEnv *env, TestSummary *s, usize i, Running *slot)
 {
 	ProcSpec spec = run_spec(a, env, s->files[i].bin, false);
 	slot->file = i;
+	slot->reader = (ReportReader){.file = &s->files[i], .events = env->events};
 	return proc_spawn(&spec, &slot->pid);
 }
 
+// What the running binaries have reported since the last look.
+static void poll_reports(Arena *a, const RunEnv *env, Running *running, usize n)
+{
+	if (!env->events) {
+		return;
+	}
+	for (usize r = 0; r < n; ++r) {
+		// Only the lines kept go to `a`; the whole text is read again every poll.
+		arena_scratch(tmp, 4096);
+		const char *path = run_file(&tmp, env, running[r].reader.file->bin, "report");
+		read_report_lines(a, &running[r].reader, read_or_empty(&tmp, path));
+	}
+}
+
+// Waits until one binary has exited, passing on what the others report meanwhile.
 static Result finish_one(Arena *a, const RunEnv *env, TestSummary *s, Running *running, usize *n)
 {
 	i32 pid = 0;
 	ProcExit exit = {0};
-	Try(proc_wait(-1, &pid, &exit));
+	for (;;) {
+		Try(proc_poll(&pid, &exit));
+		if (pid) {
+			break;
+		}
+		poll_reports(a, env, running, *n);
+		proc_sleep_ms(POLL_MS);
+	}
 	for (usize r = 0; r < *n; ++r) {
 		if (running[r].pid != pid) {
 			continue;
@@ -225,7 +306,9 @@ static Result finish_one(Arena *a, const RunEnv *env, TestSummary *s, Running *r
 		FileResult *file = &s->files[running[r].file];
 		file->exit = exit;
 		file->output = read_or_empty(a, run_file(a, env, file->bin, "out"));
-		read_report(a, read_or_empty(a, run_file(a, env, file->bin, "report")), file);
+		const char *report = read_or_empty(a, run_file(a, env, file->bin, "report"));
+		read_report_lines(a, &running[r].reader, report);
+		finish_report(&running[r].reader);
 		running[r] = running[--*n];
 		break;
 	}
@@ -295,8 +378,8 @@ static void count(TestSummary *s)
 }
 
 Result testrun(
-	const Project *proj, const char *project_dir, const TestOptions *opts, Arena *a,
-	TestSummary *out
+	const Project *proj, const char *project_dir, const TestOptions *opts, const TestEvents *events,
+	Arena *a, TestSummary *out
 ) {
 	*out = (TestSummary){0};
 
@@ -311,6 +394,7 @@ Result testrun(
 		.dir	  = rnstr_dup(a, abs_dir),
 		.runs_dir = rnstr_path(a, abs_dir, ".nour", "test-runs", profile_name(opts->profile), NULL),
 		.opts	  = opts,
+		.events	  = events,
 	};
 	Try(fs_create_dir(env.runs_dir));
 

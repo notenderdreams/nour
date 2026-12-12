@@ -731,7 +731,7 @@ Result cmd_test(Context *ctx)
 	TestSummary s;
 	// Before building: a build that fails may already have run actions that made files.
 	record_clean_list(&a, project_dir, proj);
-	Try(testrun(proj, project_dir, &opts, &a, &s));
+	Try(testrun(proj, project_dir, &opts, NULL, &a, &s));
 	ctx->exit_code = 0;
 
 	char abs_dir[PATH_MAX];

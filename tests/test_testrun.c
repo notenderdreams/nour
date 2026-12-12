@@ -7,13 +7,15 @@
 #include "utils.h"
 
 #include <signal.h>
+#include <stdarg.h>
+#include <stdio.h>
 #include <string.h>
 
 /* Builds and runs a one-Test project whose test files are given as
  * name/source pairs. */
 static Result run_files_with_data(
-	const char *dir, const char *data, const char *const *files, const TestOptions *opts, Arena *a,
-	TestSummary *out
+	const char *dir, const char *data, const char *const *files, const TestOptions *opts,
+	const TestEvents *events, Arena *a, TestSummary *out
 ) {
 	for (usize i = 0; files[i]; i += 2) {
 		write_test_file(dir, files[i], files[i + 1]);
@@ -29,14 +31,14 @@ static Result run_files_with_data(
 	proj = (Project){.name = "P", .tests = (void *[]){&unit, NULL}};
 
 	Result r;
-	TEST_SILENT(r = testrun(&proj, dir, opts, a, out));
+	TEST_SILENT(r = testrun(&proj, dir, opts, events, a, out));
 	return r;
 }
 
 static Result run_files_of(
 	const char *dir, const char *const *files, const TestOptions *opts, Arena *a, TestSummary *out
 ) {
-	return run_files_with_data(dir, NULL, files, opts, a, out);
+	return run_files_with_data(dir, NULL, files, opts, NULL, a, out);
 }
 
 static const FileResult *file_named(const TestSummary *s, const char *stem)
@@ -173,7 +175,7 @@ TEST(TestRun, data_dir_args_and_output)
 		.args	 = (const char *const[]){"--verbose", "two words", NULL},
 	};
 	TestSummary s;
-	ASSERT_RESULT_OK(run_files_with_data(td.path, "fixtures", files, &opts, &a, &s));
+	ASSERT_RESULT_OK(run_files_with_data(td.path, "fixtures", files, &opts, NULL, &a, &s));
 
 	ASSERT_EQ(s.passed, 2);
 	ASSERT_EQ(s.failed, 0);
@@ -198,7 +200,7 @@ TEST(TestRun, missing_data_dir_is_an_error)
 	arena_scratch(a, 16 * 1024);
 	TestOptions opts = {.profile = "debug"};
 	TestSummary s;
-	Result r = run_files_with_data(td.path, "fixtures", MIXED, &opts, &a, &s);
+	Result r = run_files_with_data(td.path, "fixtures", MIXED, &opts, NULL, &a, &s);
 	ASSERT_FALSE(r.ok);
 	ASSERT_STR_CONTAINS(r.error, "data directory 'fixtures' not found");
 	result_free(&r);
@@ -505,4 +507,129 @@ TEST(TestRun, args_that_look_like_runner_flags_reach_the_tests)
 	TestSummary s;
 	ASSERT_RESULT_OK(run_files_of(td.path, files, &opts, &a, &s));
 	ASSERT_EQ(s.passed, 1);
+}
+
+/* ─── Events ─── */
+
+// The callbacks carry no context, so the recording lives in file scope.
+static char	 rec[128][192];
+static usize rec_n;
+
+static void record(const char *fmt, ...) PRINTF_FMT(1, 2);
+static void record(const char *fmt, ...)
+{
+	if (rec_n == sizeof(rec) / sizeof(rec[0])) {
+		return;
+	}
+	va_list ap;
+	va_start(ap, fmt);
+	vsnprintf(rec[rec_n++], sizeof(rec[0]), fmt, ap);
+	va_end(ap);
+}
+
+static void rec_start(const char *id)
+{
+	record("start %s", id);
+}
+
+static void rec_done(const char *id, CaseStatus status, f64 ms)
+{
+	(void)ms;
+	record("done %s %d", id, (int)status);
+}
+
+static void rec_failure(const char *id, const char *where, const char *message)
+{
+	record("failure %s %s | %s", id, where, message);
+}
+
+static void rec_file(const char *path)
+{
+	record("file %s", path_basename(path));
+}
+
+static const TestEvents RECORDER = {
+	.case_start	  = rec_start,
+	.case_done	  = rec_done,
+	.case_failure = rec_failure,
+	.file_done	  = rec_file,
+};
+
+// Index of the first record starting with `prefix`, or -1.
+static int rec_find(const char *prefix)
+{
+	for (usize i = 0; i < rec_n; ++i) {
+		if (strncmp(rec[i], prefix, strlen(prefix)) == 0) {
+			return (int)i;
+		}
+	}
+	return -1;
+}
+
+static usize rec_count_done(CaseStatus status)
+{
+	char want[16];
+	snprintf(want, sizeof(want), " %d", (int)status);
+	usize n = 0;
+	for (usize i = 0; i < rec_n; ++i) {
+		usize len = strlen(rec[i]);
+		n += strncmp(rec[i], "done ", 5) == 0 && len >= strlen(want) &&
+			 strcmp(rec[i] + len - strlen(want), want) == 0;
+	}
+	return n;
+}
+
+TEST(TestRun, events_come_in_order_and_match_the_summary)
+{
+	TMPDIR_AUTO(td);
+	arena_scratch(a, 16 * 1024);
+	TestOptions opts = {.profile = "debug", .jobs = 1};
+	TestSummary s;
+	rec_n = 0;
+	ASSERT_RESULT_OK(run_files_with_data(td.path, NULL, MIXED, &opts, &RECORDER, &a, &s));
+
+	int start = rec_find("start bad.eq");
+	int fail = rec_find("failure bad.eq");
+	int done = rec_find("done bad.eq");
+	int file = rec_find("file bad");
+	ASSERT_TRUE(start >= 0);
+	ASSERT_TRUE(start < fail);
+	ASSERT_TRUE(fail < done);
+	ASSERT_TRUE(done < file); // the failure is delivered before the file closes
+	ASSERT_STR_CONTAINS(rec[fail], "bad.c:2 | expected 1 == 2");
+
+	// The case that never finished is reported done as crashed; the ones after are silent.
+	ASSERT_TRUE(rec_find("start crash.segv") >= 0);
+	ASSERT_TRUE(rec_find("done crash.segv") >= 0);
+	ASSERT_EQ(rec_find("start crash.after"), -1);
+	ASSERT_TRUE(rec_find("done crash.segv") < rec_find("file crash"));
+
+	ASSERT_EQ(rec_count_done(CASE_PASSED), s.passed);
+	ASSERT_EQ(rec_count_done(CASE_FAILED), s.failed);
+	ASSERT_EQ(rec_count_done(CASE_SKIPPED), s.skipped);
+	ASSERT_EQ(rec_count_done(CASE_CRASHED), s.crashed);
+	ASSERT_TRUE(rec_find("file good") >= 0);
+}
+
+TEST(TestRun, a_failing_exit_outside_the_cases_still_ends_the_file)
+{
+	TMPDIR_AUTO(td);
+	const char *const files[] = {
+		"tests/leak.c",
+		H
+		"#include <stdlib.h>\n#include <unistd.h>\n"
+		"static int ran;\n"
+		"static void at_exit(void) { if (ran) _exit(5); }\n"
+		"__attribute__((constructor)) static void hook(void) { atexit(at_exit); }\n"
+		"TEST(leak, fine) { ran = 1; }\n",
+		NULL,
+	};
+	arena_scratch(a, 16 * 1024);
+	TestOptions opts = {.profile = "debug"};
+	TestSummary s;
+	rec_n = 0;
+	ASSERT_RESULT_OK(run_files_with_data(td.path, NULL, files, &opts, &RECORDER, &a, &s));
+	ASSERT_EQ(s.files[0].status, FILE_FAILED);
+	ASSERT_EQ(rec_count_done(CASE_PASSED), 1);
+	ASSERT_TRUE(rec_find("file leak") > rec_find("done leak.fine"));
 }

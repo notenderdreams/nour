@@ -2,17 +2,10 @@
 
 #include "arena.h"
 #include "builder.h"
+#include "events.h"
 #include "nour.h"
 #include "proc.h"
 #include "types.h"
-
-typedef enum {
-	CASE_PASSED,
-	CASE_FAILED,
-	CASE_SKIPPED,
-	CASE_CRASHED, // the binary died while this case ran
-	CASE_NOT_RUN, // the binary died, or stopped, before reaching it
-} CaseStatus;
 
 typedef struct {
 	const char *where; // file:line
@@ -64,8 +57,8 @@ typedef struct {
 
 /* Builds the Tests, then runs each test binary, up to `jobs` at a time. A
  * failing test is a result, not an error: Err means the tests could not be
- * built or started. Results live in `a`. */
+ * built or started. Results live in `a`. `events` may be NULL. */
 Result testrun(
-	const Project *proj, const char *project_dir, const TestOptions *opts, Arena *a,
-	TestSummary *out
+	const Project *proj, const char *project_dir, const TestOptions *opts, const TestEvents *events,
+	Arena *a, TestSummary *out
 );
