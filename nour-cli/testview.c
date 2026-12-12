@@ -23,6 +23,11 @@
 #define MAX_ACTIVE	  128
 #define ACTIVE_ID_LEN 96
 
+// String literals, so the SIGINT handler can concatenate them into a static buffer.
+#define ESC_CLEAR_LINE	"\r\033[K"
+#define ESC_HIDE_CURSOR "\033[?25l"
+#define ESC_SHOW_CURSOR "\033[?25h"
+
 /* ─── Line ─── */
 
 typedef struct {
@@ -30,7 +35,8 @@ typedef struct {
 	usize cap, len, cols, max_cols;
 } LineBuf;
 
-// Escapes cost no columns; text is cut where the line would pass `max_cols`.
+/* Escapes cost no columns; text is cut where the line would pass `max_cols`. A styled segment
+ * carries its own reset and goes in whole or not at all, so a color never stays on. */
 static void put(LineBuf *b, const char *style, const char *text)
 {
 	usize room = b->max_cols - b->cols;
@@ -44,10 +50,13 @@ static void put(LineBuf *b, const char *style, const char *text)
 			++cols;
 		}
 	}
-	if (b->len + strlen(style) + bytes + 1 >= b->cap) {
+	const char *reset = style[0] ? th.reset : "";
+	if (b->len + strlen(style) + bytes + strlen(reset) + 1 >= b->cap) {
 		return;
 	}
-	b->len += (usize)snprintf(b->buf + b->len, b->cap - b->len, "%s%.*s", style, (int)bytes, text);
+	b->len += (usize)snprintf(
+		b->buf + b->len, b->cap - b->len, "%s%.*s%s", style, (int)bytes, text, reset
+	);
 	b->cols += cols;
 }
 
@@ -60,9 +69,6 @@ static void put_fmt(LineBuf *b, const char *style, const char *fmt, ...)
 	vsnprintf(tmp, sizeof(tmp), fmt, ap);
 	va_end(ap);
 	put(b, style, tmp);
-	if (style[0]) {
-		put(b, th.reset, "");
-	}
 }
 
 usize testview_line(char *buf, usize cap, const TestLine *l, usize width)
@@ -71,9 +77,6 @@ usize testview_line(char *buf, usize cap, const TestLine *l, usize width)
 	buf[0] = '\0';
 	put(&b, "", "  ");
 	put(&b, th.bold, "Running");
-	if (th.bold[0]) {
-		put(&b, th.reset, "");
-	}
 	put_fmt(&b, "", " %zu/%zu", l->done, l->total);
 	if (l->crashed || l->failed || l->skipped) {
 		put(&b, "", " (");
@@ -128,7 +131,7 @@ static usize term_width(void)
 static void clear_line(void)
 {
 	if (view.drawn) {
-		fputs("\r\033[K", stdout);
+		fputs(ESC_CLEAR_LINE, stdout);
 		view.drawn = false;
 	}
 }
@@ -152,7 +155,7 @@ static void draw(bool force)
 	}
 	char text[1024];
 	testview_line(text, sizeof(text), &view.line, term_width());
-	fputs("\r\033[K", stdout);
+	fputs(ESC_CLEAR_LINE, stdout);
 	fputs(text, stdout);
 	fflush(stdout);
 	view.drawn = true;
@@ -163,13 +166,14 @@ static void on_total(usize cases)
 	view.line.total = cases;
 	view.began = time_ms();
 	if (view.live) {
-		fputs("\033[?25l", stdout);
+		fputs(ESC_HIDE_CURSOR, stdout);
 	}
 	draw(true);
 }
 
 static void on_start(const char *id)
 {
+	// Past MAX_ACTIVE starts go untracked: only the "slow:" hint can miss them.
 	if (view.num_active < MAX_ACTIVE) {
 		ActiveCase *c = &view.active[view.num_active++];
 		snprintf(c->id, sizeof(c->id), "%s", id);
@@ -243,7 +247,7 @@ static void on_tick(void)
 // The cursor must not stay hidden when Ctrl-C ends the run.
 static void on_sigint(int sig)
 {
-	static const char restore[] = "\r\033[K\033[?25h";
+	static const char restore[] = ESC_CLEAR_LINE ESC_SHOW_CURSOR;
 	(void)!write(STDOUT_FILENO, restore, sizeof(restore) - 1);
 	signal(sig, SIG_DFL);
 	raise(sig);
@@ -280,7 +284,7 @@ void testview_finish(void)
 	view.running = false;
 	if (view.live) {
 		clear_line();
-		fputs("\r\033[K\033[?25h", stdout);
+		fputs(ESC_CLEAR_LINE ESC_SHOW_CURSOR, stdout);
 		fflush(stdout);
 		sigaction(SIGINT, &view.old_int, NULL);
 	}

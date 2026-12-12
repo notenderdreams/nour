@@ -53,6 +53,19 @@ TEST(TestView, a_line_is_cut_to_the_width_without_splitting_a_character)
 	ASSERT_STR_EQ(line_of(&l, 24), "  Running 1/5  7.5s  · s");
 }
 
+TEST(TestView, a_full_buffer_never_leaves_a_color_on)
+{
+	theme_init();
+	Theme saved = th;
+	th.bold = "\033[1m";
+	th.reset = "\033[0m";
+	TestLine l = {.total = 5, .done = 1, .elapsed_ms = 7500};
+	char buf[17]; // room for the style and the text, not the reset after them
+	testview_line(buf, sizeof(buf), &l, 80);
+	EXPECT_NULL(strstr(buf, "\033[1m"));
+	th = saved;
+}
+
 TEST(TestView, escapes_cost_no_columns)
 {
 	theme_init();
