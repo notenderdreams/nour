@@ -1,12 +1,10 @@
 {
-  "file_types": {
-    "C": [
-      "c",
-      "h",
-      "*.nour"
-    ]
-  },
   "languages": {
+    "Nour": {
+      "completions": {
+        "words": "disabled"
+      }
+    },
     "C": {
       "format_on_save": "on",
       "formatter": {
