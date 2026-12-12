@@ -839,7 +839,7 @@ TEST(CLI, nour_test_applies_the_profile)
 	CliOutput out;
 	ASSERT_TRUE(run_cli(td.path, "test -p fast", &out));
 	ASSERT_EQ(out.exit_code, 0);
-	ASSERT_STR_CONTAINS(out.stdout_str, "1 passed");
+	ASSERT_STR_CONTAINS(out.stdout_str, "PASSED:  1 total");
 }
 
 TEST(CLI, unknown_profile_fails_in_a_project_without_targets)
@@ -1007,7 +1007,7 @@ TEST(CLI, test_target_builds_against_its_system_library)
 	CliOutput out;
 	ASSERT_TRUE(run_cli_pkg(td.path, p.path, "test", &out));
 	ASSERT_EQ(out.exit_code, 0);
-	ASSERT_STR_CONTAINS(out.stdout_str, "1 passed");
+	ASSERT_STR_CONTAINS(out.stdout_str, "PASSED:  1 total");
 }
 
 TEST(CLI, missing_system_library_fails_before_any_compile)
@@ -1155,7 +1155,7 @@ TEST(CLI, executable_system_library_reaches_the_test_of_it)
 	CliOutput out;
 	ASSERT_TRUE(run_cli_pkg(td.path, p.path, "test", &out));
 	ASSERT_EQ(out.exit_code, 0);
-	ASSERT_STR_CONTAINS(out.stdout_str, "1 passed");
+	ASSERT_STR_CONTAINS(out.stdout_str, "PASSED:  1 total");
 }
 
 TEST(CLI, system_library_named_by_a_library_and_its_app_is_linked_once)
