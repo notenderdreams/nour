@@ -39,7 +39,83 @@ static Result find_host_cc(Arena *a, const char **out)
 			return Ok(NULL);
 		}
 	}
-	return Err(ERR_NO_HOST_CC, "install gcc or clang");
+	return Err(ERR_NO_HOST_CC, host_cc_hint(a));
+}
+
+// The value of `key` in os-release text, unquoted, or an empty view.
+static StrView os_release_value(StrView text, const char *key)
+{
+	StrView rest = text;
+	while (rest.len) {
+		StrView line = rest;
+		if (sv_split(rest, '\n', &line, &rest) == false) {
+			rest = sv_new(rest.data, 0);
+		}
+		StrView k, v;
+		if (sv_split(sv_trim(line), '=', &k, &v) && sv_eq_cstr(k, key)) {
+			if (v.len >= 2 && (v.data[0] == '"' || v.data[0] == '\'')) {
+				v = sv_new(v.data + 1, v.len - 2);
+			}
+			return v;
+		}
+	}
+	return sv_new("", 0);
+}
+
+// The hint for one distribution id, or NULL when it is not one we know.
+static const char *hint_for_distro(StrView id)
+{
+	static const struct {
+		const char *id;
+		const char *hint;
+	} table[] = {
+		{"debian", "sudo apt install build-essential"},
+		{"ubuntu", "sudo apt install build-essential"},
+		{"fedora", "sudo dnf install gcc"},
+		{"rhel", "sudo dnf install gcc"},
+		{"arch", "sudo pacman -S base-devel"},
+		{"alpine", "apk add build-base"},
+	};
+	for (usize i = 0; i < sizeof(table) / sizeof(table[0]); ++i) {
+		if (sv_eq_cstr(id, table[i].id)) {
+			return table[i].hint;
+		}
+	}
+	return NULL;
+}
+
+const char *host_cc_hint_from(Arena *a, const char *os_release_path)
+{
+	// Reads as "install: gcc or clang" in ERR_NO_HOST_CC.
+	const char *generic = "gcc or clang";
+	char *text = NULL;
+	Result r = fs_read_file(a, os_release_path, &text);
+	if (!r.ok) {
+		result_free(&r);
+		return generic;
+	}
+	StrView sv = sv_fromc(text);
+	const char *hint = hint_for_distro(os_release_value(sv, "ID"));
+	// ID_LIKE lists the parents, closest first.
+	StrView like = os_release_value(sv, "ID_LIKE");
+	while (!hint && like.len) {
+		StrView word = like;
+		if (sv_split(like, ' ', &word, &like) == false) {
+			like = sv_new(like.data, 0);
+		}
+		hint = hint_for_distro(word);
+	}
+	return hint ? hint : generic;
+}
+
+const char *host_cc_hint(Arena *a)
+{
+#ifdef __APPLE__
+	(void)a;
+	return "xcode-select --install";
+#else
+	return host_cc_hint_from(a, "/etc/os-release");
+#endif
 }
 
 Result host_cc(Arena *a, const char **out)

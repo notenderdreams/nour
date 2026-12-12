@@ -50,6 +50,10 @@ TEST(CliHostCc, a_path_without_a_compiler_fails_before_compiling_anything)
 	ASSERT_NE(out.exit_code, 0);
 	ASSERT_STR_CONTAINS(out.stderr_str, "no C compiler found");
 	ASSERT_STR_CONTAINS(out.stderr_str, "tried: $NOUR_CC (unset), cc, clang, gcc");
+	ASSERT_STR_CONTAINS(out.stderr_str, "install: ");
+#ifdef __APPLE__
+	ASSERT_STR_CONTAINS(out.stderr_str, "install: xcode-select --install");
+#endif
 	ASSERT_NULL(strstr(out.stderr_str, "command not found"));
 	ASSERT_FALSE(fs_file_exists(rnstr_path(&a, td.path, ".nour/project.nour.c", NULL)));
 	ASSERT_FALSE(fs_dir_exists(rnstr_path(&a, td.path, "build", NULL)));
