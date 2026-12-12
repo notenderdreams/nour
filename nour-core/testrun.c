@@ -271,6 +271,9 @@ typedef struct {
 static Result start_file(Arena *a, const RunEnv *env, TestSummary *s, usize i, Running *slot)
 {
 	ProcSpec spec = run_spec(a, env, s->files[i].bin, false);
+	// Emptied here, not by the child's open(O_TRUNC): a poll between fork and that open would
+	// read the last run's report and move the read offset past this run's lines.
+	Try(fs_write_file(spec.report_path, ""));
 	slot->file = i;
 	slot->reader = (ReportReader){.file = &s->files[i], .events = env->events};
 	return proc_spawn(&spec, &slot->pid);

@@ -1,6 +1,7 @@
 #include "test.h"
 #include "support.h"
 #include "arena.h"
+#include "fs.h"
 #include "nour.h"
 #include "testrun.h"
 #include "types.h"
@@ -679,4 +680,37 @@ TEST(TestRun, a_failing_exit_outside_the_cases_still_ends_the_file)
 	ASSERT_EQ(s.files[0].status, FILE_FAILED);
 	ASSERT_EQ(rec_count_done(CASE_PASSED), 1);
 	ASSERT_TRUE(rec_find("file leak") > rec_find("done leak.fine"));
+}
+
+TEST(TestRun, a_report_left_by_an_earlier_run_is_not_read_as_this_one)
+{
+	TMPDIR_AUTO(td);
+	const char *const files[] = {
+		"tests/fresh.c",
+		H "TEST(fresh, one) { }\nTEST(fresh, two) { }\n",
+		NULL,
+	};
+	arena_scratch(a, 64 * 1024);
+	TestOptions opts = {.profile = "debug", .jobs = 1};
+	TestSummary s;
+	static const TestEvents ticker = {.tick = count_tick};
+	ASSERT_RESULT_OK(run_files_with_data(td.path, NULL, files, &opts, &ticker, &a, &s));
+	ASSERT_EQ(s.passed, 2);
+
+	// The poller looks at a binary right after it is forked, before the binary has
+	// emptied its report. Longer than a fresh report, the old text would put the
+	// read offset past all of it.
+	char *report = rnstr_path(&a, td.path, ".nour/test-runs/debug/unit.fresh.report", NULL);
+	char *old = arena_alloc(&a, 8192);
+	memset(old, 'x', 8191);
+	for (usize i = 79; i < 8191; i += 80) {
+		old[i] = '\n';
+	}
+	old[8191] = '\0';
+	for (int round = 0; round < 10; ++round) {
+		ASSERT_RESULT_OK(fs_write_file(report, old));
+		ASSERT_RESULT_OK(run_files_with_data(td.path, NULL, files, &opts, &ticker, &a, &s));
+		ASSERT_EQ(s.passed, 2);
+		ASSERT_EQ(s.not_run, 0);
+	}
 }
