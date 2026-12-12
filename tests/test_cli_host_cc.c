@@ -126,6 +126,7 @@ TEST(CliHostCc, a_failing_compile_without_command_line_tools_says_to_install_the
 	ASSERT_NE(out.exit_code, 0);
 	ASSERT_STR_CONTAINS(out.stderr_str, "Command Line Tools missing");
 	ASSERT_STR_CONTAINS(out.stderr_str, "xcode-select --install");
+	ASSERT_NULL(strstr(out.stderr_str, "fake cc"));
 }
 
 TEST(CliHostCc, a_failing_compile_with_command_line_tools_keeps_the_compile_error)
@@ -135,6 +136,7 @@ TEST(CliHostCc, a_failing_compile_with_command_line_tools_keeps_the_compile_erro
 	run_with_failing_cc(td.path, "0", &out);
 	ASSERT_NE(out.exit_code, 0);
 	ASSERT_STR_CONTAINS(out.stderr_str, "Failed to compile");
+	ASSERT_STR_CONTAINS(out.stderr_str, "fake cc: no developer tools");
 	ASSERT_NULL(strstr(out.stderr_str, "Command Line Tools"));
 }
 #endif

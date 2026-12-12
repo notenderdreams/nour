@@ -22,19 +22,47 @@ typedef Project *(*NourGetProjectFn)(void);
 static Result compile_to(const char *cc, const char *src, const char *dest, const char *log)
 {
 	arena_scratch(a, 512);
+#ifdef __APPLE__
+	/* macOS ships a `cc` that fails until the Command Line Tools are installed. Its
+	 * words are held back until we know whether that is why, so the message about
+	 * the tools can replace them instead of following them. */
+	const char *held = log ? NULL : rnstr_sprintf(&a, "%s.log", dest);
+	const char *sink = log ? log : held;
+#else
+	const char *sink = log;
+#endif
+
+	// Not sh_quote'd: NOUR_CC may carry arguments, such as `zig cc`. It is the user's own
+	// environment, so there is nothing to defend against.
 	const char *cmd =
 		rnstr_sprintf(&a, "%s -shared -fPIC %s -o %s", cc, sh_quote(&a, src), sh_quote(&a, dest));
 
-	if (log) {
-		cmd = rnstr_sprintf(&a, "%s 2>%s", cmd, sh_quote(&a, log));
+	if (sink) {
+		cmd = rnstr_sprintf(&a, "%s 2>%s", cmd, sh_quote(&a, sink));
 	}
 
 	i32 ret = system(cmd);
+#ifdef __APPLE__
+	if (held) {
+		char *said = NULL;
+		Result read = fs_read_file(&a, held, &said);
+		result_free(&read);
+		Result removed = fs_remove_file(held);
+		result_free(&removed);
+		held = ret && said ? said : NULL;
+	}
+#endif
 	if (ret) {
 #ifdef __APPLE__
-		// macOS ships a `cc` that fails until the Command Line Tools are installed.
 		if (system("xcode-select -p >/dev/null 2>&1") != 0) {
-			return Err(ERR_HOST_CC_BROKEN);
+			if (log) {
+				Result cleared = fs_write_file(log, "");
+				result_free(&cleared);
+			}
+			return Err(ERR_HOST_CC_BROKEN, host_cc_hint(&a));
+		}
+		if (held) {
+			fputs(held, stderr);
 		}
 #endif
 		return Err(ERR_COMPILE_FAIL, src);

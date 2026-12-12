@@ -136,6 +136,9 @@ typedef enum {
 } ErrorCode;
 
 /* Error messages array (indexed by error code) */
+// Shared by the two host compiler messages.
+#define HOST_CC_NEEDED "         Nour needs one to read project.nour and to build your code.\n"
+
 __attribute__((unused)) static const char *const messages[] = {
 	[ERR_OK] = "success",
 	[ERR_UNKNOWN] = "something went wrong: %s",
@@ -291,17 +294,14 @@ __attribute__((unused)) static const char *const messages[] = {
 	[ERR_ADD_UNREACHABLE] = "cannot reach %s: %s",
 	[ERR_EXPORT_INVALID] = "Project '%s': .exports holds '%s', which is not a Library in .targets",
 	// Continuation lines line up under the message, after ui_error's "  error: ".
-	[ERR_NO_HOST_CC] =
-		"no C compiler found\n"
-		"         Nour needs one to read project.nour and to build your code.\n"
-		"         tried: $NOUR_CC (unset), cc, clang, gcc\n"
-		"         install: %s",
+	[ERR_NO_HOST_CC] = "no C compiler found\n" HOST_CC_NEEDED
+					   "         tried: $NOUR_CC (unset), cc, clang, gcc\n"
+					   "         install: %s",
 	[ERR_NOUR_CC_NOT_FOUND] =
 		"NOUR_CC names the compiler '%s', which is not on PATH; unset it to use cc, clang or gcc",
 	[ERR_HOST_CC_BROKEN] =
-		"the C compiler is not set up (Command Line Tools missing)\n"
-		"         Nour needs one to read project.nour and to build your code.\n"
-		"         install: xcode-select --install",
+		"the C compiler is not set up (Command Line Tools missing)\n" HOST_CC_NEEDED
+		"         install: %s",
 };
 
 #define error_messages messages
