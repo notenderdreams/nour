@@ -27,7 +27,7 @@ Library nstr_util = {
 Git cjson = github("DaveGamble/cJSON", "v1.7.18");
 
 Library cjson_lib = {
-	.from            = &cjson,
+	.from = &cjson,
 	.sources         = { "cJSON.c" },
 	.public_includes = { "." },
 };
