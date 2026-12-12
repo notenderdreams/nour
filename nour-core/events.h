@@ -91,8 +91,10 @@ typedef enum {
  * the lines arrive. Every member may be NULL. A case that was running when its
  * binary died gets a case_done with CASE_CRASHED when the binary is reaped;
  * cases it never reached get nothing. file_done comes after all of a file's
- * other events. `id` is suite.name. */
+ * other events. `id` is suite.name. `total` comes once, before the first
+ * binary starts, with the number of cases that will be run. */
 typedef struct {
+	void (*total)(usize cases);
 	void (*case_start)(const char *id);
 	void (*case_done)(const char *id, CaseStatus status, f64 ms);
 	void (*case_failure)(const char *id, const char *where, const char *message);

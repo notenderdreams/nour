@@ -548,7 +548,13 @@ static void rec_file(const char *path)
 	record("file %s", path_basename(path));
 }
 
+static void rec_total(usize n)
+{
+	record("total %zu", n);
+}
+
 static const TestEvents RECORDER = {
+	.total		  = rec_total,
 	.case_start	  = rec_start,
 	.case_done	  = rec_done,
 	.case_failure = rec_failure,
@@ -609,6 +615,21 @@ TEST(TestRun, events_come_in_order_and_match_the_summary)
 	ASSERT_EQ(rec_count_done(CASE_SKIPPED), s.skipped);
 	ASSERT_EQ(rec_count_done(CASE_CRASHED), s.crashed);
 	ASSERT_TRUE(rec_find("file good") >= 0);
+}
+
+TEST(TestRun, the_total_comes_first_and_counts_every_case_that_will_run)
+{
+	TMPDIR_AUTO(td);
+	arena_scratch(a, 16 * 1024);
+	TestOptions opts = {.profile = "debug", .jobs = 1};
+	TestSummary s;
+	rec_n = 0;
+	ASSERT_RESULT_OK(run_files_with_data(td.path, NULL, MIXED, &opts, &RECORDER, &a, &s));
+	ASSERT_EQ(rec_find("total "), 0);
+	usize want = s.passed + s.failed + s.skipped + s.crashed + s.not_run;
+	char line[32];
+	snprintf(line, sizeof(line), "total %zu", want);
+	ASSERT_STR_EQ(rec[0], line);
 }
 
 TEST(TestRun, a_failing_exit_outside_the_cases_still_ends_the_file)

@@ -421,6 +421,13 @@ Result testrun(
 	if (opts->list) {
 		return Ok(NULL);
 	}
+	if (events && events->total) {
+		usize cases = 0;
+		for (usize i = 0; i < out->num_files; ++i) {
+			cases += out->files[i].status == FILE_FILTERED_OUT ? 0 : out->files[i].num_cases;
+		}
+		events->total(cases);
+	}
 	Try(run_files(a, &env, out));
 	count(out);
 	return Ok(NULL);
