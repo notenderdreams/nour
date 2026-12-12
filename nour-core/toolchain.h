@@ -14,6 +14,10 @@ typedef enum { OS_OTHER, OS_LINUX, OS_MACOS, OS_WINDOWS } TargetOs;
  * Looked up once; host_cc_reset forgets it, for tests that change the environment. */
 Result host_cc(Arena *a, const char **out);
 void   host_cc_reset(void);
+// What to run to get a compiler on this OS, such as "xcode-select --install".
+const char *host_cc_hint(Arena *a);
+// The Linux half of host_cc_hint, reading the os-release file at `path`.
+const char *host_cc_hint_from(Arena *a, const char *os_release_path);
 
 // The manifest's toolchain of that name, or NULL.
 const Toolchain *toolchain_find(const Project *proj, const char *name);

@@ -125,6 +125,71 @@ TEST(HostCc, a_missing_nour_cc_fails_naming_it_without_falling_back)
 	);
 }
 
+/* The install hint: parsed from an os-release file, which a test can write itself. */
+
+static const char *hint_for(Arena *a, const char *dir, const char *os_release)
+{
+	if (os_release) {
+		write_test_file(dir, "os-release", os_release);
+	}
+	return host_cc_hint_from(a, rnstr_path(a, dir, "os-release", NULL));
+}
+
+TEST(HostCcHint, ubuntu_installs_build_essential)
+{
+	TMPDIR_AUTO(td);
+	arena_scratch(a, 4096);
+	ASSERT_STR_EQ(
+		hint_for(&a, td.path, "NAME=\"Ubuntu\"\nID=ubuntu\nID_LIKE=debian\n"),
+		"sudo apt install build-essential"
+	);
+}
+
+TEST(HostCcHint, a_debian_derivative_is_found_through_id_like)
+{
+	TMPDIR_AUTO(td);
+	arena_scratch(a, 4096);
+	ASSERT_STR_EQ(
+		hint_for(&a, td.path, "ID=linuxmint\nID_LIKE=\"ubuntu debian\"\n"),
+		"sudo apt install build-essential"
+	);
+}
+
+TEST(HostCcHint, fedora_installs_gcc_with_dnf)
+{
+	TMPDIR_AUTO(td);
+	arena_scratch(a, 4096);
+	ASSERT_STR_EQ(hint_for(&a, td.path, "ID=fedora\n"), "sudo dnf install gcc");
+}
+
+TEST(HostCcHint, arch_installs_base_devel)
+{
+	TMPDIR_AUTO(td);
+	arena_scratch(a, 4096);
+	ASSERT_STR_EQ(hint_for(&a, td.path, "ID=arch\n"), "sudo pacman -S base-devel");
+}
+
+TEST(HostCcHint, alpine_installs_build_base)
+{
+	TMPDIR_AUTO(td);
+	arena_scratch(a, 4096);
+	ASSERT_STR_EQ(hint_for(&a, td.path, "ID=alpine\n"), "apk add build-base");
+}
+
+TEST(HostCcHint, an_unknown_distribution_gets_the_generic_hint)
+{
+	TMPDIR_AUTO(td);
+	arena_scratch(a, 4096);
+	ASSERT_STR_EQ(hint_for(&a, td.path, "ID=plan9\nID_LIKE=inferno\n"), "gcc or clang");
+}
+
+TEST(HostCcHint, a_missing_file_gets_the_generic_hint)
+{
+	TMPDIR_AUTO(td);
+	arena_scratch(a, 4096);
+	ASSERT_STR_EQ(hint_for(&a, td.path, NULL), "gcc or clang");
+}
+
 TEST(HostCc, an_empty_nour_cc_counts_as_unset)
 {
 	TMPDIR_AUTO(td);
