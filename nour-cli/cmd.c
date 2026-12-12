@@ -14,6 +14,7 @@
 #include "templates.h"
 #include "gits.h"
 #include "testrun.h"
+#include "testview.h"
 #include "theme.h"
 #include "ui.h"
 #include "utils.h"
@@ -731,7 +732,11 @@ Result cmd_test(Context *ctx)
 	TestSummary s;
 	// Before building: a build that fails may already have run actions that made files.
 	record_clean_list(&a, project_dir, proj);
-	Try(testrun(proj, project_dir, &opts, NULL, &a, &s));
+	defer(testview_finish);
+	Result ran =
+		testrun(proj, project_dir, &opts, opts.list ? NULL : testview_start(project_dir), &a, &s);
+	testview_finish();
+	Try(ran);
 	ctx->exit_code = 0;
 
 	char abs_dir[PATH_MAX];

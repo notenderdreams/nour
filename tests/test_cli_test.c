@@ -67,6 +67,25 @@ TEST(CLITest, failure_exits_1_and_shows_where)
 	ASSERT_NULL(strchr(out.stdout_str, '\033'));
 }
 
+TEST(CLITest, a_failure_prints_while_the_tests_run_and_without_a_status_line)
+{
+	TEST_PROJECT(td);
+	CliOutput out;
+	ASSERT_TRUE(run_cli(td.path, "test -- 'x y'", &out));
+	// The live block comes before the per-file listing that is printed at the end.
+	const char *live = strstr(out.stdout_str, "✗ broken.fails");
+	const char *listing = strstr(out.stdout_str, "Running tests/b_broken.c");
+	ASSERT_NOT_NULL(live);
+	ASSERT_NOT_NULL(listing);
+	ASSERT_TRUE(live < listing);
+	ASSERT_STR_CONTAINS(live, "tests/b_broken.c:2");
+	ASSERT_STR_CONTAINS(live, "      expected 1 == 2");
+	// No live line in a pipe: no redraws, no cursor codes, and no "Running 4/4".
+	ASSERT_NULL(strchr(out.stdout_str, '\033'));
+	ASSERT_NULL(strchr(out.stdout_str, '\r'));
+	ASSERT_NULL(strstr(out.stdout_str, "Running 4/4"));
+}
+
 TEST(CLITest, filter_args_and_named_test)
 {
 	TEST_PROJECT(td);
