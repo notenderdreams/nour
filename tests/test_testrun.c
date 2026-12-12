@@ -632,6 +632,32 @@ TEST(TestRun, the_total_comes_first_and_counts_every_case_that_will_run)
 	ASSERT_STR_EQ(rec[0], line);
 }
 
+static usize ticks;
+
+static void count_tick(void)
+{
+	ticks++;
+}
+
+TEST(TestRun, a_slow_case_still_ticks_while_it_runs)
+{
+	TMPDIR_AUTO(td);
+	const char *const files[] = {
+		"tests/slow.c",
+		H
+		"#include <unistd.h>\n"
+		"TEST(slow, nap) { usleep(400000); }\n",
+		NULL,
+	};
+	arena_scratch(a, 16 * 1024);
+	TestOptions opts = {.profile = "debug"};
+	TestSummary s;
+	static const TestEvents ticker = {.tick = count_tick};
+	ticks = 0;
+	ASSERT_RESULT_OK(run_files_with_data(td.path, NULL, files, &opts, &ticker, &a, &s));
+	ASSERT_TRUE(ticks >= 3);
+}
+
 TEST(TestRun, a_failing_exit_outside_the_cases_still_ends_the_file)
 {
 	TMPDIR_AUTO(td);

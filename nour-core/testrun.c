@@ -278,6 +278,9 @@ static void poll_reports(Arena *a, const RunEnv *env, Running *running, usize n)
 	if (!env->events) {
 		return;
 	}
+	if (env->events->tick) {
+		env->events->tick();
+	}
 	for (usize r = 0; r < n; ++r) {
 		// Only the lines kept go to `a`; the whole text is read again every poll.
 		arena_scratch(tmp, 4096);
