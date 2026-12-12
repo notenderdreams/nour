@@ -129,6 +129,8 @@ typedef enum {
 	ERR_ADD_BROKE,
 	ERR_ADD_UNREACHABLE,
 	ERR_ADD_UNKNOWN,
+	ERR_NO_HOST_CC,
+	ERR_NOUR_CC_NOT_FOUND,
 	ERR_MAX,
 } ErrorCode;
 
@@ -287,6 +289,14 @@ __attribute__((unused)) static const char *const messages[] = {
 	[ERR_ADD_UNKNOWN] = "%s exports no Library '%s'; it exports: %s",
 	[ERR_ADD_UNREACHABLE] = "cannot reach %s: %s",
 	[ERR_EXPORT_INVALID] = "Project '%s': .exports holds '%s', which is not a Library in .targets",
+	// Continuation lines line up under the message, after ui_error's "  error: ".
+	[ERR_NO_HOST_CC] =
+		"no C compiler found\n"
+		"         Nour needs one to read project.nour and to build your code.\n"
+		"         tried: $NOUR_CC (unset), cc, clang, gcc\n"
+		"         install: %s",
+	[ERR_NOUR_CC_NOT_FOUND] =
+		"NOUR_CC names the compiler '%s', which is not on PATH; unset it to use cc, clang or gcc",
 };
 
 #define error_messages messages

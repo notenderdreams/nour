@@ -8,8 +8,8 @@
 #include "fs.h"
 #include "index.h"
 #include "json.h"
-#include "loader.h"
 #include "parser.h"
+#include "toolchain.h"
 #include "uri.h"
 #include "utils.h"
 
@@ -422,8 +422,10 @@ static Result compile_check(Check *c, const char *generated)
 	// stdin is the editor's channel: the compiler must not read from it. The C
 	// locale keeps its messages in English with plain quotes, and a tab stop of one
 	// makes gcc count a tab as one column, as clang does.
+	const char *cc = NULL;
+	Try(host_cc(c->a, &cc));
 	const char *cmd = rnstr_sprintf(
-		c->a, "LC_ALL=C " MANIFEST_CC " -fsyntax-only -ftabstop=1 -x c %s > %s 2>&1 < /dev/null",
+		c->a, "LC_ALL=C %s -fsyntax-only -ftabstop=1 -x c %s > %s 2>&1 < /dev/null", cc,
 		sh_quote(c->a, src), sh_quote(c->a, log)
 	);
 	i32 status = system(cmd);

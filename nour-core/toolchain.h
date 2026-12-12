@@ -8,6 +8,13 @@
 // The operating system a build is for, which decides names and link flags.
 typedef enum { OS_OTHER, OS_LINUX, OS_MACOS, OS_WINDOWS } TargetOs;
 
+/* The C compiler of this machine, which builds manifests and the user's code when
+ * nothing names one: $NOUR_CC when set, else the first of cc, clang and gcc on
+ * PATH. `*out` is the name as found, such as "clang", and lives for the process.
+ * Looked up once; host_cc_reset forgets it, for tests that change the environment. */
+Result host_cc(Arena *a, const char **out);
+void   host_cc_reset(void);
+
 // The manifest's toolchain of that name, or NULL.
 const Toolchain *toolchain_find(const Project *proj, const char *name);
 // What `tc` targets; this machine's OS without one, or when it cannot be told.

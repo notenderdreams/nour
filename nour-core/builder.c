@@ -243,18 +243,22 @@ void build_report_end(const char *target, const CachedObjects *objects, const ch
 	}
 }
 
-static void build_env_init(
-	BuildEnv *env, const Project *proj, const char *project_dir, const char *profile,
+static Result build_env_init(
+	Arena *a, BuildEnv *env, const Project *proj, const char *project_dir, const char *profile,
 	const char *compiler_id
 ) {
 	env->proj = proj;
 	env->toolchain = build_toolchain;
 	env->tc = toolchain_find(proj, env->toolchain);
-	// A clang reaches other machines by --target; gcc does not accept it.
-	const char *fallback = (proj->cc && proj->cc[0])	? proj->cc :
-						   (env->tc && env->tc->target) ? "clang" :
-														  "cc";
-	env->cc = (env->tc && env->tc->cc) ? env->tc->cc : fallback;
+	if (env->tc && env->tc->cc) {
+		env->cc = env->tc->cc;
+	} else if (proj->cc && proj->cc[0]) {
+		env->cc = proj->cc;
+	} else if (env->tc && env->tc->target) {
+		env->cc = "clang"; // a clang reaches other machines by --target; gcc does not accept it
+	} else {
+		Try(host_cc(a, &env->cc));
+	}
 	env->ar = env->tc ? env->tc->ar : NULL;
 	env->os = toolchain_os(env->tc);
 	env->compiler_id = compiler_id;
@@ -271,6 +275,7 @@ static void build_env_init(
 	toolchain_key(env->key, sizeof(env->key), env->profile);
 	// Outputs live under <build_dir>/<key> so profiles and toolchains never collide.
 	project_out_dir(env->out_dir, sizeof(env->out_dir), proj, env->key);
+	return Ok(NULL);
 }
 
 CacheScope build_cache_scope(const BuildEnv *env, CacheKind kind, const char *target)
@@ -1115,7 +1120,7 @@ begin_build(Arena *a, const Project *proj, const char *project_dir, const char *
 	Try(fs_enter_dir(b->abs_dir, &b->home));
 
 	BuildEnv *env = &b->env;
-	build_env_init(env, proj, b->abs_dir, profile, NULL);
+	Try(build_env_init(a, env, proj, b->abs_dir, profile, NULL));
 	Try(check_profile(a, proj, env));
 	Try(toolchain_check(a, proj, env->toolchain, env->tc, env->cc));
 
@@ -1226,7 +1231,7 @@ Result build_target(
 	if (!proj->targets) {
 		// Nothing to build, but a mistyped profile is still an error.
 		BuildEnv env;
-		build_env_init(&env, proj, project_dir, profile, NULL);
+		Try(build_env_init(&a, &env, proj, project_dir, profile, NULL));
 		return check_profile(&a, proj, &env);
 	}
 

@@ -4,9 +4,7 @@
 #include "nour.h"
 #include "types.h"
 
-// The compiler that builds manifests; `nour lsp` checks them with the same one.
-#define MANIFEST_CC "cc"
-
+// Compiled with host_cc; `nour lsp` checks manifests with the same compiler.
 Result compile_manifest(const char *src, const char *dest);
 
 /* Preprocesses the manifest at `source` into `c_path` and compiles that into

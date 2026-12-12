@@ -4,8 +4,63 @@
 #include "proc.h"
 #include "utils.h"
 
+#include <limits.h>
 #include <stdio.h>
 #include <string.h>
+
+// Whether the program a command starts with exists: the command may carry arguments.
+static bool tool_exists(Arena *a, const char *command, const char **program)
+{
+	*program = rnstr_sv_dup(a, sv_new(command, strcspn(command, " \t")));
+	// A path is taken as given; fs_find_program does not check that it is there.
+	return strchr(*program, '/') ? fs_is_executable(*program) :
+								   fs_find_program(a, *program) != NULL;
+}
+
+static char host_cc_found[PATH_MAX];
+
+static Result find_host_cc(Arena *a, const char **out)
+{
+	// A compiler the user chose is the only one tried: falling back would hide a typo.
+	const char *chosen = getenv("NOUR_CC");
+	if (chosen && chosen[0]) {
+		const char *program = NULL;
+		if (!tool_exists(a, chosen, &program)) {
+			return Err(ERR_NOUR_CC_NOT_FOUND, program);
+		}
+		*out = chosen;
+		return Ok(NULL);
+	}
+	// $CC is not read: shells and CI often set it to a cross compiler.
+	static const char *const names[] = {"cc", "clang", "gcc"};
+	for (usize i = 0; i < sizeof(names) / sizeof(names[0]); ++i) {
+		if (fs_find_program(a, names[i])) {
+			*out = names[i];
+			return Ok(NULL);
+		}
+	}
+	return Err(ERR_NO_HOST_CC, "install gcc or clang");
+}
+
+Result host_cc(Arena *a, const char **out)
+{
+	if (!host_cc_found[0]) {
+		const char *found = NULL;
+		Try(find_host_cc(a, &found));
+		if (strlen(found) >= sizeof(host_cc_found)) {
+			*out = found; // too long to keep: looked up again next time
+			return Ok(NULL);
+		}
+		snprintf(host_cc_found, sizeof(host_cc_found), "%s", found);
+	}
+	*out = host_cc_found;
+	return Ok(NULL);
+}
+
+void host_cc_reset(void)
+{
+	host_cc_found[0] = '\0';
+}
 
 const Toolchain *toolchain_find(const Project *proj, const char *name)
 {
@@ -140,8 +195,12 @@ const char *toolchain_foreign_triple(Arena *a, const Project *proj, const Toolch
 	// A compiler alone, such as a gcc cross compiler, knows its own machine.
 	const char *triple = tc->target;
 	if (!triple) {
-		const char *cc = tc->cc ? tc->cc : (proj->cc && proj->cc[0]) ? proj->cc : "cc";
-		compiler_triple(a, cc, &triple);
+		const char *cc = tc->cc ? tc->cc : (proj->cc && proj->cc[0]) ? proj->cc : NULL;
+		Result found = cc ? Ok(NULL) : host_cc(a, &cc);
+		result_free(&found); // no compiler: no telling
+		if (cc) {
+			compiler_triple(a, cc, &triple);
+		}
 	}
 	if (!triple) {
 		return NULL;
@@ -155,15 +214,6 @@ const char *toolchain_foreign_triple(Arena *a, const Project *proj, const Toolch
 #endif
 	bool here = strcmp(triple_cpu(a, triple), host_cpu) == 0 && triple_os(triple) == host_os();
 	return here ? NULL : triple;
-}
-
-// Whether the program a command starts with exists: the command may carry arguments.
-static bool tool_exists(Arena *a, const char *command, const char **program)
-{
-	*program = rnstr_sv_dup(a, sv_new(command, strcspn(command, " \t")));
-	// A path is taken as given; fs_find_program does not check that it is there.
-	return strchr(*program, '/') ? fs_is_executable(*program) :
-								   fs_find_program(a, *program) != NULL;
 }
 
 /* Whether `cc` turns down --target, as gcc does. Read from what it says: with
