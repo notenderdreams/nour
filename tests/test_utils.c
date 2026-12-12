@@ -71,6 +71,47 @@ TEST(Fs, make_temp_dir_drops_the_trailing_slashes_of_tmpdir)
 	EXPECT_TRUE(strncmp(dir, td.path, strlen(td.path)) == 0);
 }
 
+TEST(Fs, read_from_gives_only_the_bytes_past_the_offset)
+{
+	TMPDIR_AUTO(td);
+	arena_scratch(a);
+	const char *path = rnstr_path(&a, td.path, "f", NULL);
+	ASSERT_RESULT_OK(fs_write_file(path, "hello\nworld\n"));
+
+	char *text = NULL;
+	usize len = 0;
+	ASSERT_RESULT_OK(fs_read_from(&a, path, 6, &text, &len));
+	EXPECT_EQ(len, 6);
+	EXPECT_STR_EQ(text, "world\n");
+
+	ASSERT_RESULT_OK(fs_read_from(&a, path, 12, &text, &len));
+	EXPECT_EQ(len, 0);
+	EXPECT_STR_EQ(text, "");
+}
+
+TEST(Fs, read_from_past_the_end_is_empty)
+{
+	TMPDIR_AUTO(td);
+	arena_scratch(a);
+	const char *path = rnstr_path(&a, td.path, "f", NULL);
+	ASSERT_RESULT_OK(fs_write_file(path, "abc"));
+	char *text = NULL;
+	usize len = 7;
+	ASSERT_RESULT_OK(fs_read_from(&a, path, 99, &text, &len));
+	EXPECT_EQ(len, 0);
+}
+
+TEST(Fs, read_from_says_why_it_failed)
+{
+	TMPDIR_AUTO(td);
+	arena_scratch(a);
+	char *text = NULL;
+	usize len = 0;
+	Result r = fs_read_from(&a, rnstr_path(&a, td.path, "missing", NULL), 0, &text, &len);
+	ASSERT_FALSE(r.ok);
+	result_free(&r);
+}
+
 TEST(Fs, make_temp_dir_says_why_it_failed)
 {
 	TMPDIR_AUTO(td);

@@ -299,6 +299,32 @@ Result fs_read_bytes(Arena *a, const char *path, char **out, usize *out_len)
 	return Ok(NULL);
 }
 
+Result fs_read_from(Arena *a, const char *path, usize offset, char **out, usize *out_len)
+{
+	FILE *f = fopen(path, "rb");
+	if (!f) {
+		return Err(ERR_FILE_OPEN, path, strerror(errno));
+	}
+	defer(fclose, f);
+
+	long size = -1;
+	if (fseek(f, 0, SEEK_END) || (size = ftell(f)) < 0) {
+		return Err(ERR_FILE_READ, path, strerror(errno));
+	}
+	usize len = (usize)size > offset ? (usize)size - offset : 0;
+	if (len && fseek(f, (long)offset, SEEK_SET)) {
+		return Err(ERR_FILE_READ, path, strerror(errno));
+	}
+	char *buf = arena_alloc(a, len + 1);
+	if (fread(buf, 1, len, f) != len) {
+		return Err(ERR_FILE_READ, path, "short read");
+	}
+	buf[len] = '\0';
+	*out	 = buf;
+	*out_len = len;
+	return Ok(NULL);
+}
+
 Result fs_remove_file(const char *path)
 {
 	if (remove(path) && errno != ENOENT) {

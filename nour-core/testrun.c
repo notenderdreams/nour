@@ -202,24 +202,28 @@ static void parse_report_line(Arena *a, ReportReader *rd, char *line)
 	}
 }
 
-// Parses the complete lines of `text` past what was already read.
-static void read_report_lines(Arena *a, ReportReader *rd, const char *text)
+// Parses the complete lines the report at `path` gained since the last read.
+static void read_report_lines(Arena *a, ReportReader *rd, const char *path)
 {
-	if (strlen(text) <= rd->offset) {
+	arena_scratch(tmp, 4096);
+	char *text = NULL;
+	usize len = 0;
+	Result r = fs_read_from(&tmp, path, rd->offset, &text, &len);
+	if (!r.ok) {
+		result_free(&r); // not written yet
 		return;
 	}
-	const char *from = text + rd->offset;
-	const char *last = NULL;
-	for (const char *p = from; (p = strchr(p, '\n')); ++p) {
-		last = p;
+	usize used = len;
+	while (used && text[used - 1] != '\n') {
+		--used;
 	}
-	if (!last) {
+	if (!used) {
 		return; // a line still being written
 	}
 
-	// The lines are kept (failures point into them), so they are cut from a copy.
-	char *chunk = rnstr_sprintf(a, "%.*s", (int)(last + 1 - from), from);
-	rd->offset += (usize)(last + 1 - from);
+	// The lines are kept (failures point into them), so they are cut from a copy in `a`.
+	char *chunk = rnstr_sprintf(a, "%.*s", (int)used, text);
+	rd->offset += used;
 	for (char *line = chunk, *end; (end = strchr(line, '\n')); line = end + 1) {
 		*end = '\0';
 		parse_report_line(a, rd, line);
@@ -282,10 +286,9 @@ static void poll_reports(Arena *a, const RunEnv *env, Running *running, usize n)
 		env->events->tick();
 	}
 	for (usize r = 0; r < n; ++r) {
-		// Only the lines kept go to `a`; the whole text is read again every poll.
 		arena_scratch(tmp, 4096);
 		const char *path = run_file(&tmp, env, running[r].reader.file->bin, "report");
-		read_report_lines(a, &running[r].reader, read_or_empty(&tmp, path));
+		read_report_lines(a, &running[r].reader, path);
 	}
 }
 
@@ -309,8 +312,7 @@ static Result finish_one(Arena *a, const RunEnv *env, TestSummary *s, Running *r
 		FileResult *file = &s->files[running[r].file];
 		file->exit = exit;
 		file->output = read_or_empty(a, run_file(a, env, file->bin, "out"));
-		const char *report = read_or_empty(a, run_file(a, env, file->bin, "report"));
-		read_report_lines(a, &running[r].reader, report);
+		read_report_lines(a, &running[r].reader, run_file(a, env, file->bin, "report"));
 		finish_report(&running[r].reader);
 		running[r] = running[--*n];
 		break;
