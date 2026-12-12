@@ -80,12 +80,12 @@ TEST(CLITest, a_failure_prints_while_the_tests_run_and_without_a_status_line)
 	TEST_PROJECT(td);
 	CliOutput out;
 	ASSERT_TRUE(run_cli(td.path, "test -- 'x y'", &out));
-	// The live block comes before the per-file listing that is printed at the end.
-	const char *live = strstr(out.stdout_str, "✗ broken.fails");
-	const char *listing = strstr(out.stdout_str, "Running tests/b_broken.c");
+	// The live block comes first; the Failures section repeats the failure after it.
+	const char *live = strstr(out.stdout_str, "\xe2\x9c\x97 broken.fails");
+	const char *section = strstr(out.stdout_str, "Failures (1)");
 	ASSERT_NOT_NULL(live);
-	ASSERT_NOT_NULL(listing);
-	ASSERT_TRUE(live < listing);
+	ASSERT_NOT_NULL(section);
+	ASSERT_TRUE(live < section);
 	ASSERT_STR_CONTAINS(live, "tests/b_broken.c:2");
 	ASSERT_STR_CONTAINS(live, "      expected 1 == 2");
 	// No live line in a pipe: no redraws, no cursor codes, and no "Running 4/4".
