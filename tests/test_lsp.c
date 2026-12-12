@@ -7,6 +7,9 @@
 #include "schema.h"
 #include "index.h"
 
+#include "toolchain.h"
+
+#include <stdlib.h>
 #include <stddef.h>
 #include <string.h>
 
@@ -406,6 +409,38 @@ TEST(LspDiagnostics, field_typo_is_an_error_at_its_line_and_column)
 	ASSERT_EQ(diag_num(d, 0, "range.start.character"), 2);
 	ASSERT_EQ(diag_num(d, 0, "range.end.character"), 6);
 	ASSERT_STR_CONTAINS(json_path_str(d->arr.items[0], "message"), "srcs");
+}
+
+TEST(LspDiagnostics, a_missing_host_compiler_is_reported_on_the_manifest)
+{
+	TMPDIR_AUTO(td);
+	arena_scratch(a);
+	LspSession s __attribute__((cleanup(lsp_session_free)));
+	lsp_session_init(&s);
+	session_up(&s, &a);
+
+	const char *old_path = rnstr_dup(&a, getenv("PATH"));
+	const char *old_cc = getenv("NOUR_CC");
+	old_cc = old_cc ? rnstr_dup(&a, old_cc) : NULL;
+	setenv("PATH", td.path, 1); // a directory with no compiler in it
+	unsetenv("NOUR_CC");
+	host_cc_reset();
+
+	const char *uri = file_uri(&a, td.path, "project.nour");
+	open_doc(&s, &a, uri, 1, "Executable app = {};\n" APP_PROJECT);
+	Published p = idle(&s, &a);
+
+	setenv("PATH", old_path, 1);
+	if (old_cc) {
+		setenv("NOUR_CC", old_cc, 1);
+	}
+	host_cc_reset();
+
+	const JsonValue *d = diagnostics_for(&p, uri);
+	ASSERT_NOT_NULL(d);
+	ASSERT_EQ(d->arr.len, 1);
+	ASSERT_EQ(diag_num(d, 0, "severity"), 1);
+	ASSERT_STR_CONTAINS(json_path_str(d->arr.items[0], "message"), "no C compiler found");
 }
 
 TEST(LspDiagnostics, field_typo_in_a_one_line_declaration_underlines_that_field)

@@ -273,7 +273,9 @@ const char *toolchain_foreign_triple(Arena *a, const Project *proj, const Toolch
 	if (!triple) {
 		const char *cc = tc->cc ? tc->cc : (proj->cc && proj->cc[0]) ? proj->cc : NULL;
 		Result found = cc ? Ok(NULL) : host_cc(a, &cc);
-		result_free(&found); // no compiler: no telling
+		// No compiler means no triple, and NULL already reads as "not foreign" to both
+		// callers; the build itself reports the missing compiler with a proper error.
+		result_free(&found);
 		if (cc) {
 			compiler_triple(a, cc, &triple);
 		}
