@@ -166,6 +166,18 @@ typedef struct {
 
 bool run_cli(const char *cwd, const char *args, CliOutput *out);
 
+/* run_cli with the environment variable `name` set to `value`, or unset when
+ * `value` is NULL, for that run only. */
+bool run_cli_env(
+	const char *cwd, const char *name, const char *value, const char *args, CliOutput *out
+);
+
+/* Makes `dir` a directory to stand as the whole of PATH: a symlink for each of
+ * `tools`, NULL-terminated, to the program of that name on the current PATH. An
+ * entry "clang=cc" links the name clang to the program cc. Never a system directory
+ * such as /bin: on merged-/usr Linux that is /usr/bin, which holds a compiler. */
+void tool_dir(const char *dir, const char *const *tools);
+
 /* run_cli with PKG_CONFIG set to `pkg_config` for that run only, so a failing
  * ASSERT afterwards cannot leak it into later tests. */
 bool run_cli_pkg(const char *cwd, const char *pkg_config, const char *args, CliOutput *out);

@@ -559,3 +559,39 @@ bool run_cli_pkg(const char *cwd, const char *pkg_config, const char *args, CliO
 	unsetenv("PKG_CONFIG");
 	return ran;
 }
+
+bool run_cli_env(
+	const char *cwd, const char *name, const char *value, const char *args, CliOutput *out
+) {
+	arena_scratch(a, 8192);
+	const char *old = getenv(name);
+	old = old ? rnstr_dup(&a, old) : NULL;
+	if (value) {
+		setenv(name, value, 1);
+	} else {
+		unsetenv(name);
+	}
+	bool ran = run_cli(cwd, args, out);
+	if (old) {
+		setenv(name, old, 1);
+	} else {
+		unsetenv(name);
+	}
+	return ran;
+}
+
+void tool_dir(const char *dir, const char *const *tools)
+{
+	arena_scratch(a, 8192);
+	if (!fs_dir_exists(dir) && mkdir(dir, 0755)) {
+		abort();
+	}
+	for (const char *const *it = tools; *it; ++it) {
+		const char *eq = strchr(*it, '=');
+		const char *name = eq ? rnstr_sv_dup(&a, sv_new(*it, (usize)(eq - *it))) : *it;
+		const char *program = fs_find_program(&a, eq ? eq + 1 : *it);
+		if (!program || symlink(program, rnstr_path(&a, dir, name, NULL))) {
+			abort();
+		}
+	}
+}
