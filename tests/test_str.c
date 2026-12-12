@@ -41,8 +41,6 @@ TEST(StrView, comparison_and_matching)
 	ASSERT_TRUE(sv_contains(SV("hello world"), SV("hello")));
 	ASSERT_TRUE(sv_contains(SV("hello world"), SV("lo wo")));
 	ASSERT_FALSE(sv_contains(SV("hello world"), SV("xyz")));
-	ASSERT_TRUE(sv_contains_cstr(SV("targets = { .deps }"), ".deps"));
-	ASSERT_FALSE(sv_contains_cstr(SV("targets = { .deps }"), ".flags"));
 
 	// sv_cmp
 	ASSERT_EQ(sv_cmp(SV("apple"), SV("apple")), 0);

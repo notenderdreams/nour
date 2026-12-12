@@ -160,13 +160,10 @@ static bool helper_scratch_func(void)
 
 TEST(Arena, scratch_and_cleanup)
 {
-	// Test arena_destroy and arena_reset
+	// Test arena_destroy
 	Arena a = arena_new(1024);
 	void *p = arena_alloc(&a, 128);
 	ASSERT_NOT_NULL(p);
-	arena_reset(&a);
-	void *p2 = arena_alloc(&a, 64);
-	ASSERT_NOT_NULL(p2);
 	arena_destroy(&a);
 
 	// Test arena_scratch with default cap

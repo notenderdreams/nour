@@ -35,7 +35,6 @@ typedef struct Arena {
 
 // Lifecycle
 Arena arena_new(usize default_block_cap);
-void  arena_reset(Arena *a);
 void  arena_destroy(Arena *a);
 
 // Raw Allocations

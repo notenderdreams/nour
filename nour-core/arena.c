@@ -101,17 +101,6 @@ static void arena_drop_string(Arena *a)
 	a->in_str = false;
 }
 
-void arena_reset(Arena *a)
-{
-	if (!a)
-		return;
-	arena_drop_string(a);
-	for (ArenaBlock *b = a->first; b; b = b->next) {
-		b->len = 0;
-	}
-	a->current = a->first;
-}
-
 void arena_destroy(Arena *a)
 {
 	if (!a)

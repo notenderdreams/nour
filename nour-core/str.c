@@ -57,11 +57,6 @@ bool sv_contains(StrView sv, StrView needle)
 	return false;
 }
 
-bool sv_contains_cstr(StrView sv, const char *cstr)
-{
-	return sv_contains(sv, sv_fromc(cstr));
-}
-
 i32 sv_cmp(StrView a, StrView b)
 {
 	usize min_len = a.len < b.len ? a.len : b.len;

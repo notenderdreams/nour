@@ -36,7 +36,6 @@ bool sv_eq_cstr(StrView sv, const char *cstr);
 bool sv_starts(StrView sv, StrView prefix);
 bool sv_ends(StrView sv, StrView suffix);
 bool sv_contains(StrView sv, StrView needle);
-bool sv_contains_cstr(StrView sv, const char *cstr);
 i32	 sv_cmp(StrView a, StrView b);
 
 StrView sv_trim(StrView sv);
