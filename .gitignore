@@ -30,3 +30,6 @@ Thumbs.db
 
 # Agent working files (specs, tickets, notes)
 .scratch/
+
+# Python bytecode
+__pycache__/

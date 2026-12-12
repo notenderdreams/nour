@@ -98,30 +98,3 @@ void ui_format_size(char *buf, usize cap, u64 bytes)
 		snprintf(buf, cap, "%llu KiB", (unsigned long long)((bytes + 1023) / 1024));
 	}
 }
-
-void ui_tree_step(bool is_last, const char *label, f64 duration_ms)
-{
-	const char *branch = is_last ? th.corner : th.branch;
-
-	char display_label[64];
-	i32 max_len = 38;
-	if ((i32)strlen(label) > max_len) {
-		snprintf(display_label, sizeof(display_label), "%.*s...", max_len - 3, label);
-	} else {
-		snprintf(display_label, sizeof(display_label), "%s", label);
-	}
-
-	char time_str[32];
-	if (duration_ms >= 1000.0) {
-		snprintf(time_str, sizeof(time_str), "%6.2f s", duration_ms / 1000.0);
-	} else if (duration_ms >= 10.0) {
-		snprintf(time_str, sizeof(time_str), "%6.1f ms", duration_ms);
-	} else {
-		snprintf(time_str, sizeof(time_str), "%6.2f ms", duration_ms);
-	}
-
-	printf(
-		"  %s%s%s %-32s %s%10s%s\n", th.slate, branch, th.reset, display_label, th.slate, time_str,
-		th.reset
-	);
-}

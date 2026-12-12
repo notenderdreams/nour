@@ -2,11 +2,13 @@ CompileFlags:
   Add:
     - -std=c11
     - -I.
+    - -I.nour
     - -Iinclude
     - -Inour-core
+    - -Inour-lsp
     - -Inour-cli
     - -Ithird_party/blake3
-    - -Isandbox/include
+    - -Itests
     - -Wall
     - -Wextra
     - -D_POSIX_C_SOURCE=200809L
