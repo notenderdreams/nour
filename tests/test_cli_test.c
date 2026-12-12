@@ -61,8 +61,16 @@ TEST(CLITest, failure_exits_1_and_shows_where)
 	CliOutput out;
 	ASSERT_TRUE(run_cli(td.path, "test -- 'x y'", &out));
 	ASSERT_EQ(out.exit_code, 1);
-	ASSERT_STR_CONTAINS(out.stdout_str, "3 passed, 1 failed");
-	ASSERT_STR_CONTAINS(out.stdout_str, "tests/b_broken.c:2  expected 1 == 2");
+	ASSERT_STR_CONTAINS(out.stdout_str, "FAILED:  4 total   3 passed   1 failed");
+	ASSERT_STR_CONTAINS(out.stdout_str, "Failures (1)");
+	ASSERT_STR_CONTAINS(out.stdout_str, "1) broken.fails");
+	ASSERT_STR_CONTAINS(out.stdout_str, "tests/b_broken.c:2");
+	ASSERT_STR_CONTAINS(out.stdout_str, "expected 1 == 2");
+	// The failing line, marked, with the line before it; passing cases stay unlisted.
+	ASSERT_STR_CONTAINS(out.stdout_str, "1 │ #include <nour/test.h>");
+	ASSERT_STR_CONTAINS(out.stdout_str, "> ");
+	ASSERT_STR_CONTAINS(out.stdout_str, "2 │ TEST(broken, fails)");
+	ASSERT_NULL(strstr(out.stdout_str, "math.twice"));
 	// Piped output carries no color codes.
 	ASSERT_NULL(strchr(out.stdout_str, '\033'));
 }
@@ -73,20 +81,21 @@ TEST(CLITest, filter_args_and_named_test)
 	CliOutput out;
 	ASSERT_TRUE(run_cli(td.path, "test -f 'math.t*'", &out));
 	ASSERT_EQ(out.exit_code, 0);
-	ASSERT_STR_CONTAINS(out.stdout_str, "1 test: 1 passed");
+	ASSERT_STR_CONTAINS(out.stdout_str, "PASSED:  1 total");
 
 	ASSERT_TRUE(run_cli(td.path, "test -f 'math.*' -- 'x y'", &out));
 	ASSERT_EQ(out.exit_code, 0);
-	ASSERT_STR_CONTAINS(out.stdout_str, "3 passed");
+	ASSERT_STR_CONTAINS(out.stdout_str, "PASSED:  3 total");
+	ASSERT_NULL(strstr(out.stdout_str, "passed"));
 
 	// Without the argument, math.args fails.
 	ASSERT_TRUE(run_cli(td.path, "test -f 'math.*'", &out));
 	ASSERT_EQ(out.exit_code, 1);
-	ASSERT_STR_CONTAINS(out.stdout_str, "2 passed, 1 failed");
+	ASSERT_STR_CONTAINS(out.stdout_str, "FAILED:  3 total   2 passed   1 failed");
 
 	ASSERT_TRUE(run_cli(td.path, "test unit -f 'math.data'", &out));
 	ASSERT_EQ(out.exit_code, 0);
-	ASSERT_STR_CONTAINS(out.stdout_str, "1 passed");
+	ASSERT_STR_CONTAINS(out.stdout_str, "PASSED:  1 total");
 
 	ASSERT_TRUE(run_cli(td.path, "test -f nope", &out));
 	ASSERT_EQ(out.exit_code, 1);
@@ -104,7 +113,7 @@ TEST(CLITest, list_and_fail_fast)
 
 	ASSERT_TRUE(run_cli(td.path, "test -j 1 --fail-fast -f 'broken.*'", &out));
 	ASSERT_EQ(out.exit_code, 1);
-	ASSERT_STR_CONTAINS(out.stdout_str, "1 failed");
+	ASSERT_STR_CONTAINS(out.stdout_str, "FAILED:  1 total   0 passed   1 failed");
 }
 
 TEST(CLITest, build_and_manifest_errors_exit_2)
@@ -139,7 +148,7 @@ TEST(CLITest, release_and_dir_flags)
 	ASSERT_TRUE(run_cli(NULL, args, &out));
 	ASSERT_EQ(out.exit_code, 0);
 	ASSERT_STR_CONTAINS(out.stdout_str, "[release]");
-	ASSERT_STR_CONTAINS(out.stdout_str, "1 passed");
+	ASSERT_STR_CONTAINS(out.stdout_str, "PASSED:  1 total");
 
 	char bin[600];
 	snprintf(bin, sizeof(bin), "%s/build/release/tests/unit/a_math", td.path);
@@ -169,8 +178,10 @@ TEST(CLITest, crash_is_reported_with_its_signal)
 	CliOutput out;
 	ASSERT_TRUE(run_cli(td.path, "test -f 'crash.*'", &out));
 	ASSERT_EQ(out.exit_code, 1);
-	ASSERT_STR_CONTAINS(out.stdout_str, "crash.now  CRASHED (SIGABRT)");
-	ASSERT_STR_CONTAINS(out.stdout_str, "1 crashed");
+	ASSERT_STR_CONTAINS(out.stdout_str, "1) crash.now");
+	ASSERT_STR_CONTAINS(out.stdout_str, "CRASHED");
+	ASSERT_STR_CONTAINS(out.stdout_str, "SIGABRT: the test started and never finished");
+	ASSERT_STR_CONTAINS(out.stdout_str, "FAILED:  1 total   0 passed   1 crashed");
 }
 
 static usize occurrences(const char *text, const char *needle)
@@ -210,14 +221,14 @@ TEST(CLITest, library_of_two_tests_is_built_once_and_a_second_run_compiles_nothi
 	CliOutput out;
 	ASSERT_TRUE(run_cli(td.path, "test -j4", &out));
 	ASSERT_EQ(out.exit_code, 0);
-	ASSERT_STR_CONTAINS(out.stdout_str, "2 passed");
+	ASSERT_STR_CONTAINS(out.stdout_str, "PASSED:  2 total");
 	ASSERT_EQ(occurrences(out.stdout_str, " one              "), 1);
 	ASSERT_EQ(cc_calls(&w).compiles, 5);
 
 	remove(w.log);
 	ASSERT_TRUE(run_cli(td.path, "test -j4", &out));
 	ASSERT_EQ(out.exit_code, 0);
-	ASSERT_STR_CONTAINS(out.stdout_str, "2 passed");
+	ASSERT_STR_CONTAINS(out.stdout_str, "PASSED:  2 total");
 	ASSERT_EQ(occurrences(out.stdout_str, " one              "), 1);
 	CcCalls c = cc_calls(&w);
 	ASSERT_EQ(c.compiles, 0);
@@ -242,8 +253,9 @@ TEST(CLITest, a_failure_after_the_cases_passed_exits_1)
 	CliOutput out;
 	ASSERT_TRUE(run_cli(td.path, "test", &out));
 	ASSERT_EQ(out.exit_code, 1);
-	ASSERT_STR_CONTAINS(out.stdout_str, "✗ 1 test: 1 passed, 0 failed");
-	ASSERT_STR_CONTAINS(out.stdout_str, "1 test program failed outside its tests");
+	ASSERT_STR_CONTAINS(out.stdout_str, "FAILED:  1 total   1 passed   1 outside tests");
+	ASSERT_STR_CONTAINS(out.stdout_str, "Failures (1)");
+	ASSERT_STR_CONTAINS(out.stdout_str, "exited with code 5 after its tests");
 }
 
 TEST(CLITest, naming_a_test_ignores_another_tests_missing_data)
@@ -260,4 +272,50 @@ TEST(CLITest, naming_a_test_ignores_another_tests_missing_data)
 	CliOutput out;
 	ASSERT_TRUE(run_cli(td.path, "test unit", &out));
 	ASSERT_EQ(out.exit_code, 0);
+}
+
+TEST(CLITest, a_skipped_case_is_counted_on_the_passed_line)
+{
+	TMPDIR_AUTO(td);
+	write_test_file(
+		td.path, "t.c",
+		"#include <nour/test.h>\nTEST(a, ok) { }\nTEST_SKIP(a, later, \"not yet\");\n"
+	);
+	write_test_file(
+		td.path, "project.nour",
+		"Test unit = { .sources = { \"t.c\" } };\nProject P = { .tests = { &unit } };\n"
+	);
+
+	CliOutput out;
+	ASSERT_TRUE(run_cli(td.path, "test", &out));
+	ASSERT_EQ(out.exit_code, 0);
+	ASSERT_STR_CONTAINS(out.stdout_str, "PASSED:  2 total   1 skipped");
+	ASSERT_NULL(strstr(out.stdout_str, "Failures"));
+}
+
+TEST(CLITest, verbose_lists_every_case_before_the_failures)
+{
+	TEST_PROJECT(td);
+	CliOutput out;
+	ASSERT_TRUE(run_cli(td.path, "test -v -- 'x y'", &out));
+	ASSERT_EQ(out.exit_code, 1);
+	ASSERT_STR_CONTAINS(out.stdout_str, "✓ math.twice");
+	ASSERT_TRUE(strstr(out.stdout_str, "✓ math.twice") < strstr(out.stdout_str, "Failures (1)"));
+}
+
+TEST(CLITest, a_failure_shows_no_source_when_the_file_is_gone)
+{
+	TEST_PROJECT(td);
+	// The test binary keeps the path it was built from; the source can vanish after.
+	write_test_file(
+		td.path, "tests/c_gone.c",
+		"#include <nour/test.h>\n#include <unistd.h>\n"
+		"TEST(gone, fails) { unlink(__FILE__); EXPECT_EQ(1, 2); }\n"
+	);
+	CliOutput out;
+	ASSERT_TRUE(run_cli(td.path, "test -f 'gone.*'", &out));
+	ASSERT_EQ(out.exit_code, 1);
+	ASSERT_STR_CONTAINS(out.stdout_str, "1) gone.fails");
+	ASSERT_STR_CONTAINS(out.stdout_str, "expected 1 == 2");
+	ASSERT_NULL(strstr(out.stdout_str, "│"));
 }

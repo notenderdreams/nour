@@ -1,0 +1,354 @@
+#include "testreport.h"
+#include "fs.h"
+#include "str.h"
+#include "theme.h"
+#include "ui.h"
+
+#include <signal.h>
+#include <stdio.h>
+#include <string.h>
+
+static const char *signal_name(Arena *a, i32 sig)
+{
+	switch (sig) {
+	case SIGSEGV:
+		return "SIGSEGV";
+	case SIGABRT:
+		return "SIGABRT";
+	case SIGBUS:
+		return "SIGBUS";
+	case SIGFPE:
+		return "SIGFPE";
+	case SIGILL:
+		return "SIGILL";
+	case SIGKILL:
+		return "SIGKILL";
+	case SIGTERM:
+		return "SIGTERM";
+	default:
+		return rnstr_sprintf(a, "signal %d", sig);
+	}
+}
+
+// `path` relative to `dir` when it lies inside it.
+static const char *relative_path(const char *dir, const char *path)
+{
+	usize n = strlen(dir);
+	return (strncmp(path, dir, n) == 0 && path[n] == '/') ? path + n + 1 : path;
+}
+
+static void print_output(const char *output)
+{
+	if (!output || !output[0]) {
+		return;
+	}
+	printf("      %s── output ──%s\n", th.gray, th.reset);
+	for (const char *line = output; *line;) {
+		const char *end = strchr(line, '\n');
+		usize len = end ? (usize)(end - line) : strlen(line);
+		printf("      %s%.*s%s\n", th.gray, (int)len, line, th.reset);
+		line += len + (end ? 1 : 0);
+	}
+}
+
+static void print_case(Arena *a, const char *dir, const FileResult *file, const CaseResult *c)
+{
+	switch (c->status) {
+	case CASE_PASSED:
+		printf("  %s✓%s %-40s %s%7.2f ms%s\n", th.green, th.reset, c->id, th.gray, c->ms, th.reset);
+		break;
+	case CASE_FAILED:
+		printf("  %s✗%s %-40s %s%7.2f ms%s\n", th.red, th.reset, c->id, th.gray, c->ms, th.reset);
+		break;
+	case CASE_SKIPPED:
+		printf("  %s- %s  skipped: %s%s\n", th.yellow, c->id, c->skip_reason, th.reset);
+		break;
+	case CASE_CRASHED:
+		printf(
+			"  %s✗ %s  CRASHED (%s)%s\n", th.red, c->id,
+			file->exit.signaled ? signal_name(a, file->exit.signal) :
+								  rnstr_sprintf(a, "exit code %d", file->exit.code),
+			th.reset
+		);
+		break;
+	case CASE_NOT_RUN:
+		printf("  %s· %s  not run%s\n", th.gray, c->id, th.reset);
+		break;
+	}
+	for (usize f = 0; f < c->num_failures; ++f) {
+		printf(
+			"      %s%s%s  %s\n", th.bold, relative_path(dir, c->failures[f].where), th.reset,
+			c->failures[f].message
+		);
+	}
+}
+
+static void print_file(Arena *a, const char *dir, const FileResult *file, bool list)
+{
+	if (file->status == FILE_FILTERED_OUT || (file->status == FILE_NOT_RUN && !list)) {
+		return;
+	}
+	printf(
+		"\n  %s%sRunning%s %s\n", th.bold, th.teal, th.reset, relative_path(dir, file->bin->source)
+	);
+	for (usize i = 0; i < file->num_cases; ++i) {
+		if (list) {
+			printf("  %s\n", file->cases[i].id);
+		} else {
+			print_case(a, dir, file, &file->cases[i]);
+		}
+	}
+	if (list) {
+		return;
+	}
+	if (file->status == FILE_CRASHED && !file->num_cases) {
+		printf(
+			"  %s✗ crashed before any test ran (%s)%s\n", th.red,
+			file->exit.signaled ? signal_name(a, file->exit.signal) :
+								  rnstr_sprintf(a, "exit code %d", file->exit.code),
+			th.reset
+		);
+	} else if (file->status == FILE_FAILED && !file->exit.signaled && file->exit.code != 0) {
+		bool any_failed = false;
+		for (usize i = 0; i < file->num_cases; ++i) {
+			any_failed |= file->cases[i].status == CASE_FAILED;
+		}
+		if (!any_failed) {
+			printf(
+				"  %s✗ exited with code %d after its tests%s\n", th.red, file->exit.code, th.reset
+			);
+		}
+	}
+	if (file->status == FILE_FAILED || file->status == FILE_CRASHED) {
+		print_output(file->output);
+	}
+}
+
+void testreport_cases(Arena *a, const char *dir, const TestSummary *s, bool list)
+{
+	for (usize i = 0; i < s->num_files; ++i) {
+		print_file(a, dir, &s->files[i], list);
+	}
+}
+
+/* ─── Failures ─── */
+
+#define BLOCK_WIDTH	  68
+#define CONTEXT_LINES 2
+
+// Splits "path:line". False when `where` carries no line.
+static bool split_where(Arena *a, const char *where, const char **path, i32 *line)
+{
+	const char *colon = strrchr(where, ':');
+	if (!colon || !colon[1]) {
+		return false;
+	}
+	i32 n = 0;
+	for (const char *p = colon + 1; *p; ++p) {
+		if (*p < '0' || *p > '9') {
+			return false;
+		}
+		n = n * 10 + (*p - '0');
+	}
+	*path = rnstr_sprintf(a, "%.*s", (int)(colon - where), where);
+	*line = n;
+	return n > 0;
+}
+
+// The failing line and the ones before it, read from the source. Quietly nothing when the
+// file is gone: the location and the message are what matter.
+static void print_excerpt(Arena *a, const char *dir, const char *path, i32 line)
+{
+	char *text = NULL;
+	Result r = fs_read_file(a, path[0] == '/' ? path : rnstr_path(a, dir, path, NULL), &text);
+	if (!r.ok) {
+		result_free(&r);
+		r = fs_read_file(a, path, &text);
+		if (!r.ok) {
+			result_free(&r);
+			return;
+		}
+	}
+	i32 first = line > CONTEXT_LINES ? line - CONTEXT_LINES : 1;
+	i32 n = 1;
+	bool any = false;
+	for (const char *p = text; *p && n <= line; ++n) {
+		const char *end = strchr(p, '\n');
+		usize len = end ? (usize)(end - p) : strlen(p);
+		if (n >= first) {
+			bool at = n == line;
+			printf("%s     %s %4d │ ", at ? th.red : "", at ? ">" : " ", n);
+			for (usize k = 0; k < len; ++k) {
+				if (p[k] == '\t') {
+					printf("    ");
+				} else if (p[k] != '\r') {
+					putchar(p[k]);
+				}
+			}
+			printf("%s\n", at ? th.reset : "");
+			any = true;
+		}
+		p += len + (end ? 1 : 0);
+	}
+	if (any) {
+		putchar('\n');
+	}
+}
+
+// `n) label` at the left, `right` at the edge of the block.
+static void print_header(usize n, const char *label, const char *right_color, const char *right)
+{
+	char num[24];
+	snprintf(num, sizeof(num), "%zu) ", n);
+	i32 pad = BLOCK_WIDTH - 2 - (i32)strlen(num) - (i32)strlen(label) - (i32)strlen(right);
+	printf(
+		"  %s%s%s%s%*s%s%s%s\n", th.bold, num, label, th.reset, pad > 2 ? pad : 2, "", right_color,
+		right, th.reset
+	);
+}
+
+static void print_message(const char *message)
+{
+	for (const char *line = message; *line;) {
+		const char *end = strchr(line, '\n');
+		usize len = end ? (usize)(end - line) : strlen(line);
+		printf("     %.*s\n", (int)len, line);
+		line += len + (end ? 1 : 0);
+	}
+}
+
+static void print_failure(Arena *a, const char *dir, const CaseFailure *f)
+{
+	const char *path = NULL;
+	i32 line = 0;
+	printf("     %s%s%s\n\n", th.bold, relative_path(dir, f->where), th.reset);
+	if (split_where(a, f->where, &path, &line)) {
+		print_excerpt(a, dir, path, line);
+	}
+	print_message(f->message);
+}
+
+static const char *exit_reason(Arena *a, const FileResult *file)
+{
+	return file->exit.signaled ? signal_name(a, file->exit.signal) :
+								 rnstr_sprintf(a, "exit code %d", file->exit.code);
+}
+
+static void
+print_case_block(Arena *a, const char *dir, const FileResult *file, const CaseResult *c, usize n)
+{
+	if (c->status == CASE_CRASHED) {
+		print_header(n, c->id, th.red, "CRASHED");
+		printf("     %s%s%s\n\n", th.bold, relative_path(dir, file->bin->source), th.reset);
+		printf("     %s: the test started and never finished\n", exit_reason(a, file));
+		return;
+	}
+	char ms[32];
+	ui_format_duration(ms, sizeof(ms), c->ms);
+	print_header(n, c->id, th.gray, ms);
+	if (!c->num_failures) {
+		return;
+	}
+	for (usize f = 0; f < c->num_failures; ++f) {
+		if (f) {
+			putchar('\n');
+		}
+		print_failure(a, dir, &c->failures[f]);
+	}
+}
+
+static bool has_bad_case(const FileResult *file)
+{
+	for (usize i = 0; i < file->num_cases; ++i) {
+		if (file->cases[i].status == CASE_FAILED || file->cases[i].status == CASE_CRASHED) {
+			return true;
+		}
+	}
+	return false;
+}
+
+// The file as a whole failed, with no case to blame: counted the way testrun counts it.
+static bool failed_outside_cases(const FileResult *file)
+{
+	bool bad = file->status == FILE_FAILED || file->status == FILE_CRASHED;
+	return bad && !has_bad_case(file);
+}
+
+void testreport_failures(Arena *a, const char *dir, const TestSummary *s)
+{
+	usize total = 0;
+	for (usize i = 0; i < s->num_files; ++i) {
+		const FileResult *file = &s->files[i];
+		for (usize c = 0; c < file->num_cases; ++c) {
+			total += file->cases[c].status == CASE_FAILED || file->cases[c].status == CASE_CRASHED;
+		}
+		total += failed_outside_cases(file);
+	}
+	if (!total) {
+		return;
+	}
+
+	printf("\n  %sFailures (%zu)%s\n", th.bold, total, th.reset);
+	usize n = 0;
+	for (usize i = 0; i < s->num_files; ++i) {
+		const FileResult *file = &s->files[i];
+		for (usize c = 0; c < file->num_cases; ++c) {
+			const CaseResult *cr = &file->cases[c];
+			if (cr->status == CASE_FAILED || cr->status == CASE_CRASHED) {
+				putchar('\n');
+				print_case_block(a, dir, file, cr, ++n);
+			}
+		}
+		if (failed_outside_cases(file)) {
+			const char *name = relative_path(dir, file->bin->source);
+			putchar('\n');
+			if (file->status == FILE_CRASHED) {
+				print_header(++n, name, th.red, "CRASHED");
+				printf("     %s: crashed before any test ran\n", exit_reason(a, file));
+			} else {
+				print_header(++n, name, th.red, "outside tests");
+				printf(
+					"     %s after its tests\n",
+					file->exit.signaled ?
+						rnstr_sprintf(a, "killed by %s", signal_name(a, file->exit.signal)) :
+						rnstr_sprintf(a, "exited with code %d", file->exit.code)
+				);
+			}
+		}
+		if (file->status == FILE_FAILED || file->status == FILE_CRASHED) {
+			putchar('\n');
+			print_output(file->output);
+		}
+	}
+}
+
+/* ─── Verdict ─── */
+
+static void print_count(const char *color, usize n, const char *what)
+{
+	if (n) {
+		printf("   %s%zu %s%s", color, n, what, th.reset);
+	}
+}
+
+void testreport_verdict(const TestSummary *s, f64 ms)
+{
+	usize total = s->passed + s->failed + s->skipped + s->crashed + s->not_run;
+	bool ok = !s->failed && !s->crashed && !s->broken;
+	char duration[32];
+	ui_format_duration(duration, sizeof(duration), ms);
+
+	printf(
+		"\n  %s%s%s%s  %zu total", th.bold, ok ? th.green : th.red,
+		ok ? "PASSED:" : "FAILED:", th.reset, total
+	);
+	if (!ok) {
+		printf("   %zu passed", s->passed);
+	}
+	print_count(th.red, s->crashed, "crashed");
+	print_count(th.red, s->failed, "failed");
+	print_count(th.yellow, s->skipped, "skipped");
+	print_count(th.yellow, s->not_run, "not run");
+	print_count(th.red, s->broken, "outside tests");
+	printf("     %s%s%s\n", th.gray, duration, th.reset);
+}

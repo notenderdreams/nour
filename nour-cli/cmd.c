@@ -13,6 +13,7 @@
 #include "str.h"
 #include "templates.h"
 #include "gits.h"
+#include "testreport.h"
 #include "testrun.h"
 #include "theme.h"
 #include "ui.h"
@@ -94,6 +95,7 @@ Command test_cmd = {
 			 "list", NO_SHORT, FLAG_BOOL, .val.b = false, "list the cases without running them"
 		 },
 		 {"fail-fast", NO_SHORT, FLAG_BOOL, .val.b = false, "stop after the first failing file"},
+		 {"verbose", 'v', FLAG_BOOL, .val.b = false, "list every case, passing ones too"},
 		 FLAG_END,
 	 },
 };
@@ -545,146 +547,6 @@ Result cmd_run(Context *ctx)
 
 /* ─── nour test ─── */
 
-static const char *signal_name(Arena *a, i32 sig)
-{
-	switch (sig) {
-	case SIGSEGV:
-		return "SIGSEGV";
-	case SIGABRT:
-		return "SIGABRT";
-	case SIGBUS:
-		return "SIGBUS";
-	case SIGFPE:
-		return "SIGFPE";
-	case SIGILL:
-		return "SIGILL";
-	case SIGKILL:
-		return "SIGKILL";
-	case SIGTERM:
-		return "SIGTERM";
-	default:
-		return rnstr_sprintf(a, "signal %d", sig);
-	}
-}
-
-// `path` relative to `dir` when it lies inside it.
-static const char *relative_path(const char *dir, const char *path)
-{
-	usize n = strlen(dir);
-	return (strncmp(path, dir, n) == 0 && path[n] == '/') ? path + n + 1 : path;
-}
-
-static void print_output(const char *output)
-{
-	if (!output || !output[0]) {
-		return;
-	}
-	printf("      %s── output ──%s\n", th.gray, th.reset);
-	for (const char *line = output; *line;) {
-		const char *end = strchr(line, '\n');
-		usize len = end ? (usize)(end - line) : strlen(line);
-		printf("      %s%.*s%s\n", th.gray, (int)len, line, th.reset);
-		line += len + (end ? 1 : 0);
-	}
-}
-
-static void print_case(Arena *a, const char *dir, const FileResult *file, const CaseResult *c)
-{
-	switch (c->status) {
-	case CASE_PASSED:
-		printf("  %s✓%s %-40s %s%7.2f ms%s\n", th.green, th.reset, c->id, th.gray, c->ms, th.reset);
-		break;
-	case CASE_FAILED:
-		printf("  %s✗%s %-40s %s%7.2f ms%s\n", th.red, th.reset, c->id, th.gray, c->ms, th.reset);
-		break;
-	case CASE_SKIPPED:
-		printf("  %s- %s  skipped: %s%s\n", th.yellow, c->id, c->skip_reason, th.reset);
-		break;
-	case CASE_CRASHED:
-		printf(
-			"  %s✗ %s  CRASHED (%s)%s\n", th.red, c->id,
-			file->exit.signaled ? signal_name(a, file->exit.signal) :
-								  rnstr_sprintf(a, "exit code %d", file->exit.code),
-			th.reset
-		);
-		break;
-	case CASE_NOT_RUN:
-		printf("  %s· %s  not run%s\n", th.gray, c->id, th.reset);
-		break;
-	}
-	for (usize f = 0; f < c->num_failures; ++f) {
-		printf(
-			"      %s%s%s  %s\n", th.bold, relative_path(dir, c->failures[f].where), th.reset,
-			c->failures[f].message
-		);
-	}
-}
-
-static void print_file(Arena *a, const char *dir, const FileResult *file, bool list)
-{
-	if (file->status == FILE_FILTERED_OUT || (file->status == FILE_NOT_RUN && !list)) {
-		return;
-	}
-	printf(
-		"\n  %s%sRunning%s %s\n", th.bold, th.teal, th.reset, relative_path(dir, file->bin->source)
-	);
-	for (usize i = 0; i < file->num_cases; ++i) {
-		if (list) {
-			printf("  %s\n", file->cases[i].id);
-		} else {
-			print_case(a, dir, file, &file->cases[i]);
-		}
-	}
-	if (list) {
-		return;
-	}
-	if (file->status == FILE_CRASHED && !file->num_cases) {
-		printf(
-			"  %s✗ crashed before any test ran (%s)%s\n", th.red,
-			file->exit.signaled ? signal_name(a, file->exit.signal) :
-								  rnstr_sprintf(a, "exit code %d", file->exit.code),
-			th.reset
-		);
-	} else if (file->status == FILE_FAILED && !file->exit.signaled && file->exit.code != 0) {
-		bool any_failed = false;
-		for (usize i = 0; i < file->num_cases; ++i) {
-			any_failed |= file->cases[i].status == CASE_FAILED;
-		}
-		if (!any_failed) {
-			printf(
-				"  %s✗ exited with code %d after its tests%s\n", th.red, file->exit.code, th.reset
-			);
-		}
-	}
-	if (file->status == FILE_FAILED || file->status == FILE_CRASHED) {
-		print_output(file->output);
-	}
-}
-
-static void print_summary(const TestSummary *s, f64 ms)
-{
-	usize total = s->passed + s->failed + s->skipped + s->crashed + s->not_run;
-	char duration[32];
-	ui_format_duration(duration, sizeof(duration), ms);
-	bool ok = !s->failed && !s->crashed && !s->broken;
-	printf(
-		"\n  %s%s %zu test%s:%s %zu passed, %zu failed, %zu skipped", ok ? th.green : th.red,
-		ok ? "✓" : "✗", total, total == 1 ? "" : "s", th.reset, s->passed, s->failed, s->skipped
-	);
-	if (s->crashed) {
-		printf(", %zu crashed", s->crashed);
-	}
-	if (s->not_run) {
-		printf(", %zu not run", s->not_run);
-	}
-	if (s->broken) {
-		printf(
-			", %zu test program%s failed outside its tests", s->broken, s->broken == 1 ? "" : "s"
-		);
-	}
-	printf("   %s%s%s\n", th.gray, duration, th.reset);
-}
-
 Result cmd_test(Context *ctx)
 {
 	const char *project_dir = flag(ctx, "dir", ".");
@@ -702,6 +564,7 @@ Result cmd_test(Context *ctx)
 		.fail_fast = flag(ctx, "fail-fast", false),
 		.list	   = flag(ctx, "list", false),
 	};
+	bool verbose = flag(ctx, "verbose", false);
 
 	f64 start = time_ms();
 	arena_scratch(a, 64 * 1024);
@@ -736,14 +599,15 @@ Result cmd_test(Context *ctx)
 
 	char abs_dir[PATH_MAX];
 	const char *dir = realpath(project_dir, abs_dir) ? abs_dir : project_dir;
-	for (usize i = 0; i < s.num_files; ++i) {
-		print_file(&a, dir, &s.files[i], opts.list);
+	if (opts.list || verbose) {
+		testreport_cases(&a, dir, &s, opts.list);
 	}
 	if (opts.list) {
 		return Ok(NULL);
 	}
 
-	print_summary(&s, time_ms() - start);
+	testreport_failures(&a, dir, &s);
+	testreport_verdict(&s, time_ms() - start);
 	if (s.passed + s.failed + s.skipped + s.crashed + s.not_run == 0 && opts.filter[0]) {
 		ctx->exit_code = 1;
 		return Err("no test matched '%s'", opts.filter);

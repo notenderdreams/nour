@@ -243,7 +243,7 @@ TEST(CliImport, a_test_can_depend_on_an_import)
 	CliOutput out;
 	ASSERT_TRUE(run_cli(td.path, "test", &out));
 	ASSERT_EQ(out.exit_code, 0);
-	ASSERT_STR_CONTAINS(out.stdout_str, "1 passed");
+	ASSERT_STR_CONTAINS(out.stdout_str, "PASSED:  1 total");
 }
 
 /* ─── Names and exports ─── */
