@@ -96,3 +96,41 @@ TEST(CliHostCc, a_mistake_in_the_manifest_still_shows_the_compiler_message)
 	ASSERT_STR_CONTAINS(out.stderr_str, "nowhere");
 	ASSERT_STR_CONTAINS(out.stderr_str, "Failed to compile");
 }
+
+#ifdef __APPLE__
+/* macOS ships `cc` as a placeholder that fails until the Command Line Tools are
+ * installed. A fake `cc` that fails stands in for it; a fake `xcode-select` says
+ * whether the tools are set up. */
+static void run_with_failing_cc(const char *dir, const char *xcode_status, CliOutput *out)
+{
+	write_plain_app(dir);
+	arena_scratch(a, 1024);
+	const char *bin = rnstr_path(&a, dir, "bin", NULL);
+	tool_dir(bin, (const char *[]){BUILD_TOOLS, NULL});
+	write_test_script(dir, "bin/cc", "#!/bin/sh\necho 'fake cc: no developer tools' >&2\nexit 1\n");
+	write_test_script(
+		dir, "bin/xcode-select", rnstr_sprintf(&a, "#!/bin/sh\nexit %s\n", xcode_status)
+	);
+	ASSERT_TRUE(run_cli_env(dir, "PATH", bin, "build", out));
+}
+
+TEST(CliHostCc, a_failing_compile_without_command_line_tools_says_to_install_them)
+{
+	TMPDIR_AUTO(td);
+	CliOutput out;
+	run_with_failing_cc(td.path, "2", &out);
+	ASSERT_NE(out.exit_code, 0);
+	ASSERT_STR_CONTAINS(out.stderr_str, "Command Line Tools missing");
+	ASSERT_STR_CONTAINS(out.stderr_str, "xcode-select --install");
+}
+
+TEST(CliHostCc, a_failing_compile_with_command_line_tools_keeps_the_compile_error)
+{
+	TMPDIR_AUTO(td);
+	CliOutput out;
+	run_with_failing_cc(td.path, "0", &out);
+	ASSERT_NE(out.exit_code, 0);
+	ASSERT_STR_CONTAINS(out.stderr_str, "Failed to compile");
+	ASSERT_NULL(strstr(out.stderr_str, "Command Line Tools"));
+}
+#endif

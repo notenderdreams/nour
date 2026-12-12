@@ -131,6 +131,7 @@ typedef enum {
 	ERR_ADD_UNKNOWN,
 	ERR_NO_HOST_CC,
 	ERR_NOUR_CC_NOT_FOUND,
+	ERR_HOST_CC_BROKEN,
 	ERR_MAX,
 } ErrorCode;
 
@@ -297,6 +298,10 @@ __attribute__((unused)) static const char *const messages[] = {
 		"         install: %s",
 	[ERR_NOUR_CC_NOT_FOUND] =
 		"NOUR_CC names the compiler '%s', which is not on PATH; unset it to use cc, clang or gcc",
+	[ERR_HOST_CC_BROKEN] =
+		"the C compiler is not set up (Command Line Tools missing)\n"
+		"         Nour needs one to read project.nour and to build your code.\n"
+		"         install: xcode-select --install",
 };
 
 #define error_messages messages

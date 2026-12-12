@@ -31,6 +31,12 @@ static Result compile_to(const char *cc, const char *src, const char *dest, cons
 
 	i32 ret = system(cmd);
 	if (ret) {
+#ifdef __APPLE__
+		// macOS ships a `cc` that fails until the Command Line Tools are installed.
+		if (system("xcode-select -p >/dev/null 2>&1") != 0) {
+			return Err(ERR_HOST_CC_BROKEN);
+		}
+#endif
 		return Err(ERR_COMPILE_FAIL, src);
 	}
 	return Ok(NULL);
