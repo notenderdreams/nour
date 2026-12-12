@@ -611,12 +611,12 @@ Result cmd_test(Context *ctx)
 		return Ok(NULL);
 	}
 
-	testreport_failures(&a, dir, &s);
-	testreport_verdict(&s, time_ms() - start);
 	if (s.passed + s.failed + s.skipped + s.crashed + s.not_run == 0 && opts.filter[0]) {
 		ctx->exit_code = 1;
-		return Err("no test matched '%s'", opts.filter);
+		return Err("no test matched '%s'", opts.filter); // no verdict beside the error
 	}
+	testreport_failures(&a, dir, &s);
+	testreport_verdict(&s, time_ms() - start);
 	ctx->exit_code = (s.failed || s.crashed || s.broken) ? 1 : 0;
 	return Ok(NULL);
 }

@@ -119,6 +119,9 @@ TEST(CLITest, filter_args_and_named_test)
 	ASSERT_TRUE(run_cli(td.path, "test -f nope", &out));
 	ASSERT_EQ(out.exit_code, 1);
 	ASSERT_STR_CONTAINS(out.stderr_str, "no test matched 'nope'");
+	// A green verdict beside the error would contradict it.
+	ASSERT_NULL(strstr(out.stdout_str, "PASSED"));
+	ASSERT_NULL(strstr(out.stdout_str, "FAILED"));
 }
 
 TEST(CLITest, list_and_fail_fast)
