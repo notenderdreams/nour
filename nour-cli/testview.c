@@ -5,6 +5,7 @@
 #endif
 
 #include "testview.h"
+#include "testfmt.h"
 #include "theme.h"
 #include "utils.h"
 
@@ -222,11 +223,15 @@ static void print_result(const char *color, const char *word, const char *id, f6
 {
 	clear_line();
 	printf("  %s%-*s%s ", color, LABEL_COL - 1, word, th.reset);
+	const char *dot = strchr(id, '.');
+	int shown = dot ? printf("%.*s.%s%s%s", (int)(dot - id), id, th.bold, dot + 1, th.reset) :
+							printf("%s", id);
 	if (timed) {
-		printf("%-34s%s%7.1f ms%s\n", id, th.dim, ms, th.reset);
-	} else {
-		printf("%s\n", id);
+		// Colors take no columns, so the pad counts only the id's own characters.
+		int plain = dot ? (int)strlen(id) : shown;
+		printf("%*s%s%7.1f ms%s", plain < 34 ? 34 - plain : 1, "", th.dim, ms, th.reset);
 	}
+	putchar('\n');
 }
 
 // Held until the case is done, so its failures print under its result line.
@@ -236,21 +241,22 @@ static void on_failure(const char *id, const char *where, const char *message)
 	if (!c) {
 		return;
 	}
-	for (const char *l = message; *l;) {
-		const char *end = strchr(l, '\n');
-		usize len = end ? (usize)(end - l) : strlen(l);
-		bool first = l == message;
-		int n = snprintf(
-			c->fail + c->fail_len, sizeof(c->fail) - c->fail_len, "%*s%s%s%s%s%.*s\n",
-			LABEL_COL + 2, "", first ? th.bold : "", first ? relative_to_dir(where) : "",
-			first ? th.reset : "", first ? "  " : "    ", (int)len, l
-		);
-		if (n < 0 || (usize)n >= sizeof(c->fail) - c->fail_len) {
-			break; // a flood of failures: what fit is enough
-		}
-		c->fail_len += (usize)n;
-		l += len + (end != NULL);
+	char indent[LABEL_COL + 3];
+	snprintf(indent, sizeof(indent), "%*s", LABEL_COL + 2, "");
+	char text[FAIL_TEXT_LEN];
+	int n = snprintf(
+		 text, sizeof(text), "%s%s%s%s\n", indent, th.bold, relative_to_dir(where), th.reset
+	 );
+	if (n < 0 || (usize)n >= sizeof(text)) {
+		return;
 	}
+	testfmt_message(text + n, sizeof(text) - (usize)n, indent, message);
+	usize len = strlen(text);
+	if (len >= sizeof(c->fail) - c->fail_len) {
+		return; // a flood of failures: what fit is enough
+	}
+	memcpy(c->fail + c->fail_len, text, len + 1);
+	c->fail_len += len;
 }
 
 static void on_done(const char *id, CaseStatus status, f64 ms)

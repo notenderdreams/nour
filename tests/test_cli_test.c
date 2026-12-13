@@ -65,7 +65,8 @@ TEST(CLITest, failure_exits_1_and_shows_where)
 	ASSERT_STR_CONTAINS(out.stdout_str, "Failures (1)");
 	ASSERT_STR_CONTAINS(out.stdout_str, "1) broken.fails");
 	ASSERT_STR_CONTAINS(out.stdout_str, "tests/b_broken.c:2");
-	ASSERT_STR_CONTAINS(out.stdout_str, "expected 1 == 2");
+	ASSERT_STR_CONTAINS(out.stdout_str, "expected  1 == 2");
+	ASSERT_STR_CONTAINS(out.stdout_str, "got       1 and 2");
 	// The failing line, marked, with the line before it; passing cases stay unlisted.
 	ASSERT_STR_CONTAINS(out.stdout_str, "1 │ #include <nour/test.h>");
 	ASSERT_STR_CONTAINS(out.stdout_str, "> ");
@@ -86,7 +87,11 @@ TEST(CLITest, a_failure_prints_while_the_tests_run_and_without_a_status_line)
 	ASSERT_NOT_NULL(section);
 	ASSERT_TRUE(live < section);
 	ASSERT_STR_CONTAINS(live, "tests/b_broken.c:2");
-	ASSERT_STR_CONTAINS(live, "tests/b_broken.c:2  expected 1 == 2");
+	// The place on its own line, then the pair aligned under it.
+	ASSERT_STR_CONTAINS(
+		live,
+		"          tests/b_broken.c:2\n          expected  1 == 2\n          got       1 and 2\n"
+	);
 	// No live line in a pipe: no redraws, no cursor codes, and no "Running 4/4".
 	ASSERT_NULL(strchr(out.stdout_str, '\033'));
 	ASSERT_NULL(strchr(out.stdout_str, '\r'));
@@ -255,6 +260,50 @@ TEST(CLITest, failed_needs_a_previous_run_and_excludes_filter)
 	ASSERT_TRUE(run_cli(td.path, "test --failed -f 'math.*'", &out));
 	ASSERT_EQ(out.exit_code, 1);
 	ASSERT_STR_CONTAINS(out.stderr_str, "'--failed' and '--filter' cannot be combined");
+}
+
+TEST(CLITest, modules_of_several_tests_sit_under_each_tests_name)
+{
+	TMPDIR_AUTO(td);
+	write_test_file(
+		td.path, "project.nour",
+		"Test unit = { .sources = { \"tests/*.c\" } };\n"
+		"Test extra = { .sources = { \"more/*.c\" } };\n"
+		"Project T = { .tests = { &unit, &extra } };\n"
+	);
+	write_test_file(td.path, "tests/a.c", "#include <nour/test.h>\nTEST(a, ok) { }\n");
+	write_test_file(
+		td.path, "tests/b.c", "#include <nour/test.h>\nTEST(b, bad) { EXPECT_EQ(1, 2); }\n"
+	);
+	write_test_file(
+		td.path, "more/c.c", "#include <nour/test.h>\nTEST(c, bad) { EXPECT_EQ(1, 2); }\n"
+	);
+	write_test_file(
+		td.path, "more/d.c", "#include <nour/test.h>\nTEST(d, ok) { }\nTEST(d, ok2) { }\n"
+	);
+	CliOutput out;
+	ASSERT_TRUE(run_cli(td.path, "test", &out));
+	ASSERT_EQ(out.exit_code, 1);
+	const char *modules = strstr(out.stdout_str, "Modules  2 of 4 passed everything");
+	ASSERT_NOT_NULL(modules);
+	const char *unit = strstr(modules, "unit  1 of 2 passed everything");
+	const char *extra = strstr(modules, "extra  1 of 2 passed everything");
+	ASSERT_NOT_NULL(unit);
+	ASSERT_NOT_NULL(extra);
+	ASSERT_TRUE(unit < extra);
+	// Each file's row sits under its own Test.
+	ASSERT_TRUE(strstr(modules, "tests/b.c") > unit && strstr(modules, "tests/b.c") < extra);
+	ASSERT_TRUE(strstr(modules, "more/c.c") > extra);
+	ASSERT_TRUE(strstr(modules, "pass  tests/a.c 1") < extra);
+	ASSERT_TRUE(strstr(extra, "pass  more/d.c 2") != NULL);
+}
+
+TEST(CLITest, a_single_test_needs_no_group_name)
+{
+	TEST_PROJECT(td);
+	CliOutput out;
+	ASSERT_TRUE(run_cli(td.path, "test -- 'x y'", &out));
+	ASSERT_NULL(strstr(out.stdout_str, "unit  1 of"));
 }
 
 TEST(CLITest, crash_is_reported_with_its_signal)
@@ -446,6 +495,6 @@ TEST(CLITest, a_failure_shows_no_source_when_the_file_is_gone)
 	ASSERT_TRUE(run_cli(td.path, "test -f 'gone.*'", &out));
 	ASSERT_EQ(out.exit_code, 1);
 	ASSERT_STR_CONTAINS(out.stdout_str, "1) gone.fails");
-	ASSERT_STR_CONTAINS(out.stdout_str, "expected 1 == 2");
+	ASSERT_STR_CONTAINS(out.stdout_str, "expected  1 == 2");
 	ASSERT_NULL(strstr(out.stdout_str, "│"));
 }

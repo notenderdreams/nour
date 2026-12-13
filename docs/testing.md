@@ -114,10 +114,12 @@ filter matched nothing), and 2 when the tests could not be built.
 
 Each case prints one line as it finishes, in completion order and across files
 (`pass`, `fail`, `skip`, `crash`, then `suite.name` and its time). A failure's
-location and message sit under its line. On a terminal a status line below them
+place sits under its line, then the message: `expected X, got Y` shows as two
+aligned lines (`expected  X`, `got       Y`), anything else as it was written. On a terminal a status line below them
 names the cases running now. After the failures, `Modules` gives a row for each
-file that failed, and one line naming the files that passed everything; a run
-where every file passed prints neither.
+file that failed, and one line naming the files that passed everything. A
+project with several Tests groups them under each Test's name. A run where
+every file passed prints neither.
 
 For a failing or crashing file, the output shows each failure's file, line and
 message, the signal that ended the binary, and everything the binary printed.

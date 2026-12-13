@@ -1,4 +1,5 @@
 #include "testreport.h"
+#include "testfmt.h"
 #include "fs.h"
 #include "str.h"
 #include "theme.h"
@@ -215,12 +216,9 @@ static void print_header(usize n, const char *label, const char *right_color, co
 
 static void print_message(const char *message)
 {
-	for (const char *line = message; *line;) {
-		const char *end = strchr(line, '\n');
-		usize len = end ? (usize)(end - line) : strlen(line);
-		printf("     %.*s\n", (int)len, line);
-		line += len + (end ? 1 : 0);
-	}
+	char text[4096];
+	testfmt_message(text, sizeof(text), "     ", message);
+	fputs(text, stdout);
 }
 
 static void print_failure(Arena *a, const char *dir, const CaseFailure *f)
@@ -391,55 +389,137 @@ static void print_module_detail(const FileResult *file, const ModuleCounts *m)
 	}
 }
 
+static bool module_bad(const FileResult *file)
+{
+	return file->status == FILE_FAILED || file->status == FILE_CRASHED;
+}
+
+// `tests/parser.c` with the directory plain, a dim `/` and the file name in bold; returns the
+// columns used.
+static usize print_module_name(const char *path)
+{
+	const char *slash = strrchr(path, '/');
+	if (!slash) {
+		printf("%s%s%s", th.bold, path, th.reset);
+		return strlen(path);
+	}
+	printf(
+		"%.*s%s/%s%s%s%s", (int)(slash - path), path, th.dim, th.reset, th.bold, slash + 1, th.reset
+	);
+	return strlen(path);
+}
+
+static usize digits(usize n)
+{
+	usize d = 1;
+	for (; n >= 10; n /= 10) {
+		d++;
+	}
+	return d;
+}
+
+static bool same_test(const FileResult *a, const FileResult *b)
+{
+	return a->bin->test == b->bin->test;
+}
+
+// A Test's files, in order: a row for each that failed, then one line of those that passed.
+static void print_test_modules(
+	const char *dir, const TestSummary *s, usize first, usize width, usize wr, usize wm, bool indent
+) {
+	const char *pad = indent ? "  " : "";
+	bool any_bad = false;
+	for (usize i = first; i < s->num_files; ++i) {
+		const FileResult *file = &s->files[i];
+		if (!same_test(file, &s->files[first]) || !module_ran(file) || !module_bad(file)) {
+			continue;
+		}
+		ModuleCounts m = count_module(file);
+		const char	*path = relative_path(dir, file->bin->source);
+		printf("%s  %s%sfail%s  ", pad, th.red, th.bold, th.reset);
+		usize used = print_module_name(path);
+		printf(
+			"%*s  %*zu/%-*zu  %s%*.0f ms%s  ", (int)(width - used), "", (int)wr, m.passed, (int)wr,
+			m.total, th.gray, (int)wm, m.ms, th.reset
+		);
+		print_module_detail(file, &m);
+		putchar('\n');
+		any_bad = true;
+	}
+	bool first_pass = true;
+	for (usize i = first; i < s->num_files; ++i) {
+		const FileResult *file = &s->files[i];
+		if (!same_test(file, &s->files[first]) || !module_ran(file) || module_bad(file)) {
+			continue;
+		}
+		if (first_pass) {
+			printf("%s%s  %spass%s  ", any_bad ? "\n" : "", pad, th.green, th.reset);
+			first_pass = false;
+		} else {
+			printf("   ");
+		}
+		print_module_name(relative_path(dir, file->bin->source));
+		printf(" %s%zu%s", th.gray, file->num_cases, th.reset);
+	}
+	if (!first_pass) {
+		putchar('\n');
+	}
+}
+
 void testreport_modules(Arena *a, const char *dir, const TestSummary *s)
 {
 	(void)a;
-	usize ran = 0, bad = 0, width = 0;
+	usize ran = 0, bad = 0, width = 0, wr = 1, wm = 1;
+	usize tests = 0;
 	for (usize i = 0; i < s->num_files; ++i) {
 		const FileResult *file = &s->files[i];
 		if (!module_ran(file)) {
 			continue;
 		}
 		ran++;
-		bad += file->status == FILE_FAILED || file->status == FILE_CRASHED;
+		bad += module_bad(file);
+		ModuleCounts m = count_module(file);
 		usize len = strlen(relative_path(dir, file->bin->source));
 		width = len > width ? len : width;
+		wr = digits(m.total) > wr ? digits(m.total) : wr;
+		wm = digits((usize)m.ms) > wm ? digits((usize)m.ms) : wm;
+		bool first_of_test = true;
+		for (usize j = 0; j < i; ++j) {
+			first_of_test &= !(module_ran(&s->files[j]) && same_test(&s->files[j], file));
+		}
+		tests += first_of_test;
 	}
 	if (!bad) {
 		return;
 	}
 
-	printf("\n  %sModules%s  %zu of %zu passed everything\n\n", th.bold, th.reset, ran - bad, ran);
+	printf("\n  %sModules%s  %zu of %zu passed everything\n", th.bold, th.reset, ran - bad, ran);
 	for (usize i = 0; i < s->num_files; ++i) {
 		const FileResult *file = &s->files[i];
-		if (!module_ran(file) || (file->status != FILE_FAILED && file->status != FILE_CRASHED)) {
+		bool first_of_test = module_ran(file);
+		for (usize j = 0; j < i; ++j) {
+			first_of_test &= !(module_ran(&s->files[j]) && same_test(&s->files[j], file));
+		}
+		if (!first_of_test) {
 			continue;
 		}
-		ModuleCounts m = count_module(file);
-		printf(
-			"  %s%sfail%s  %-*s  %2zu/%-2zu  %s%7.0f ms%s  ", th.red, th.bold, th.reset, (int)width,
-			relative_path(dir, file->bin->source), m.passed, m.total, th.gray, m.ms, th.reset
-		);
-		print_module_detail(file, &m);
-		putchar('\n');
-	}
-	const char *sep = "\n  ";
-	for (usize i = 0; i < s->num_files; ++i) {
-		const FileResult *file = &s->files[i];
-		if (!module_ran(file) || file->status == FILE_FAILED || file->status == FILE_CRASHED) {
-			continue;
+		usize count = 0, wrong = 0;
+		for (usize j = i; j < s->num_files; ++j) {
+			if (module_ran(&s->files[j]) && same_test(&s->files[j], file)) {
+				count++;
+				wrong += module_bad(&s->files[j]);
+			}
 		}
-		if (sep[1]) {
-			printf("%s%spass%s  ", sep, th.green, th.reset);
-			sep = "   ";
+		if (tests > 1) {
+			printf(
+				"\n  %s%s%s  %s%zu of %zu passed everything%s\n", th.bold, file->bin->test->name,
+				th.reset, th.gray, count - wrong, count, th.reset
+			);
 		} else {
-			printf("%s", sep);
+			putchar('\n');
 		}
-		printf(
-			"%s %s%zu%s", relative_path(dir, file->bin->source), th.gray, file->num_cases, th.reset
-		);
+		print_test_modules(dir, s, i, width, wr, wm, tests > 1);
 	}
-	putchar('\n');
 }
 
 /* ─── Verdict ─── */
