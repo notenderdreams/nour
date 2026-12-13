@@ -15,7 +15,7 @@ SRC := $(wildcard nour-core/*.c nour-lsp/*.c nour-cli/*.c) $(BLAKE3_SRC)
 HDR := $(wildcard nour-core/*.h nour-lsp/*.h nour-cli/*.h third_party/blake3/*.h)
 GEN := nour-core/nour_header.h .nour/nour/config.h
 
-.PHONY: build gen run self test test-bless clean fmt
+.PHONY: build gen run sandbox-test self test test-bless clean fmt
 .DEFAULT_GOAL := build
 
 build: bin/nour
@@ -39,6 +39,10 @@ nour-core/nour_header.h: include/nour.h include/nour/test.h
 
 run: build
 	./bin/nour run sandbox
+
+# The sandbox's tests fail on purpose, so this is for looking at output, not for CI.
+sandbox-test: build
+	-./bin/nour test -C sandbox $(ARGS)
 
 self: build
 	./bin/nour build

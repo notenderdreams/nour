@@ -43,7 +43,20 @@ Executable sandbox_app = {
 	.cflags = { "-Wall", "-Wextra" },
 };
 
+// Not run by CI: a place to try `nour test` on cases that pass and cases that fail on purpose.
+// `make sandbox-test`, or `nour test -C sandbox`.
+Test unit = {
+	.sources = { "tests/unit/*.c" },
+	.deps    = { &geolib, &mathlib, &nstr_util },
+};
+
+// Crashes, exits, slow cases, noisy output and odd messages: none of it needs a library.
+Test edge = {
+	.sources = { "tests/edge/*.c" },
+};
+
 Project SandboxProject = {
 	.version = "0.1.0",
 	.targets = { &geolib, &mathlib, &nstr_util, &sandbox_app, &cjson_lib, &json_demo },
+	.tests   = { &unit, &edge },
 };
