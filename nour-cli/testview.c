@@ -17,11 +17,13 @@
 #include <sys/ioctl.h>
 #include <unistd.h>
 
-#define SLOW_MS		  3000.0
-#define REDRAW_MS	  100.0
-#define LOCATION_COL  76
-#define MAX_ACTIVE	  128
-#define ACTIVE_ID_LEN 96
+#define SLOW_MS			3000.0
+#define REDRAW_MS		100.0
+#define MAX_ACTIVE		128
+#define ACTIVE_ID_LEN	96
+#define FAIL_TEXT_LEN	2048
+#define ACTIVE_TEXT_LEN 512
+#define LABEL_COL		8 // a result word, padded: `pass    `
 
 // String literals, so the SIGINT handler can concatenate them into a static buffer.
 #define ESC_CLEAR_LINE	"\r\033[K"
@@ -97,6 +99,10 @@ usize testview_line(char *buf, usize cap, const TestLine *l, usize width)
 		put(&b, "", ")");
 	}
 	put_fmt(&b, th.dim, "  %.1fs", l->elapsed_ms / 1000.0);
+	if (l->active && l->active[0]) {
+		put(&b, th.dim, "  ");
+		put(&b, th.dim, l->active);
+	}
 	if (l->slow_id && l->slow_ms >= SLOW_MS) {
 		put_fmt(&b, th.yellow, "  · slow: %s %.1fs", l->slow_id, l->slow_ms / 1000.0);
 	}
@@ -106,8 +112,10 @@ usize testview_line(char *buf, usize cap, const TestLine *l, usize width)
 /* ─── View ─── */
 
 typedef struct {
-	char id[ACTIVE_ID_LEN];
-	f64	 started;
+	char  id[ACTIVE_ID_LEN];
+	f64	  started;
+	char  fail[FAIL_TEXT_LEN]; // the case's failures, held until it reports its result
+	usize fail_len;
 } ActiveCase;
 
 static struct {
@@ -153,6 +161,14 @@ static void draw(bool force)
 			view.line.slow_id = view.active[i].id;
 		}
 	}
+	char active[ACTIVE_TEXT_LEN] = "";
+	usize at = 0;
+	for (usize i = 0; i < view.num_active && at + 2 < sizeof(active); ++i) {
+		at += (usize)snprintf(
+			active + at, sizeof(active) - at, "%s%s", i ? ", " : "", view.active[i].id
+		);
+	}
+	view.line.active = active;
 	char text[1024];
 	testview_line(text, sizeof(text), &view.line, term_width());
 	fputs(ESC_CLEAR_LINE, stdout);
@@ -178,64 +194,95 @@ static void on_start(const char *id)
 		ActiveCase *c = &view.active[view.num_active++];
 		snprintf(c->id, sizeof(c->id), "%s", id);
 		c->started = time_ms();
+		c->fail[0] = '\0';
+		c->fail_len = 0;
 	}
 	draw(false);
 }
 
-// Two lines above the status line: the case and where it failed, then why.
-static void print_block(const char *id, const char *where, const char *message)
+static ActiveCase *find_active(const char *id)
+{
+	for (usize i = 0; i < view.num_active; ++i) {
+		if (strcmp(view.active[i].id, id) == 0) {
+			return &view.active[i];
+		}
+	}
+	return NULL;
+}
+
+static const char *relative_to_dir(const char *where)
+{
+	usize n = strlen(view.dir);
+	return (strncmp(where, view.dir, n) == 0 && where[n] == '/') ? where + n + 1 : where;
+}
+
+// A result is one line, `pass    suite.name   12.3 ms`: the word says what happened, so nothing
+// depends on color or symbols. Printed above the status line, which is drawn again after.
+static void print_result(const char *color, const char *word, const char *id, f64 ms, bool timed)
 {
 	clear_line();
-	const char *loc = where;
-	usize n = strlen(view.dir);
-	if (strncmp(where, view.dir, n) == 0 && where[n] == '/') {
-		loc = where + n + 1;
+	printf("  %s%-*s%s ", color, LABEL_COL - 1, word, th.reset);
+	if (timed) {
+		printf("%-34s%s%7.1f ms%s\n", id, th.dim, ms, th.reset);
+	} else {
+		printf("%s\n", id);
 	}
-	int pad = LOCATION_COL - 4 - (int)strlen(id) - (int)strlen(loc);
-	printf(
-		"  %s✗ %s%s%*s%s%s%s\n", th.red, id, th.reset, pad > 2 ? pad : 2, "", th.dim, loc, th.reset
-	);
+}
+
+// Held until the case is done, so its failures print under its result line.
+static void on_failure(const char *id, const char *where, const char *message)
+{
+	ActiveCase *c = find_active(id);
+	if (!c) {
+		return;
+	}
 	for (const char *l = message; *l;) {
 		const char *end = strchr(l, '\n');
 		usize len = end ? (usize)(end - l) : strlen(l);
-		printf("      %.*s\n", (int)len, l);
+		bool first = l == message;
+		int n = snprintf(
+			c->fail + c->fail_len, sizeof(c->fail) - c->fail_len, "%*s%s%s%s%s%.*s\n",
+			LABEL_COL + 2, "", first ? th.bold : "", first ? relative_to_dir(where) : "",
+			first ? th.reset : "", first ? "  " : "    ", (int)len, l
+		);
+		if (n < 0 || (usize)n >= sizeof(c->fail) - c->fail_len) {
+			break; // a flood of failures: what fit is enough
+		}
+		c->fail_len += (usize)n;
 		l += len + (end != NULL);
 	}
-	fflush(stdout);
-	draw(true);
-}
-
-static void on_failure(const char *id, const char *where, const char *message)
-{
-	print_block(id, where, message);
 }
 
 static void on_done(const char *id, CaseStatus status, f64 ms)
 {
-	(void)ms;
-	for (usize i = 0; i < view.num_active; ++i) {
-		if (strcmp(view.active[i].id, id) == 0) {
-			view.active[i] = view.active[--view.num_active];
-			break;
-		}
-	}
-	view.line.done++;
+	ActiveCase *c = find_active(id);
 	switch (status) {
+	case CASE_PASSED:
+		print_result(th.green, "pass", id, ms, true);
+		break;
 	case CASE_FAILED:
 		view.line.failed++;
+		print_result(th.red, "fail", id, ms, true);
+		break;
+	case CASE_SKIPPED:
+		view.line.skipped++;
+		print_result(th.yellow, "skip", id, 0, false);
 		break;
 	case CASE_CRASHED:
 		view.line.crashed++;
 		// The binary is gone, so no signal reaches here; the final section names it.
-		print_block(id, "CRASHED", "the test program died while it ran this test");
-		return;
-	case CASE_SKIPPED:
-		view.line.skipped++;
+		print_result(th.red, "crash", id, 0, false);
+		printf("%*sthe test program died while it ran this test\n", LABEL_COL + 2, "");
 		break;
-	case CASE_PASSED:
 	case CASE_NOT_RUN:
 		break;
 	}
+	if (c) {
+		fputs(c->fail, stdout);
+		*c = view.active[--view.num_active];
+	}
+	view.line.done++;
+	fflush(stdout);
 	draw(false);
 }
 

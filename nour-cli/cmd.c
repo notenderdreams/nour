@@ -709,6 +709,7 @@ Result cmd_test(Context *ctx)
 		return Err("no test matched '%s'", opts.filter); // no verdict beside the error
 	}
 	testreport_failures(&a, dir, &s);
+	testreport_modules(&a, dir, &s);
 	testreport_verdict(&s, time_ms() - start);
 	ctx->exit_code = (s.failed || s.crashed || s.broken) ? 1 : 0;
 

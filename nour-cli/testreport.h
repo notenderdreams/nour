@@ -14,5 +14,10 @@ void testreport_cases(Arena *a, const char *dir, const TestSummary *s, bool list
 // outside its cases. Nothing when all passed.
 void testreport_failures(Arena *a, const char *dir, const TestSummary *s);
 
+// `Modules`: which test files passed everything. A row for each file with a failure, a crash or
+// a program failure outside its cases, then one line naming the clean ones. Nothing when
+// every file is clean, so a passing run stays one line.
+void testreport_modules(Arena *a, const char *dir, const TestSummary *s);
+
 // The one-line verdict: PASSED or FAILED, then the counts and `ms`.
 void testreport_verdict(const TestSummary *s, f64 ms);

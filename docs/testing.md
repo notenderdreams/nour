@@ -112,6 +112,13 @@ nour test -- --verbose     arguments for the tests
 Exit codes: 0 when everything passed, 1 when a case failed or crashed (or a
 filter matched nothing), and 2 when the tests could not be built.
 
+Each case prints one line as it finishes, in completion order and across files
+(`pass`, `fail`, `skip`, `crash`, then `suite.name` and its time). A failure's
+location and message sit under its line. On a terminal a status line below them
+names the cases running now. After the failures, `Modules` gives a row for each
+file that failed, and one line naming the files that passed everything; a run
+where every file passed prints neither.
+
 For a failing or crashing file, the output shows each failure's file, line and
 message, the signal that ended the binary, and everything the binary printed.
 

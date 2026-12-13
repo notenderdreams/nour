@@ -55,24 +55,29 @@ static void print_case(Arena *a, const char *dir, const FileResult *file, const 
 {
 	switch (c->status) {
 	case CASE_PASSED:
-		printf("  %s✓%s %-40s %s%7.2f ms%s\n", th.green, th.reset, c->id, th.gray, c->ms, th.reset);
+		printf(
+			"  %spass%s    %-40s %s%7.2f ms%s\n", th.green, th.reset, c->id, th.gray, c->ms,
+			th.reset
+		);
 		break;
 	case CASE_FAILED:
-		printf("  %s✗%s %-40s %s%7.2f ms%s\n", th.red, th.reset, c->id, th.gray, c->ms, th.reset);
+		printf(
+			"  %sfail%s    %-40s %s%7.2f ms%s\n", th.red, th.reset, c->id, th.gray, c->ms, th.reset
+		);
 		break;
 	case CASE_SKIPPED:
-		printf("  %s- %s  skipped: %s%s\n", th.yellow, c->id, c->skip_reason, th.reset);
+		printf("  %sskip    %s  skipped: %s%s\n", th.yellow, c->id, c->skip_reason, th.reset);
 		break;
 	case CASE_CRASHED:
 		printf(
-			"  %s✗ %s  CRASHED (%s)%s\n", th.red, c->id,
+			"  %scrash   %s  CRASHED (%s)%s\n", th.red, c->id,
 			file->exit.signaled ? signal_name(a, file->exit.signal) :
 								  rnstr_sprintf(a, "exit code %d", file->exit.code),
 			th.reset
 		);
 		break;
 	case CASE_NOT_RUN:
-		printf("  %s· %s  not run%s\n", th.gray, c->id, th.reset);
+		printf("  %snot run %s%s\n", th.gray, c->id, th.reset);
 		break;
 	}
 	for (usize f = 0; f < c->num_failures; ++f) {
@@ -103,7 +108,7 @@ static void print_file(Arena *a, const char *dir, const FileResult *file, bool l
 	}
 	if (file->status == FILE_CRASHED && !file->num_cases) {
 		printf(
-			"  %s✗ crashed before any test ran (%s)%s\n", th.red,
+			"  %scrash   crashed before any test ran (%s)%s\n", th.red,
 			file->exit.signaled ? signal_name(a, file->exit.signal) :
 								  rnstr_sprintf(a, "exit code %d", file->exit.code),
 			th.reset
@@ -115,7 +120,8 @@ static void print_file(Arena *a, const char *dir, const FileResult *file, bool l
 		}
 		if (!any_failed) {
 			printf(
-				"  %s✗ exited with code %d after its tests%s\n", th.red, file->exit.code, th.reset
+				"  %sfail    exited with code %d after its tests%s\n", th.red, file->exit.code,
+				th.reset
 			);
 		}
 	}
@@ -320,6 +326,120 @@ void testreport_failures(Arena *a, const char *dir, const TestSummary *s)
 			print_output(file->output);
 		}
 	}
+}
+
+/* ─── Modules ─── */
+
+typedef struct {
+	usize passed, failed, crashed, skipped, not_run, total;
+	f64	  ms;
+} ModuleCounts;
+
+static bool module_ran(const FileResult *file)
+{
+	return file->status != FILE_FILTERED_OUT && file->status != FILE_NOT_RUN;
+}
+
+static ModuleCounts count_module(const FileResult *file)
+{
+	ModuleCounts m = {.total = file->num_cases};
+	for (usize i = 0; i < file->num_cases; ++i) {
+		const CaseResult *c = &file->cases[i];
+		m.ms += c->ms;
+		switch (c->status) {
+		case CASE_PASSED:
+			m.passed++;
+			break;
+		case CASE_FAILED:
+			m.failed++;
+			break;
+		case CASE_CRASHED:
+			m.crashed++;
+			break;
+		case CASE_SKIPPED:
+			m.skipped++;
+			break;
+		case CASE_NOT_RUN:
+			m.not_run++;
+			break;
+		}
+	}
+	return m;
+}
+
+// `2 failed, 1 skipped`: only what is not zero.
+static void print_module_detail(const FileResult *file, const ModuleCounts *m)
+{
+	const char *sep = "";
+	const struct {
+		usize n;
+		const char *what;
+	} parts[] = {
+		{m->failed, "failed"},
+		{m->crashed, "crashed"},
+		{m->not_run, "not run"},
+		{m->skipped, "skipped"}
+	};
+	for (usize i = 0; i < sizeof(parts) / sizeof(parts[0]); ++i) {
+		if (parts[i].n) {
+			printf("%s%zu %s", sep, parts[i].n, parts[i].what);
+			sep = ", ";
+		}
+	}
+	if (!m->failed && !m->crashed && file->status != FILE_PASSED) {
+		printf("%sfailed outside its tests", sep);
+	}
+}
+
+void testreport_modules(Arena *a, const char *dir, const TestSummary *s)
+{
+	(void)a;
+	usize ran = 0, bad = 0, width = 0;
+	for (usize i = 0; i < s->num_files; ++i) {
+		const FileResult *file = &s->files[i];
+		if (!module_ran(file)) {
+			continue;
+		}
+		ran++;
+		bad += file->status == FILE_FAILED || file->status == FILE_CRASHED;
+		usize len = strlen(relative_path(dir, file->bin->source));
+		width = len > width ? len : width;
+	}
+	if (!bad) {
+		return;
+	}
+
+	printf("\n  %sModules%s  %zu of %zu passed everything\n\n", th.bold, th.reset, ran - bad, ran);
+	for (usize i = 0; i < s->num_files; ++i) {
+		const FileResult *file = &s->files[i];
+		if (!module_ran(file) || (file->status != FILE_FAILED && file->status != FILE_CRASHED)) {
+			continue;
+		}
+		ModuleCounts m = count_module(file);
+		printf(
+			"  %s%sfail%s  %-*s  %2zu/%-2zu  %s%7.0f ms%s  ", th.red, th.bold, th.reset, (int)width,
+			relative_path(dir, file->bin->source), m.passed, m.total, th.gray, m.ms, th.reset
+		);
+		print_module_detail(file, &m);
+		putchar('\n');
+	}
+	const char *sep = "\n  ";
+	for (usize i = 0; i < s->num_files; ++i) {
+		const FileResult *file = &s->files[i];
+		if (!module_ran(file) || file->status == FILE_FAILED || file->status == FILE_CRASHED) {
+			continue;
+		}
+		if (sep[1]) {
+			printf("%s%spass%s  ", sep, th.green, th.reset);
+			sep = "   ";
+		} else {
+			printf("%s", sep);
+		}
+		printf(
+			"%s %s%zu%s", relative_path(dir, file->bin->source), th.gray, file->num_cases, th.reset
+		);
+	}
+	putchar('\n');
 }
 
 /* ─── Verdict ─── */

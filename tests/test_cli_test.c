@@ -70,7 +70,6 @@ TEST(CLITest, failure_exits_1_and_shows_where)
 	ASSERT_STR_CONTAINS(out.stdout_str, "1 │ #include <nour/test.h>");
 	ASSERT_STR_CONTAINS(out.stdout_str, "> ");
 	ASSERT_STR_CONTAINS(out.stdout_str, "2 │ TEST(broken, fails)");
-	ASSERT_NULL(strstr(out.stdout_str, "math.twice"));
 	// Piped output carries no color codes.
 	ASSERT_NULL(strchr(out.stdout_str, '\033'));
 }
@@ -81,13 +80,13 @@ TEST(CLITest, a_failure_prints_while_the_tests_run_and_without_a_status_line)
 	CliOutput out;
 	ASSERT_TRUE(run_cli(td.path, "test -- 'x y'", &out));
 	// The live block comes first; the Failures section repeats the failure after it.
-	const char *live = strstr(out.stdout_str, "\xe2\x9c\x97 broken.fails");
+	const char *live = strstr(out.stdout_str, "fail    broken.fails");
 	const char *section = strstr(out.stdout_str, "Failures (1)");
 	ASSERT_NOT_NULL(live);
 	ASSERT_NOT_NULL(section);
 	ASSERT_TRUE(live < section);
 	ASSERT_STR_CONTAINS(live, "tests/b_broken.c:2");
-	ASSERT_STR_CONTAINS(live, "      expected 1 == 2");
+	ASSERT_STR_CONTAINS(live, "tests/b_broken.c:2  expected 1 == 2");
 	// No live line in a pipe: no redraws, no cursor codes, and no "Running 4/4".
 	ASSERT_NULL(strchr(out.stdout_str, '\033'));
 	ASSERT_NULL(strchr(out.stdout_str, '\r'));
@@ -394,8 +393,44 @@ TEST(CLITest, verbose_lists_every_case_before_the_failures)
 	CliOutput out;
 	ASSERT_TRUE(run_cli(td.path, "test -v -- 'x y'", &out));
 	ASSERT_EQ(out.exit_code, 1);
-	ASSERT_STR_CONTAINS(out.stdout_str, "✓ math.twice");
-	ASSERT_TRUE(strstr(out.stdout_str, "✓ math.twice") < strstr(out.stdout_str, "Failures (1)"));
+	ASSERT_STR_CONTAINS(out.stdout_str, "pass    math.twice");
+	ASSERT_TRUE(
+		strstr(out.stdout_str, "pass    math.twice") < strstr(out.stdout_str, "Failures (1)")
+	);
+}
+
+TEST(CLITest, every_case_is_named_as_it_finishes_in_words)
+{
+	TEST_PROJECT(td);
+	write_test_file(
+		td.path, "tests/c_skip.c", "#include <nour/test.h>\nTEST_SKIP(later, one, \"not yet\")\n"
+	);
+	CliOutput out;
+	ASSERT_TRUE(run_cli(td.path, "test -- 'x y'", &out));
+	ASSERT_STR_CONTAINS(out.stdout_str, "pass    math.twice");
+	ASSERT_STR_CONTAINS(out.stdout_str, "pass    math.args");
+	ASSERT_STR_CONTAINS(out.stdout_str, "fail    broken.fails");
+	ASSERT_STR_CONTAINS(out.stdout_str, "skip    later.one");
+	ASSERT_NULL(strstr(out.stdout_str, "\xe2\x9c"));
+}
+
+TEST(CLITest, modules_that_passed_everything_are_told_apart_from_the_rest)
+{
+	TEST_PROJECT(td);
+	CliOutput out;
+	ASSERT_TRUE(run_cli(td.path, "test -- 'x y'", &out));
+	ASSERT_STR_CONTAINS(out.stdout_str, "Modules  1 of 2 passed everything");
+	ASSERT_STR_CONTAINS(out.stdout_str, "fail  tests/b_broken.c");
+	ASSERT_STR_CONTAINS(out.stdout_str, "0/1");
+	ASSERT_STR_CONTAINS(out.stdout_str, "1 failed");
+	ASSERT_STR_CONTAINS(out.stdout_str, "pass  tests/a_math.c 3");
+	// Before the verdict, after the failures.
+	ASSERT_TRUE(strstr(out.stdout_str, "Failures (1)") < strstr(out.stdout_str, "Modules"));
+	ASSERT_TRUE(strstr(out.stdout_str, "Modules") < strstr(out.stdout_str, "FAILED:"));
+
+	// A clean run keeps to one verdict line.
+	ASSERT_TRUE(run_cli(td.path, "test -f 'math.t*'", &out));
+	ASSERT_NULL(strstr(out.stdout_str, "Modules"));
 }
 
 TEST(CLITest, a_failure_shows_no_source_when_the_file_is_gone)

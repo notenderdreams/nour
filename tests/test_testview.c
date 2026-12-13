@@ -42,6 +42,14 @@ TEST(TestView, the_slow_case_is_named_after_three_seconds)
 	ASSERT_STR_EQ(line_of(&l, 80), "  Running 1/5  7.5s  · slow: Cache.case_314 5.8s");
 }
 
+TEST(TestView, the_running_cases_are_named_after_the_clock)
+{
+	theme_init();
+	TestLine l = {.total = 5, .done = 1, .elapsed_ms = 7500, .active = "parser.empty, slow.one"};
+	ASSERT_STR_EQ(line_of(&l, 80), "  Running 1/5  7.5s  parser.empty, slow.one");
+	ASSERT_STR_EQ(line_of(&l, 30), "  Running 1/5  7.5s  parser.em");
+}
+
 TEST(TestView, a_line_is_cut_to_the_width_without_splitting_a_character)
 {
 	theme_init();
