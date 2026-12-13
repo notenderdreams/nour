@@ -100,6 +100,8 @@ has failed.
 nour test                  every Test in .tests
 nour test unit             one Test
 nour test -f 'calc.*'      cases whose suite.name matches the glob
+nour test -f 'a.x:b.*'     several globs, separated by ':'
+nour test --failed         only the cases that failed or crashed last time
 nour test --list           name the cases, run nothing
 nour test -j 1             one test file at a time (default: every CPU)
 nour test --fail-fast      start no new file after one fails
@@ -136,6 +138,13 @@ message, the signal that ended the binary, and everything the binary printed.
    A `start` with no result after it marks the case that was running when the
    binary died. Cases listed but never started are reported as not run. Output
    and reports are kept in `.nour/test-runs/<profile>/`.
+
+After each run, the cases still failing are written to
+`.nour/test-runs/<profile>/last-failed`, one `suite.name` per line, for
+`--failed`. A run of a subset (`-f`, or one Test) keeps the failures it did not
+run; a run of everything drops a failure whose case is gone. `--failed` cannot
+be combined with `-f`. A file that does not build has no cases to record: fix
+the build first.
 
 A test binary run by hand, without `NOUR_TEST_REPORT`, prints its own results
 and exits 1 on failure, which helps under a debugger.

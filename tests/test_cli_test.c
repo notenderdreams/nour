@@ -189,6 +189,75 @@ TEST(CLITest, bad_jobs_is_a_usage_error)
 	ASSERT_STR_CONTAINS(out.stderr_str, "expects integer");
 }
 
+TEST(CLITest, failed_reruns_only_what_failed_last_time)
+{
+	TEST_PROJECT(td);
+	CliOutput out;
+	// math.args fails without its argument, and broken.fails always does.
+	ASSERT_TRUE(run_cli(td.path, "test", &out));
+	ASSERT_EQ(out.exit_code, 1);
+
+	ASSERT_TRUE(run_cli(td.path, "test --failed", &out));
+	ASSERT_EQ(out.exit_code, 1);
+	ASSERT_STR_CONTAINS(out.stdout_str, "FAILED:  2 total   0 passed   2 failed");
+
+	ASSERT_TRUE(run_cli(td.path, "test --failed -- 'x y'", &out));
+	ASSERT_STR_CONTAINS(out.stdout_str, "FAILED:  2 total   1 passed   1 failed");
+
+	// math.args passed, so only broken.fails is left.
+	write_test_file(
+		td.path, "tests/b_broken.c", "#include <nour/test.h>\nTEST(broken, fails) { }\n"
+	);
+	ASSERT_TRUE(run_cli(td.path, "test --failed", &out));
+	ASSERT_EQ(out.exit_code, 0);
+	ASSERT_STR_CONTAINS(out.stdout_str, "PASSED:  1 total");
+
+	ASSERT_TRUE(run_cli(td.path, "test --failed", &out));
+	ASSERT_EQ(out.exit_code, 0);
+	ASSERT_STR_CONTAINS(out.stdout_str, "no failed tests");
+	ASSERT_NULL(strstr(out.stdout_str, "PASSED"));
+}
+
+TEST(CLITest, failed_includes_a_crash)
+{
+	TEST_PROJECT(td);
+	write_test_file(
+		td.path, "tests/c_crash.c",
+		"#include <nour/test.h>\n#include <stdlib.h>\nTEST(crash, now) { abort(); }\n"
+	);
+	CliOutput out;
+	ASSERT_TRUE(run_cli(td.path, "test -f 'crash.*'", &out));
+	ASSERT_TRUE(run_cli(td.path, "test --failed", &out));
+	ASSERT_EQ(out.exit_code, 1);
+	ASSERT_STR_CONTAINS(out.stdout_str, "FAILED:  1 total   0 passed   1 crashed");
+}
+
+TEST(CLITest, a_run_of_a_subset_keeps_the_other_failures)
+{
+	TEST_PROJECT(td);
+	CliOutput out;
+	ASSERT_TRUE(run_cli(td.path, "test", &out)); // math.args and broken.fails fail
+	ASSERT_TRUE(run_cli(td.path, "test -f 'math.*' -- 'x y'", &out)); // math.args passes
+	ASSERT_EQ(out.exit_code, 0);
+
+	ASSERT_TRUE(run_cli(td.path, "test --failed", &out));
+	ASSERT_STR_CONTAINS(out.stdout_str, "FAILED:  1 total   0 passed   1 failed");
+	ASSERT_STR_CONTAINS(out.stdout_str, "broken.fails");
+}
+
+TEST(CLITest, failed_needs_a_previous_run_and_excludes_filter)
+{
+	TEST_PROJECT(td);
+	CliOutput out;
+	ASSERT_TRUE(run_cli(td.path, "test --failed", &out));
+	ASSERT_EQ(out.exit_code, 1);
+	ASSERT_STR_CONTAINS(out.stderr_str, "no previous run");
+
+	ASSERT_TRUE(run_cli(td.path, "test --failed -f 'math.*'", &out));
+	ASSERT_EQ(out.exit_code, 1);
+	ASSERT_STR_CONTAINS(out.stderr_str, "'--failed' and '--filter' cannot be combined");
+}
+
 TEST(CLITest, crash_is_reported_with_its_signal)
 {
 	TEST_PROJECT(td);
@@ -277,6 +346,11 @@ TEST(CLITest, a_failure_after_the_cases_passed_exits_1)
 	ASSERT_STR_CONTAINS(out.stdout_str, "FAILED:  1 total   1 passed   1 outside tests");
 	ASSERT_STR_CONTAINS(out.stdout_str, "Failures (1)");
 	ASSERT_STR_CONTAINS(out.stdout_str, "exited with code 5 after its tests");
+
+	// No case failed, yet --failed must not call that a clean run.
+	ASSERT_TRUE(run_cli(td.path, "test --failed", &out));
+	ASSERT_EQ(out.exit_code, 1);
+	ASSERT_STR_CONTAINS(out.stdout_str, "outside tests");
 }
 
 TEST(CLITest, naming_a_test_ignores_another_tests_missing_data)

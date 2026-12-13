@@ -88,8 +88,9 @@ Command test_cmd = {
 		 {"dir", 'C', FLAG_STR, .val.s = ".", "project directory", "<path>"},
 		 {"profile", 'p', FLAG_STR, .val.s = "", "build profile (e.g. debug, release)", "<name>"},
 		 {"release", 'r', FLAG_BOOL, .val.b = false, "shorthand for --profile release"},
-		 {"filter", 'f', FLAG_STR, .val.s = "", "run only cases matching a suite.name glob",
-		  "<glob>"},
+		 {"filter", 'f', FLAG_STR, .val.s = "",
+		  "run only cases matching suite.name globs, ':' apart", "<glob>"},
+		 {"failed", NO_SHORT, FLAG_BOOL, .val.b = false, "run only the cases that failed last time"},
 		 {"jobs", 'j', FLAG_INT, .val.i = 0, "test files and compiles at once (default: every CPU)",
 		  "<n>"},
 		 TOOLCHAIN_FLAG{
@@ -546,6 +547,86 @@ Result cmd_run(Context *ctx)
 	return Ok(NULL);
 }
 
+/* ─── nour test --failed ─── */
+
+static const char *last_failed_path(Arena *a, const char *dir, const char *profile)
+{
+	return rnstr_path(a, dir, ".nour", "test-runs", profile, "last-failed", NULL);
+}
+
+static const CaseResult *find_case(const TestSummary *s, const char *id, usize len)
+{
+	for (usize f = 0; f < s->num_files; ++f) {
+		for (usize c = 0; c < s->files[f].num_cases; ++c) {
+			const CaseResult *r = &s->files[f].cases[c];
+			if (strlen(r->id) == len && strncmp(r->id, id, len) == 0) {
+				return r;
+			}
+		}
+	}
+	return NULL;
+}
+
+/* Rewrites the list of failing cases: this run's failures, plus the earlier ones it did not
+ * run, so a run of a subset keeps the rest. A run of everything drops earlier ids it never
+ * reached, since the case is gone, unless a file could not list its cases. A file that failed
+ * with no failing case, such as one failing at exit, is recorded whole so it reruns. */
+static Result record_failed(Arena *a, const char *path, const TestSummary *s, bool full)
+{
+	char *old = "";
+	if (fs_file_exists(path)) {
+		Try(fs_read_file(a, path, &old));
+	}
+	strbuf_open(a);
+	for (usize f = 0; f < s->num_files; ++f) {
+		const FileResult *file = &s->files[f];
+		usize failing = 0;
+		for (usize c = 0; c < file->num_cases; ++c) {
+			failing +=
+				file->cases[c].status == CASE_FAILED || file->cases[c].status == CASE_CRASHED;
+		}
+		bool whole = !failing && (file->status == FILE_FAILED || file->status == FILE_CRASHED);
+		full = full && !(whole && !file->num_cases);
+		for (usize c = 0; c < file->num_cases; ++c) {
+			const CaseResult *r = &file->cases[c];
+			if (whole || r->status == CASE_FAILED || r->status == CASE_CRASHED) {
+				strbuf_printf(a, "%s\n", r->id);
+			}
+		}
+	}
+	for (const char *line = old; *line;) {
+		const char *nl = strchr(line, '\n');
+		usize len = nl ? (usize)(nl - line) : strlen(line);
+		const CaseResult *r = len ? find_case(s, line, len) : NULL;
+		if (len && (r ? r->status == CASE_NOT_RUN : !full)) {
+			strbuf_printf(a, "%.*s\n", (int)len, line);
+		}
+		line += len + (nl ? 1 : 0);
+	}
+	return fs_write_file_atomic(a, path, strbuf_finish(a));
+}
+
+/* The cases in the list, joined by ':' into one filter; "" when none failed. */
+static Result failed_filter(Arena *a, const char *path, const char **out)
+{
+	if (!fs_file_exists(path)) {
+		return Err("no previous run recorded: run 'nour test' first");
+	}
+	char *text;
+	Try(fs_read_file(a, path, &text));
+	for (char *p = text; *p; ++p) {
+		if (*p == '\n') {
+			*p = ':';
+		}
+	}
+	usize len = strlen(text);
+	if (len && text[len - 1] == ':') {
+		text[len - 1] = '\0';
+	}
+	*out = text;
+	return Ok(NULL);
+}
+
 /* ─── nour test ─── */
 
 Result cmd_test(Context *ctx)
@@ -569,6 +650,20 @@ Result cmd_test(Context *ctx)
 
 	f64 start = time_ms();
 	arena_scratch(a, 64 * 1024);
+
+	char abs_dir[PATH_MAX];
+	const char *dir = realpath(project_dir, abs_dir) ? abs_dir : project_dir;
+	const char *failed_path = last_failed_path(&a, dir, profile_name(opts.profile));
+	if (flag(ctx, "failed", false)) {
+		if (opts.filter[0]) {
+			return Err("'--failed' and '--filter' cannot be combined");
+		}
+		Try(failed_filter(&a, failed_path, &opts.filter));
+		if (!opts.filter[0]) {
+			ui_info("no failed tests in the last run");
+			return Ok(NULL);
+		}
+	}
 
 	const char **args = arena_alloc(&a, (ctx->n_forwarded + 1) * sizeof(*args));
 	for (u32 i = 0; i < ctx->n_forwarded; ++i) {
@@ -602,8 +697,6 @@ Result cmd_test(Context *ctx)
 	Try(ran);
 	ctx->exit_code = 0;
 
-	char abs_dir[PATH_MAX];
-	const char *dir = realpath(project_dir, abs_dir) ? abs_dir : project_dir;
 	if (opts.list || verbose) {
 		testreport_cases(&a, dir, &s, opts.list);
 	}
@@ -618,6 +711,14 @@ Result cmd_test(Context *ctx)
 	testreport_failures(&a, dir, &s);
 	testreport_verdict(&s, time_ms() - start);
 	ctx->exit_code = (s.failed || s.crashed || s.broken) ? 1 : 0;
+
+	// Last, and only a warning: the results are out and the exit code is set.
+	bool full = !opts.filter[0] && !(opts.test_name && opts.test_name[0]);
+	Result recorded = record_failed(&a, failed_path, &s, full);
+	if (!recorded.ok) {
+		ui_error("%s", recorded.error);
+		result_free(&recorded);
+	}
 	return Ok(NULL);
 }
 

@@ -318,6 +318,25 @@ static void nour_guarded_hooks_(const char *suite, bool teardown)
 	}
 }
 
+// `filter` is one or more globs separated by ':'; a case matches when any does.
+static bool nour_filter_match_(const char *filter, const char *id)
+{
+	char pat[256];
+	for (const char *p = filter; *p;) {
+		const char *end = strchr(p, ':');
+		size_t len = end ? (size_t)(end - p) : strlen(p);
+		if (len < sizeof(pat)) {
+			memcpy(pat, p, len);
+			pat[len] = '\0';
+			if (fnmatch(pat, id, 0) == 0) {
+				return true;
+			}
+		}
+		p += len + (end ? 1 : 0);
+	}
+	return false;
+}
+
 int main(int argc, char **argv)
 {
 	// Line-buffered even into a file, so what a case printed survives its crash.
@@ -355,7 +374,7 @@ int main(int argc, char **argv)
 	for (NourTestCase *c = nour_cases_; c; c = c->next) {
 		char id[256];
 		snprintf(id, sizeof(id), "%s.%s", c->suite, c->name);
-		if (filter && fnmatch(filter, id, 0) != 0) {
+		if (filter && !nour_filter_match_(filter, id)) {
 			continue;
 		}
 		if (list) {

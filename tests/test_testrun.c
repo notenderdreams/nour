@@ -131,6 +131,21 @@ TEST(TestRun, filter_skips_files_without_a_match)
 	ASSERT_EQ(file_named(&s, "crash")->status, FILE_FILTERED_OUT);
 }
 
+TEST(TestRun, filter_takes_several_globs_separated_by_colons)
+{
+	TMPDIR_AUTO(td);
+	arena_scratch(a, 16 * 1024);
+	TestOptions opts = {.profile = "debug", .filter = "good.one:bad.eq"};
+	TestSummary s;
+	ASSERT_RESULT_OK(run_files_of(td.path, MIXED, &opts, &a, &s));
+
+	ASSERT_EQ(file_named(&s, "good")->num_cases, 1);
+	ASSERT_EQ(s.passed, 1);
+	ASSERT_EQ(s.failed, 1);
+	ASSERT_EQ(case_named(file_named(&s, "bad"), "bad.eq")->status, CASE_FAILED);
+	ASSERT_EQ(file_named(&s, "crash")->status, FILE_FILTERED_OUT);
+}
+
 TEST(TestRun, fail_fast_stops_launching_files)
 {
 	TMPDIR_AUTO(td);
