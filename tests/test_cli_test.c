@@ -298,6 +298,26 @@ TEST(CLITest, modules_of_several_tests_sit_under_each_tests_name)
 	ASSERT_TRUE(strstr(extra, "pass  more/d.c 2") != NULL);
 }
 
+TEST(CLITest, a_file_that_dies_at_startup_is_a_crashed_module)
+{
+	TMPDIR_AUTO(td);
+	write_test_file(
+		td.path, "t.c",
+		"#include <nour/test.h>\n#include <stdlib.h>\n"
+		"__attribute__((constructor)) static void boom(void) { abort(); }\n"
+		"TEST(a, never) { }\n"
+	);
+	write_test_file(
+		td.path, "project.nour",
+		"Test unit = { .sources = { \"t.c\" } };\nProject P = { .tests = { &unit } };\n"
+	);
+	CliOutput out;
+	ASSERT_TRUE(run_cli(td.path, "test", &out));
+	ASSERT_EQ(out.exit_code, 1);
+	ASSERT_STR_CONTAINS(out.stdout_str, "fail  t.c");
+	ASSERT_STR_CONTAINS(out.stdout_str, "crashed before any test ran");
+}
+
 TEST(CLITest, a_single_test_needs_no_group_name)
 {
 	TEST_PROJECT(td);

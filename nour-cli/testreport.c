@@ -385,7 +385,11 @@ static void print_module_detail(const FileResult *file, const ModuleCounts *m)
 		}
 	}
 	if (!m->failed && !m->crashed && file->status != FILE_PASSED) {
-		printf("%sfailed outside its tests", sep);
+		printf(
+			"%s%s", sep,
+			file->status == FILE_CRASHED ? "crashed before any test ran" :
+										   "failed outside its tests"
+		);
 	}
 }
 
