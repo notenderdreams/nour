@@ -104,8 +104,7 @@ TEST(CLITest, filter_args_and_named_test)
 
 	ASSERT_TRUE(run_cli(td.path, "test -f 'math.*' -- 'x y'", &out));
 	ASSERT_EQ(out.exit_code, 0);
-	ASSERT_STR_CONTAINS(out.stdout_str, "PASSED:  3 total");
-	ASSERT_NULL(strstr(out.stdout_str, "passed"));
+	ASSERT_STR_CONTAINS(out.stdout_str, "PASSED:  3 total   3 passed");
 
 	// Without the argument, math.args fails.
 	ASSERT_TRUE(run_cli(td.path, "test -f 'math.*'", &out));
@@ -311,7 +310,7 @@ TEST(CLITest, a_skipped_case_is_counted_on_the_passed_line)
 	CliOutput out;
 	ASSERT_TRUE(run_cli(td.path, "test", &out));
 	ASSERT_EQ(out.exit_code, 0);
-	ASSERT_STR_CONTAINS(out.stdout_str, "PASSED:  2 total   1 skipped");
+	ASSERT_STR_CONTAINS(out.stdout_str, "PASSED:  2 total   1 passed   1 skipped");
 	ASSERT_NULL(strstr(out.stdout_str, "Failures"));
 }
 

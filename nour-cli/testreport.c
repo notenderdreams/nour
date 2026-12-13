@@ -342,9 +342,9 @@ void testreport_verdict(const TestSummary *s, f64 ms)
 		"\n  %s%s%s%s  %zu total", th.bold, ok ? th.green : th.red,
 		ok ? "PASSED:" : "FAILED:", th.reset, total
 	);
-	if (!ok) {
-		printf("   %zu passed", s->passed);
-	}
+	printf(
+		"   %s%zu passed%s", th.green, s->passed, th.reset
+	); // even 0: the total is not the whole story
 	print_count(th.red, s->crashed, "crashed");
 	print_count(th.red, s->failed, "failed");
 	print_count(th.yellow, s->skipped, "skipped");
