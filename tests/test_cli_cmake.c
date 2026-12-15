@@ -63,15 +63,29 @@ static void write_app(const char *dir, const char *cc, const char *url, const ch
 	);
 }
 
-// How many builds CMake has kept: one directory under .nour/cmake per key.
+// The installs CMake has kept, by key: the entries of .nour/cmake other than `live/`.
+static usize installs(Arena *a, const char *dir, const char ***out)
+{
+	const char **names = NULL;
+	usize count = 0;
+	Result r = fs_list_dir(a, rnstr_path(a, dir, ".nour/cmake", NULL), &names, &count);
+	result_free(&r);
+	usize kept = 0;
+	for (usize i = 0; r.ok && i < count; ++i) {
+		if (strcmp(names[i], "live") != 0) {
+			names[kept++] = names[i];
+		}
+	}
+	if (out) {
+		*out = names;
+	}
+	return kept;
+}
+
 static usize kept_builds(const char *dir)
 {
 	arena_scratch(a, 1024);
-	const char **names = NULL;
-	usize count = 0;
-	Result r = fs_list_dir(&a, rnstr_path(&a, dir, ".nour/cmake", NULL), &names, &count);
-	result_free(&r);
-	return r.ok ? count : 0;
+	return installs(&a, dir, NULL);
 }
 
 TEST(CliCmake, a_cmake_library_builds_links_and_runs)
@@ -133,8 +147,7 @@ TEST(CliCmake, a_second_build_does_not_run_cmake_again)
 	// CMake's build tree is gone, so a rerun would recreate it.
 	arena_scratch(a, 2048);
 	const char **names = NULL;
-	usize count = 0;
-	ASSERT_RESULT_OK(fs_list_dir(&a, rnstr_path(&a, td.path, ".nour/cmake", NULL), &names, &count));
+	usize count = installs(&a, td.path, &names);
 	ASSERT_EQ(count, 1);
 	const char *build = rnstr_path(&a, td.path, ".nour/cmake", names[0], "build", NULL);
 	ASSERT_RESULT_OK(fs_remove_dir(build));
@@ -246,8 +259,7 @@ TEST(CliCmake, a_toolchain_reaches_cmake_as_a_well_formed_file)
 
 	arena_scratch(a, 2048);
 	const char **names = NULL;
-	usize count = 0;
-	ASSERT_RESULT_OK(fs_list_dir(&a, rnstr_path(&a, td.path, ".nour/cmake", NULL), &names, &count));
+	usize count = installs(&a, td.path, &names);
 	ASSERT_EQ(count, 1);
 	char *file = NULL;
 	ASSERT_RESULT_OK(fs_read_file(
@@ -275,7 +287,7 @@ TEST(CliCmake, gc_removes_installs_no_build_uses_any_more)
 	// Nothing is stale while the one build is the latest.
 	ASSERT_TRUE(run_cli(td.path, "gc", &out));
 	ASSERT_EQ(out.exit_code, 0);
-	ASSERT_EQ(kept_builds(td.path), 2); // the install and `live/`
+	ASSERT_EQ(kept_builds(td.path), 1);
 
 	write_app(
 		td.path, w.cc, url,
@@ -283,12 +295,12 @@ TEST(CliCmake, gc_removes_installs_no_build_uses_any_more)
 	);
 	ASSERT_TRUE(run_cli(td.path, "build", &out));
 	ASSERT_EQ(out.exit_code, 0);
-	ASSERT_EQ(kept_builds(td.path), 3);
+	ASSERT_EQ(kept_builds(td.path), 2);
 
 	ASSERT_TRUE(run_cli(td.path, "gc", &out));
 	ASSERT_EQ(out.exit_code, 0);
 	ASSERT_STR_CONTAINS(out.stdout_str, "Removed");
-	ASSERT_EQ(kept_builds(td.path), 2);
+	ASSERT_EQ(kept_builds(td.path), 1);
 
 	// What stayed is the install the build uses: it runs without CMake again.
 	ASSERT_TRUE(run_cli(td.path, "run", &out));
