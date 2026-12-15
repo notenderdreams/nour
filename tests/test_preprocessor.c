@@ -143,7 +143,7 @@ TEST(Preprocessor, simple_executable)
 		"};\n",
 		".kind = T_EXECUTABLE,", ".name = \"app\",", "(const char*[]){ \"src/main.c\" , NULL }",
 		".name = \"SimpleProj\",", "(void*[]){ &app , NULL }",
-		"Project *nour_get_project(void) { SimpleProj.profiles = nour_profiles; SimpleProj.actions = nour_actions; SimpleProj.gits = nour_gits; SimpleProj.toolchains = nour_toolchains; SimpleProj.libraries = nour_libraries; return &SimpleProj; }"
+		"Project *nour_get_project(void) { SimpleProj.profiles = nour_profiles; SimpleProj.actions = nour_actions; SimpleProj.gits = nour_gits; SimpleProj.toolchains = nour_toolchains; SimpleProj.libraries = nour_libraries; if (!SimpleProj.tests) SimpleProj.tests = nour_tests; return &SimpleProj; }"
 	);
 }
 
@@ -436,7 +436,7 @@ TEST(Preprocessor, include_nested_modules)
 	FILE *out_f = fopen(out_path, "r");
 	ASSERT_NOT_NULL(out_f);
 	defer(fclose, out_f);
-	char buf[8192];
+	char buf[32768];
 	usize n = fread(buf, 1, sizeof(buf) - 1, out_f);
 	buf[n] = '\0';
 
@@ -467,7 +467,7 @@ TEST(Preprocessor, include_nested_modules)
 	ASSERT_TRUE(
 		strstr(
 			buf,
-			"Project *nour_get_project(void) { NestedProj.profiles = nour_profiles; NestedProj.actions = nour_actions; NestedProj.gits = nour_gits; NestedProj.toolchains = nour_toolchains; NestedProj.libraries = nour_libraries; return &NestedProj; }"
+			"Project *nour_get_project(void) { NestedProj.profiles = nour_profiles; NestedProj.actions = nour_actions; NestedProj.gits = nour_gits; NestedProj.toolchains = nour_toolchains; NestedProj.libraries = nour_libraries; if (!NestedProj.tests) NestedProj.tests = nour_tests; return &NestedProj; }"
 		) != NULL
 	);
 }
@@ -864,6 +864,19 @@ TEST(Preprocessor, import_is_a_library_declaration_and_exports_a_list)
 		"Library core = {\n    .kind = T_LIBRARY,\n    .name = \"core\",\n"
 		"    import(foo, \"core\"),\n};",
 		".exports = (void*[]){ &core , NULL }"
+	);
+}
+
+TEST(Preprocessor, nour_call_is_the_same_declaration_as_import)
+{
+	ASSERT_PREPROCESS(
+		"Git foo = github(\"x/foo\", \"v1\");\n"
+		"Library core = nour(foo, \"core\");\n"
+		"Executable nour = { .deps = { &core } };\n"
+		"Project P = { .targets = { &core, &nour } };\n",
+		"Library core = {\n    .kind = T_LIBRARY,\n    .name = \"core\",\n"
+		"    nour(foo, \"core\"),\n};",
+		"Executable nour = {"
 	);
 }
 

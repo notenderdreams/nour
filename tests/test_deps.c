@@ -536,7 +536,7 @@ TEST(Deps, test_listed_in_targets_rejected)
 	DepPlan plan = {0};
 	Result	r = deps_resolve(&proj, NULL, &a, &plan);
 	ASSERT_FALSE(r.ok);
-	ASSERT_STR_CONTAINS(r.error, "'unit' is a Test: list it in .tests, not .targets");
+	ASSERT_STR_CONTAINS(r.error, "'unit' is a Test: Tests are found, not listed in .targets");
 	result_free(&r);
 }
 

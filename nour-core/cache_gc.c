@@ -1,6 +1,7 @@
 #include "arena.h"
 #include "cache_internal.h"
 #include "fs.h"
+#include "str.h"
 #include "utils.h"
 
 #include <stdlib.h>
@@ -205,6 +206,59 @@ static Result gc_caches(Arena *a, const char *dir, usize depth, usize *removed)
 	return Ok(NULL);
 }
 
+// A cmake() install's directory name: the 32 hex characters of its key.
+static bool is_cmake_key(const char *name)
+{
+	usize n = 0;
+	for (; name[n]; ++n) {
+		if (hex_value(name[n]) < 0) {
+			return false;
+		}
+	}
+	return n == 32;
+}
+
+/* Removes the installs of cmake() Libraries that no build's live file names. Without a
+ * live directory nothing is known to be unused, as for a target without a list. */
+static Result gc_cmake(Arena *a, const char *dot_nour, usize *removed)
+{
+	const char *dir = rnstr_path(a, dot_nour, "cmake", NULL);
+	const char *live = rnstr_path(a, dir, CMAKE_LIVE_DIR, NULL);
+	if (!fs_dir_exists(live)) {
+		return Ok(NULL);
+	}
+
+	const char **files = NULL;
+	usize num_files = 0;
+	Try(fs_list_dir(a, live, &files, &num_files));
+	const char **keys = arena_alloc(a, (num_files + 1) * sizeof(*keys));
+	usize num_keys = 0;
+	for (usize i = 0; i < num_files; ++i) {
+		char *text = NULL;
+		Result r = fs_read_file(a, rnstr_path(a, live, files[i], NULL), &text);
+		result_free(&r); // gone since it was listed: it names nothing
+		if (r.ok) {
+			keys[num_keys++] = rnstr_sv_dup(a, sv_trim(sv_fromc(text)));
+		}
+	}
+
+	const char **names = NULL;
+	usize count = 0;
+	Try(fs_list_dir(a, dir, &names, &count));
+	for (usize i = 0; i < count; ++i) {
+		bool used = false;
+		for (usize k = 0; k < num_keys && !used; ++k) {
+			used = strcmp(keys[k], names[i]) == 0;
+		}
+		const char *path = rnstr_path(a, dir, names[i], NULL);
+		if (!used && is_cmake_key(names[i]) && fs_dir_exists(path)) {
+			Try(fs_remove_dir(path));
+			(*removed)++;
+		}
+	}
+	return Ok(NULL);
+}
+
 Result cache_gc(const char *project_dir, usize *out_removed)
 {
 	arena_scratch(a, 16 * 1024);
@@ -231,5 +285,5 @@ Result cache_gc(const char *project_dir, usize *out_removed)
 
 	// A folder of profiles holds folders of targets; a toolchain adds one more level.
 	Try(gc_caches(&a, rnstr_path(&a, dot_nour, "cache", NULL), 2, out_removed));
-	return Ok(NULL);
+	return gc_cmake(&a, dot_nour, out_removed);
 }

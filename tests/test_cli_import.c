@@ -822,3 +822,27 @@ TEST(CliImport, building_one_target_keeps_the_database_entries_an_import_brought
 	ASSERT_EQ(out.exit_code, 0);
 	ASSERT_FALSE(run_sh("grep -q util/util.c '%s/compile_commands.json'", td.path));
 }
+
+TEST(CliImport, nour_is_import_under_another_name)
+{
+	TMPDIR_AUTO(td);
+	LoggingCc w = logging_cc(td.path);
+	char url[700];
+	publish_foo(td.path, url, sizeof(url));
+	write_import_app(td.path, w.cc, url, "core");
+	// The same manifest, with the call renamed.
+	arena_scratch(a, 4096);
+	char *text = NULL;
+	ASSERT_RESULT_OK(fs_read_file(&a, rnstr_path(&a, td.path, "project.nour", NULL), &text));
+	char *call = strstr(text, "import(");
+	ASSERT_NOT_NULL(call);
+	write_test_file(
+		td.path, "project.nour",
+		rnstr_sprintf(&a, "%.*snour(%s", (int)(call - text), text, call + strlen("import("))
+	);
+
+	CliOutput out;
+	ASSERT_TRUE(run_cli(td.path, "run", &out));
+	ASSERT_STR_CONTAINS(out.stdout_str, "core=42 define=1");
+	ASSERT_EQ(out.exit_code, 0);
+}

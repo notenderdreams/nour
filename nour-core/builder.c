@@ -8,6 +8,7 @@
 #include "deps.h"
 #include "fs.h"
 #include "gits.h"
+#include "recipes.h"
 #include "imports.h"
 #include "libname.h"
 #include "templates.h"
@@ -1243,6 +1244,7 @@ Result build_target(
 	DepPlan plan = {0};
 	Try(deps_resolve(proj, target_name, &a, &plan));
 	Try(gits_prepare(&a, proj, b.env.project_dir, plan.targets, plan.count, build_events, &b.gits));
+	Try(recipes_resolve(&a, &b.env, plan.targets, plan.count));
 	Try(run_before_actions(&a, &b.env, plan.targets, plan.count, &b.actions));
 	Try(check_targets(&b.env, plan.targets, plan.count));
 
@@ -1287,6 +1289,7 @@ Result build_tests(
 		Try(gits_prepare(
 			&a, proj, b.env.project_dir, plan->targets, plan->count, build_events, &b.gits
 		));
+		Try(recipes_resolve(&a, &b.env, plan->targets, plan->count));
 		num_deps += plan->count;
 	}
 

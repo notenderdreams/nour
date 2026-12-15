@@ -12,6 +12,7 @@ typedef struct Test		  Test;
 typedef struct Profile	  Profile;
 typedef struct Action	  Action;
 typedef struct Git		  Git;
+typedef struct Recipe	  Recipe;
 typedef struct Toolchain  Toolchain;
 
 typedef enum {
@@ -54,6 +55,20 @@ struct Executable {
 	Action	   **after; // run after the target links
 };
 
+typedef enum {
+	R_CMAKE,
+} RecipeTool;
+
+/* An external build Nour runs to make a prebuilt Library from its `.from`.
+ * Written in the manifest as `Library name = cmake(git_name, "file", ...);`,
+ * never by hand: `.options` of the call land here, the other fields on the
+ * Library. */
+struct Recipe {
+	RecipeTool	 tool;
+	const char	*lib; // the file to take from the install: "z" is libz.a
+	const char **options; // for the configure step, after Nour's own
+};
+
 struct Library {
 	TargetKind	 kind;
 	const char	*name;
@@ -61,6 +76,7 @@ struct Library {
 	const char	*path; // a prebuilt .a, .so, .so.<version> or .dylib, used instead of building
 	Git			*from; // the fetched repository its paths are relative to
 	const char	*import; // the export of .from's own project.nour this Library stands for
+	Recipe		*recipe; // an external build of .from that fills .path and .public_includes
 	const char **sources;
 	const char **includes;
 	Module	   **mods;
@@ -134,6 +150,8 @@ struct Git {
 /* A Library that stands for one the repository's own project.nour exports,
  * written as `Library name = import(git_name, "export");`. */
 #define import(git_, name_) .from = &(git_), .import = (name_)
+// The same, named for the build system, beside `cmake()`.
+#define nour(git_, name_) import(git_, name_)
 
 /* The machine to build for, chosen with --toolchain. `target` is a clang triple;
  * a gcc cross compiler named by `cc` already knows its own. `sysroot` is
@@ -204,4 +222,5 @@ static Action *nour_actions[] = { NULL };
 static Git *nour_gits[] = { &foo, NULL };
 static Toolchain *nour_toolchains[] = { NULL };
 static Library *nour_libraries[] = { &core, &api, NULL };
-Project *nour_get_project(void) { demo.profiles = nour_profiles; demo.actions = nour_actions; demo.gits = nour_gits; demo.toolchains = nour_toolchains; demo.libraries = nour_libraries; return &demo; }
+static void *nour_tests[] = { NULL };
+Project *nour_get_project(void) { demo.profiles = nour_profiles; demo.actions = nour_actions; demo.gits = nour_gits; demo.toolchains = nour_toolchains; demo.libraries = nour_libraries; if (!demo.tests) demo.tests = nour_tests; return &demo; }

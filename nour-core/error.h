@@ -132,6 +132,11 @@ typedef enum {
 	ERR_NO_HOST_CC,
 	ERR_NOUR_CC_NOT_FOUND,
 	ERR_HOST_CC_BROKEN,
+	ERR_RECIPE_FIELDS,
+	ERR_RECIPE_NO_FROM,
+	ERR_RECIPE_NO_CMAKE,
+	ERR_RECIPE_STEP,
+	ERR_RECIPE_NO_LIB,
 	ERR_MAX,
 } ErrorCode;
 
@@ -205,9 +210,9 @@ __attribute__((unused)) static const char *const messages[] = {
 	[ERR_MISSING_NAME] = "'%s' requires a project name. Usage: %s %s <name>",
 	[ERR_UNSAFE_PATH] = "refusing to remove unsafe path '%s' listed in %s",
 	[ERR_CLEAN_FAILED] = "failed to remove %zu directories during clean",
-	[ERR_TEST_IN_TARGETS] = "'%s' is a Test: list it in .tests, not .targets",
+	[ERR_TEST_IN_TARGETS] = "'%s' is a Test: Tests are found, not listed in .targets",
 	[ERR_NOT_A_TEST] = "'%s' in .tests is not a Test",
-	[ERR_NO_TESTS] = "project '%s' declares no tests; add a Test to .tests",
+	[ERR_NO_TESTS] = "project '%s' declares no tests; declare a Test",
 	[ERR_TEST_DUPLICATE_FILE] = "Test '%s': two test files are named '%s'",
 	[ERR_PROC_SPAWN] = "cannot start '%s': %s",
 	[ERR_PROC_WAIT] = "waiting for a child process failed: %s",
@@ -302,6 +307,12 @@ __attribute__((unused)) static const char *const messages[] = {
 	[ERR_HOST_CC_BROKEN] =
 		"the C compiler is not set up (Command Line Tools missing)\n" HOST_CC_NEEDED
 		"         install: %s",
+	[ERR_RECIPE_FIELDS] =
+		"Library '%s': a cmake() Library builds from its Git: it takes no %s of its own",
+	[ERR_RECIPE_NO_FROM] = "Library '%s': a recipe needs a Git to build from (.from)",
+	[ERR_RECIPE_NO_CMAKE] = "Library '%s' is built with CMake, which is not on your PATH",
+	[ERR_RECIPE_STEP] = "Library '%s': cmake %s failed:\n%s",
+	[ERR_RECIPE_NO_LIB] = "Library '%s': CMake installed no library '%s'; the install holds: %s",
 };
 
 #define error_messages messages
