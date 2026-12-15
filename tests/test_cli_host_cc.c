@@ -33,7 +33,7 @@ TEST(CliHostCc, a_path_with_only_clang_builds)
 
 	CliOutput out;
 	ASSERT_TRUE(run_cli_env(td.path, "PATH", bin, "build", &out));
-	ASSERT_EQ(out.exit_code, 0);
+	NOUR_CHECK_(true, out.exit_code == 0, "build failed:\n%s%s", out.stdout_str, out.stderr_str);
 	ASSERT_TRUE(fs_file_exists(rnstr_path(&a, td.path, "build/debug/app", NULL)));
 }
 
