@@ -296,7 +296,7 @@ static Result resolve_one(Arena *a, const BuildEnv *env, Library *lib)
 	const char *out = rnstr_path(a, key_dir, "out", NULL);
 	// Relative to the project, like every other path, so the rest of the build is unchanged.
 	const char *out_rel = rnstr_path(a, CMAKE_DIR, key, "out", NULL);
-	const char *file;
+	const char *file = NULL;
 	Try(find_file(a, lib, out, &file));
 	file = rnstr_path(a, out_rel, file + strlen(out) + 1, NULL);
 	// Written once the file is known to be there, so a wrong name never looks built.
