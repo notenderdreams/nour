@@ -256,3 +256,42 @@ TEST(CliCmake, a_toolchain_reaches_cmake_as_a_well_formed_file)
 	ASSERT_STR_CONTAINS(file, "set(CMAKE_C_COMPILER \"cc\")\n");
 	ASSERT_STR_CONTAINS(file, "set(CMAKE_C_FLAGS_INIT \"-DFROM_TOOLCHAIN -O1\")\n");
 }
+
+TEST(CliCmake, gc_removes_installs_no_build_uses_any_more)
+{
+	if (!have_cmake()) {
+		return;
+	}
+	TMPDIR_AUTO(td);
+	LoggingCc w = logging_cc(td.path);
+	char url[700];
+	git_greet(td.path, GREET_CMAKELISTS, url, sizeof(url));
+	write_app(td.path, w.cc, url, "Library greet = cmake(greet_git, \"greet\");");
+
+	CliOutput out;
+	ASSERT_TRUE(run_cli(td.path, "build", &out));
+	ASSERT_EQ(out.exit_code, 0);
+
+	// Nothing is stale while the one build is the latest.
+	ASSERT_TRUE(run_cli(td.path, "gc", &out));
+	ASSERT_EQ(out.exit_code, 0);
+	ASSERT_EQ(kept_builds(td.path), 2); // the install and `live/`
+
+	write_app(
+		td.path, w.cc, url,
+		"Library greet = cmake(greet_git, \"greet\", .options = { \"-DGREET_LOUD=ON\" });"
+	);
+	ASSERT_TRUE(run_cli(td.path, "build", &out));
+	ASSERT_EQ(out.exit_code, 0);
+	ASSERT_EQ(kept_builds(td.path), 3);
+
+	ASSERT_TRUE(run_cli(td.path, "gc", &out));
+	ASSERT_EQ(out.exit_code, 0);
+	ASSERT_STR_CONTAINS(out.stdout_str, "Removed");
+	ASSERT_EQ(kept_builds(td.path), 2);
+
+	// What stayed is the install the build uses: it runs without CMake again.
+	ASSERT_TRUE(run_cli(td.path, "run", &out));
+	ASSERT_EQ(out.exit_code, 0);
+	ASSERT_STR_CONTAINS(out.stdout_str, "HELLO");
+}

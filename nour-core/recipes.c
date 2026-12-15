@@ -1,4 +1,5 @@
 #include "recipes.h"
+#include "cache_internal.h"
 #include "error.h"
 #include "fs.h"
 #include "gits.h"
@@ -10,9 +11,6 @@
 #include <errno.h>
 #include <stdio.h>
 #include <string.h>
-
-// Where a recipe's builds live, beside the Gits: one directory per cache key.
-#define CMAKE_DIR ".nour/cmake"
 
 static Result check_fields(const Library *lib)
 {
@@ -264,6 +262,18 @@ static Result find_file(Arena *a, const Library *lib, const char *out, const cha
 	return Err(ERR_RECIPE_NO_LIB, lib->name, lib->recipe->lib, any ? listing : "no libraries");
 }
 
+// Tells gc this build still uses `key`, so it keeps that install.
+static Result record_live(Arena *a, const BuildEnv *env, const Library *lib, const char *key)
+{
+	const char *dir = rnstr_path(a, env->project_dir, CMAKE_DIR, CMAKE_LIVE_DIR, NULL);
+	Try(fs_create_dir(dir));
+	char *name = rnstr_sprintf(a, "%s.%s", env->key, lib->name);
+	for (char *c = name; *c; ++c) {
+		*c = (*c == '/') ? '+' : *c;
+	}
+	return fs_write_file_atomic(a, rnstr_path(a, dir, name, NULL), key);
+}
+
 static Result resolve_one(Arena *a, const BuildEnv *env, Library *lib)
 {
 	Try(check_fields(lib));
@@ -297,6 +307,7 @@ static Result resolve_one(Arena *a, const BuildEnv *env, Library *lib)
 	const char **includes = arena_alloc(a, 2 * sizeof(*includes));
 	includes[0] = rnstr_path(a, out_rel, "include", NULL);
 	includes[1] = NULL;
+	Try(record_live(a, env, lib, key));
 	lib->path = file;
 	lib->public_includes = includes;
 	return Ok(NULL);
