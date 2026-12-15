@@ -150,6 +150,8 @@ struct Git {
 /* A Library that stands for one the repository's own project.nour exports,
  * written as `Library name = import(git_name, "export");`. */
 #define import(git_, name_) .from = &(git_), .import = (name_)
+// The same, named for the build system, beside `cmake()`.
+#define nour(git_, name_) import(git_, name_)
 
 /* The machine to build for, chosen with --toolchain. `target` is a clang triple;
  * a gcc cross compiler named by `cc` already knows its own. `sysroot` is

@@ -42,6 +42,7 @@ listing its files:
 Git foo = github("x/foo", "v1.0");
 
 Library core = import(foo, "core"); // the Library `core` that foo exports
+// `nour(foo, "core")` is the same call, named for the build system beside `cmake()`.
 
 Executable app = {
 	.sources = { "src/*.c" },

@@ -205,7 +205,7 @@ static bool is_declaration_start(StrView sv)
 
 /* `Git x = git("url", "rev");` as the braced declaration the rest of the
  * preprocessor works on: `Git x = { git("url", "rev") };`. So too for a
- * `Library x = import(g, "name");`. */
+ * `Library x = import(g, "name");` or `nour(g, "name")`. */
 static const char *brace_call_line(Arena *a, const char *line)
 {
 	const char *eq = strchr(line, '=');
@@ -215,7 +215,8 @@ static const char *brace_call_line(Arena *a, const char *line)
 	StrView start = sv_trim(sv_fromc(line));
 	StrView value = sv_trim(sv_fromc(eq + 1));
 	bool	git = sv_starts(start, SV("Git "));
-	bool	import = sv_starts(start, SV("Library ")) && sv_starts(value, SV("import("));
+	bool	import = sv_starts(start, SV("Library ")) &&
+				  (sv_starts(value, SV("import(")) || sv_starts(value, SV("nour(")));
 	if ((!git && !import) || sv_empty(value) || value.data[0] == '{') {
 		return line;
 	}

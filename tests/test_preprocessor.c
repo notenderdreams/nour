@@ -867,6 +867,19 @@ TEST(Preprocessor, import_is_a_library_declaration_and_exports_a_list)
 	);
 }
 
+TEST(Preprocessor, nour_call_is_the_same_declaration_as_import)
+{
+	ASSERT_PREPROCESS(
+		"Git foo = github(\"x/foo\", \"v1\");\n"
+		"Library core = nour(foo, \"core\");\n"
+		"Executable nour = { .deps = { &core } };\n"
+		"Project P = { .targets = { &core, &nour } };\n",
+		"Library core = {\n    .kind = T_LIBRARY,\n    .name = \"core\",\n"
+		"    nour(foo, \"core\"),\n};",
+		"Executable nour = {"
+	);
+}
+
 TEST(Preprocessor, toolchain_is_named_found_and_declared_ahead)
 {
 	ASSERT_PREPROCESS(
