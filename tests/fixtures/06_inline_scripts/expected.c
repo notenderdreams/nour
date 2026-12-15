@@ -203,4 +203,5 @@ static Action *nour_actions[] = { NULL };
 static Git *nour_gits[] = { NULL };
 static Toolchain *nour_toolchains[] = { NULL };
 static Library *nour_libraries[] = { &util, NULL };
-Project *nour_get_project(void) { Hooks.profiles = nour_profiles; Hooks.actions = nour_actions; Hooks.gits = nour_gits; Hooks.toolchains = nour_toolchains; Hooks.libraries = nour_libraries; return &Hooks; }
+static void *nour_tests[] = { NULL };
+Project *nour_get_project(void) { Hooks.profiles = nour_profiles; Hooks.actions = nour_actions; Hooks.gits = nour_gits; Hooks.toolchains = nour_toolchains; Hooks.libraries = nour_libraries; if (!Hooks.tests) Hooks.tests = nour_tests; return &Hooks; }

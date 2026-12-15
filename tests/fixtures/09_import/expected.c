@@ -204,4 +204,5 @@ static Action *nour_actions[] = { NULL };
 static Git *nour_gits[] = { &foo, NULL };
 static Toolchain *nour_toolchains[] = { NULL };
 static Library *nour_libraries[] = { &core, &api, NULL };
-Project *nour_get_project(void) { demo.profiles = nour_profiles; demo.actions = nour_actions; demo.gits = nour_gits; demo.toolchains = nour_toolchains; demo.libraries = nour_libraries; return &demo; }
+static void *nour_tests[] = { NULL };
+Project *nour_get_project(void) { demo.profiles = nour_profiles; demo.actions = nour_actions; demo.gits = nour_gits; demo.toolchains = nour_toolchains; demo.libraries = nour_libraries; if (!demo.tests) demo.tests = nour_tests; return &demo; }

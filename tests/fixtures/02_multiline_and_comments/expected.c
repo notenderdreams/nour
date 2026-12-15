@@ -199,4 +199,5 @@ static Action *nour_actions[] = { NULL };
 static Git *nour_gits[] = { NULL };
 static Toolchain *nour_toolchains[] = { NULL };
 static Library *nour_libraries[] = { NULL };
-Project *nour_get_project(void) { ServerProject.profiles = nour_profiles; ServerProject.actions = nour_actions; ServerProject.gits = nour_gits; ServerProject.toolchains = nour_toolchains; ServerProject.libraries = nour_libraries; return &ServerProject; }
+static void *nour_tests[] = { NULL };
+Project *nour_get_project(void) { ServerProject.profiles = nour_profiles; ServerProject.actions = nour_actions; ServerProject.gits = nour_gits; ServerProject.toolchains = nour_toolchains; ServerProject.libraries = nour_libraries; if (!ServerProject.tests) ServerProject.tests = nour_tests; return &ServerProject; }

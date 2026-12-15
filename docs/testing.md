@@ -32,13 +32,13 @@ Test unit = {
 
 Project Calc = {
 	.targets = { &vec, &calc },
-	.tests   = { &unit },
 };
 ```
 
 `Test` takes the same `sources`, `includes`, `defines`, `mods`, `cflags`,
-`ldflags` and `deps` as `Executable`, plus `data`. Tests go in `.tests`, never
-`.targets`, so `nour build` does not compile them.
+`ldflags` and `deps` as `Executable`, plus `data`. Nour finds every `Test`, so there is
+no list to keep. Never put one in `.targets`: `nour build` does not compile Tests.
+Set `.tests` only to run a subset.
 
 - **A Library dep** links as it would into an Executable.
 - **An Executable dep** gives the Test that executable's sources and modules,
@@ -97,7 +97,7 @@ has failed.
 ## Running
 
 ```
-nour test                  every Test in .tests
+nour test                  every Test declared
 nour test unit             one Test
 nour test -f 'calc.*'      cases whose suite.name matches the glob
 nour test -f 'a.x:b.*'     several globs, separated by ':'

@@ -214,4 +214,5 @@ static Action *nour_actions[] = { &docs, &publish, NULL };
 static Git *nour_gits[] = { NULL };
 static Toolchain *nour_toolchains[] = { NULL };
 static Library *nour_libraries[] = { NULL };
-Project *nour_get_project(void) { Included.profiles = nour_profiles; Included.actions = nour_actions; Included.gits = nour_gits; Included.toolchains = nour_toolchains; Included.libraries = nour_libraries; return &Included; }
+static void *nour_tests[] = { NULL };
+Project *nour_get_project(void) { Included.profiles = nour_profiles; Included.actions = nour_actions; Included.gits = nour_gits; Included.toolchains = nour_toolchains; Included.libraries = nour_libraries; if (!Included.tests) Included.tests = nour_tests; return &Included; }

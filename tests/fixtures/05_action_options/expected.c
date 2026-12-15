@@ -216,4 +216,5 @@ static Action *nour_actions[] = { &fetch_schema, &gen_bindings, NULL };
 static Git *nour_gits[] = { NULL };
 static Toolchain *nour_toolchains[] = { NULL };
 static Library *nour_libraries[] = { NULL };
-Project *nour_get_project(void) { Api.profiles = nour_profiles; Api.actions = nour_actions; Api.gits = nour_gits; Api.toolchains = nour_toolchains; Api.libraries = nour_libraries; return &Api; }
+static void *nour_tests[] = { NULL };
+Project *nour_get_project(void) { Api.profiles = nour_profiles; Api.actions = nour_actions; Api.gits = nour_gits; Api.toolchains = nour_toolchains; Api.libraries = nour_libraries; if (!Api.tests) Api.tests = nour_tests; return &Api; }

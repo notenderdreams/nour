@@ -191,4 +191,5 @@ static Action *nour_actions[] = { NULL };
 static Git *nour_gits[] = { NULL };
 static Toolchain *nour_toolchains[] = { NULL };
 static Library *nour_libraries[] = { NULL };
-Project *nour_get_project(void) { AppProject.profiles = nour_profiles; AppProject.actions = nour_actions; AppProject.gits = nour_gits; AppProject.toolchains = nour_toolchains; AppProject.libraries = nour_libraries; return &AppProject; }
+static void *nour_tests[] = { NULL };
+Project *nour_get_project(void) { AppProject.profiles = nour_profiles; AppProject.actions = nour_actions; AppProject.gits = nour_gits; AppProject.toolchains = nour_toolchains; AppProject.libraries = nour_libraries; if (!AppProject.tests) AppProject.tests = nour_tests; return &AppProject; }

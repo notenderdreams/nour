@@ -147,7 +147,10 @@ static const SchemaField project_fields[] = {
 		Project, exports, "Library list",
 		"What others may import. Every library in .targets when not set."
 	),
-	FIELD(Project, tests, "Test list", "Tests that nour test runs. Never listed in .targets."),
+	FIELD(
+		Project, tests, "Test list",
+		"Set by Nour to every Test declared. List some to run only those."
+	),
 };
 
 static const SchemaKind kinds[] = {

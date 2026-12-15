@@ -80,7 +80,7 @@ Command test_cmd = {
 	.alias = "t",
 	.usage = "Build and run the project's tests",
 	.description =
-		"Builds every Test in the manifest's .tests, or the one named, and runs each test file.\n"
+		"Builds every Test the manifest declares, or the one named, and runs each test file.\n"
 		"Pass '--' to forward arguments to the tests. Exits 1 when a test fails and 2 when the\n"
 		"tests cannot be built.",
 	.action = cmd_test,
