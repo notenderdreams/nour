@@ -12,6 +12,9 @@
 // The tools a build runs besides the compiler.
 #define BUILD_TOOLS "mkdir", "rm"
 
+// What a compiler driver runs itself: GCC, which `clang=cc` is on Linux, finds them on PATH.
+#define DRIVER_TOOLS "as", "ld"
+
 // An app with no compiler named anywhere, so the host's builds it.
 static void write_plain_app(const char *dir)
 {
@@ -29,7 +32,7 @@ TEST(CliHostCc, a_path_with_only_clang_builds)
 	write_plain_app(td.path);
 	arena_scratch(a, 1024);
 	const char *bin = rnstr_path(&a, td.path, "bin", NULL);
-	tool_dir(bin, (const char *[]){BUILD_TOOLS, "clang=cc", NULL});
+	tool_dir(bin, (const char *[]){BUILD_TOOLS, DRIVER_TOOLS, "clang=cc", NULL});
 
 	CliOutput out;
 	ASSERT_TRUE(run_cli_env(td.path, "PATH", bin, "build", &out));
