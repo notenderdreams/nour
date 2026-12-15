@@ -37,6 +37,35 @@ Executable json_demo = {
 	.deps = { &cjson_lib },
 };
 
+// zlib: built by its own CMake project, then linked as a prebuilt static library.
+Git zlib = github("madler/zlib", "v1.3.1");
+
+Library zlib_lib = cmake(zlib, "z",
+	.options = { "-DZLIB_BUILD_EXAMPLES=OFF" },
+);
+
+Executable zlib_demo = {
+	.root = "src/zlib_demo.c",
+	.deps = { &zlib_lib },
+};
+
+// glfw: a bigger CMake project; its macOS frameworks are not in its install, so they go here.
+Git glfw = github("glfw/glfw", "3.4");
+
+Library glfw_lib = cmake(glfw, "glfw3",
+	.options = {
+		"-DGLFW_BUILD_EXAMPLES=OFF",
+		"-DGLFW_BUILD_TESTS=OFF",
+		"-DGLFW_BUILD_DOCS=OFF",
+	},
+	.ldflags = { "-framework Cocoa", "-framework IOKit", "-framework CoreFoundation" },
+);
+
+Executable glfw_demo = {
+	.root = "src/glfw_demo.c",
+	.deps = { &glfw_lib },
+};
+
 Executable sandbox_app = {
 	.root   = "src/main.c",
 	.deps   = { &mathlib, &nstr_util },
@@ -57,6 +86,6 @@ Test edge = {
 
 Project SandboxProject = {
 	.version = "0.1.0",
-	.targets = { &geolib, &mathlib, &nstr_util, &sandbox_app, &cjson_lib, &json_demo },
+	.targets = { &geolib, &mathlib, &nstr_util, &sandbox_app, &cjson_lib, &json_demo, &zlib_lib, &zlib_demo, &glfw_lib, &glfw_demo },
 	.tests   = { &unit, &edge },
 };

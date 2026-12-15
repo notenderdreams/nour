@@ -1,0 +1,12 @@
+Git zlib = github("madler/zlib", "v1.3.1");
+Git glfw = github("glfw/glfw", "3.4");
+
+Library z = cmake(zlib, "z");
+
+Library glfw3 = cmake(glfw, "glfw3",
+	// examples and tests are not wanted
+	.options = { "-DGLFW_BUILD_EXAMPLES=OFF", "-DGLFW_BUILD_TESTS=OFF" },
+	.ldflags = { "-framework Cocoa" },
+);
+
+Project P = { .name = "cmake_deps", .version = "0.1.0", .targets = { &z, &glfw3 } };

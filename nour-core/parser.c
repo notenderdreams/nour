@@ -1230,6 +1230,194 @@ static bool open_array(Preprocessor *pp, const Source *src, char *line)
 	return true;
 }
 
+/* ─── cmake() ─── */
+
+/* `Library x = cmake(git, "file", .options = { ... }, .ldflags = { ... });` is a
+ * Library built from `git` by CMake. The preprocessor splits the call: `.options`
+ * go to the Recipe, which is declared just before the Library, and every other
+ * field stays on the Library. */
+
+// The value of `line`'s declaration when it is `Library x = cmake(`, else NULL.
+static const char *cmake_call_start(const char *line)
+{
+	StrView		start = sv_trim(sv_fromc(line));
+	const char *eq	  = strchr(line, '=');
+	if (!eq || !sv_starts(start, SV("Library "))) {
+		return NULL;
+	}
+	StrView value = sv_trim(sv_fromc(eq + 1));
+	return sv_starts(value, SV("cmake(")) ? value.data : NULL;
+}
+
+// `s` up to a `//` outside a string.
+static const char *strip_comment(Arena *a, const char *s)
+{
+	bool in_str = false;
+	for (const char *p = s; *p; ++p) {
+		if (in_str) {
+			if (*p == '\\' && p[1]) {
+				++p;
+			} else if (*p == '"') {
+				in_str = false;
+			}
+		} else if (*p == '"') {
+			in_str = true;
+		} else if (p[0] == '/' && p[1] == '/') {
+			return rnstr_sprintf(a, "%.*s", (int)(p - s), s);
+		}
+	}
+	return s;
+}
+
+// The `)` that closes the call opened at `open`, or NULL when the text ends first.
+static const char *call_close(const char *open)
+{
+	i32	 depth	= 0;
+	bool in_str = false;
+	for (const char *p = open; *p; ++p) {
+		if (in_str) {
+			if (*p == '\\' && p[1]) {
+				++p;
+			} else if (*p == '"') {
+				in_str = false;
+			}
+		} else if (*p == '"') {
+			in_str = true;
+		} else if (*p == '(') {
+			depth++;
+		} else if (*p == ')' && --depth == 0) {
+			return p;
+		}
+	}
+	return NULL;
+}
+
+/* A `cmake(` call that continues on later lines, joined into one, with the
+ * comments taken out. *extra counts the lines taken from `*cursor`. */
+static const char *join_cmake_call(Arena *a, const char *line, const char **cursor, u32 *extra)
+{
+	const char *value = cmake_call_start(line);
+	*extra			  = 0;
+	if (!value) {
+		return line;
+	}
+	const char *text = rnstr_sprintf(a, "%s", strip_comment(a, line));
+	while (!call_close(cmake_call_start(text) + 5)) {
+		const char *next = next_line(a, cursor);
+		if (!next) {
+			break;
+		}
+		(*extra)++;
+		StrView body = sv_trim(sv_fromc(strip_comment(a, next)));
+		text		 = rnstr_sprintf(a, "%s %.*s", text, (int)body.len, body.data);
+	}
+	return text;
+}
+
+// The arguments of the call opened at `open`, split on commas outside brackets.
+static usize split_call(Arena *a, const char *open, const char *close, StrView **out)
+{
+	usize		cap = 8, n = 0;
+	StrView	   *args   = arena_alloc(a, cap * sizeof(*args));
+	const char *field  = open + 1;
+	i32			depth  = 0;
+	bool		in_str = false;
+	for (const char *p = open + 1; p <= close; ++p) {
+		if (in_str) {
+			if (*p == '\\' && p[1]) {
+				++p;
+			} else if (*p == '"') {
+				in_str = false;
+			}
+			continue;
+		}
+		if (*p == '"') {
+			in_str = true;
+		} else if (*p == '(' || *p == '{') {
+			depth++;
+		} else if ((*p == ')' || *p == '}') && depth > 0) {
+			depth--;
+		} else if ((*p == ',' && depth == 0) || p == close) {
+			StrView arg = sv_trim(sv_new(field, (usize)(p - field)));
+			if (!sv_empty(arg)) {
+				if (n == cap) {
+					cap *= 2;
+					StrView *grown = arena_alloc(a, cap * sizeof(*grown));
+					memcpy(grown, args, n * sizeof(*grown));
+					args = grown;
+				}
+				args[n++] = arg;
+			}
+			field = p + 1;
+		}
+	}
+	*out = args;
+	return n;
+}
+
+/* Writes the Recipe of the `cmake(` call in `text` as a static, and the Library
+ * as `Library x = { ... };` for the rest of the preprocessor to work on. Returns
+ * false, leaving `text` to the compiler to complain about, when the call is not
+ * of the form `cmake(git, "file", ...)`. */
+static bool expand_cmake(Arena *a, const char *text, const char **recipe_c, const char **decl)
+{
+	const char *open  = cmake_call_start(text);
+	const char *close = open ? call_close(open + 5) : NULL;
+	if (!close) {
+		return false;
+	}
+	StrView *args;
+	usize	 n = split_call(a, open + 5, close, &args);
+	if (n < 2 || args[1].data[0] != '"') {
+		return false;
+	}
+
+	StrView name = sv_trim(sv_fromc(text));
+	name.data += strlen("Library ");
+	name.len -= strlen("Library ");
+	const char *eq	  = strchr(name.data, '=');
+	StrView		ident = sv_trim(sv_new(name.data, (usize)(eq - name.data)));
+
+	const char *options = "";
+	strbuf_open(a);
+	for (usize i = 2; i < n; ++i) {
+		if (sv_starts(args[i], SV(".options"))) {
+			const char *lb = memchr(args[i].data, '{', args[i].len);
+			const char *rb = args[i].data + args[i].len - 1;
+			while (rb > args[i].data && *rb != '}') {
+				rb--;
+			}
+			if (lb && *rb == '}' && rb > lb) {
+				StrView body = sv_trim(sv_new(lb + 1, (usize)(rb - lb - 1)));
+				options		 = rnstr_sprintf(
+					 a, ", .options = (const char*[]){ %.*s%sNULL }", (int)body.len, body.data,
+					 (sv_empty(body) || sv_ends(body, SV(","))) ? " " : ", "
+				 );
+			}
+		}
+	}
+	strbuf_finish(a);
+
+	*recipe_c = rnstr_sprintf(
+		a, "static Recipe nour_recipe_%.*s = { .tool = R_CMAKE, .lib = %.*s%s };\n", (int)ident.len,
+		ident.data, (int)args[1].len, args[1].data, options
+	);
+
+	strbuf_open(a);
+	strbuf_printf(
+		a, "Library %.*s = { .from = &%.*s, .recipe = &nour_recipe_%.*s", (int)ident.len,
+		ident.data, (int)args[0].len, args[0].data, (int)ident.len, ident.data
+	);
+	for (usize i = 2; i < n; ++i) {
+		if (!sv_starts(args[i], SV(".options"))) {
+			strbuf_printf(a, ", %.*s", (int)args[i].len, args[i].data);
+		}
+	}
+	strbuf_printf(a, " }%s", close + 1);
+	*decl = strbuf_finish(a);
+	return true;
+}
+
 static Result preprocess_text(Preprocessor *pp, const Source *src, const char *text);
 
 static Result read_included(Preprocessor *pp, const char *file, const char **out)
@@ -1379,6 +1567,15 @@ static Result preprocess_text(Preprocessor *pp, const Source *src, const char *t
 	for (const char *cursor = text, *raw; (raw = next_line(pp->a, &cursor));) {
 		++line_no;
 		// A one-line declaration becomes several lines, all mapped to this one.
+		u32 joined			 = 0;
+		raw					 = join_cmake_call(pp->a, raw, &cursor, &joined);
+		const char *recipe_c = NULL, *cmake_decl = NULL;
+		if (expand_cmake(pp->a, raw, &recipe_c, &cmake_decl)) {
+			emit_banner(pp, src);
+			map_line(pp, src, line_no);
+			emit(pp, recipe_c);
+			raw = cmake_decl;
+		}
 		const char *line_text = brace_call_line(pp->a, raw);
 		strbuf_open(pp->a);
 		append_normalized_line(pp->a, line_text);
@@ -1386,7 +1583,7 @@ static Result preprocess_text(Preprocessor *pp, const Source *src, const char *t
 		for (const char *rest = normalized, *line; (line = next_line(pp->a, &rest));) {
 			Try(preprocess_line(pp, src, (char *)line, line_no));
 		}
-		line_no = (u32)((i32)line_no + lines_shifted(pp, raw));
+		line_no = (u32)((i32)line_no + lines_shifted(pp, raw)) + joined;
 	}
 
 	if (pp->in_array) {

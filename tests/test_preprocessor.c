@@ -436,7 +436,7 @@ TEST(Preprocessor, include_nested_modules)
 	FILE *out_f = fopen(out_path, "r");
 	ASSERT_NOT_NULL(out_f);
 	defer(fclose, out_f);
-	char buf[8192];
+	char buf[32768];
 	usize n = fread(buf, 1, sizeof(buf) - 1, out_f);
 	buf[n] = '\0';
 
