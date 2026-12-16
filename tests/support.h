@@ -185,7 +185,9 @@ bool run_cli_pkg(const char *cwd, const char *pkg_config, const char *args, CliO
 /* A vcpkg stand-in on PATH: logs each call (its arguments, then VCPKG_ROOT) and writes the
  * install vcpkg writes, for a package whose module is `greet`: `<root>/arm64-osx/` with
  * include/greet.h, lib/libgreet.a (greet() returns 7) and lib/pkgconfig/greet.pc, plus
- * vcpkg's own `<root>/vcpkg/`. Fails with "boom" while NOUR_TEST_VCPKG_FAIL is set. */
+ * vcpkg's own `<root>/vcpkg/`. Fails with "boom" while NOUR_TEST_VCPKG_FAIL is set. While
+ * NOUR_TEST_VCPKG_MODULE is set, the module(s) it names, space apart, are written in place of
+ * `greet`, and none when it is empty. NOUR_TEST_VCPKG_LIBS replaces `-lgreet` in the module. */
 typedef struct {
 	char log[512];
 	char path[4096]; // a PATH to run with: the stand-in first, then the current one

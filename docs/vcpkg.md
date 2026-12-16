@@ -31,7 +31,10 @@ Project P = { .targets = { &png, &app } };
    binary cache is off, so nothing lands in your home directory. Build trees and
    packages are cleaned after each build; only `<key>/installed/` is kept.
 2. Nour asks pkg-config, using only that install's `.pc` files, for the module
-   named like the package. Its compile flags reach your compiles, and its link
+   that stands for the package: the one named like it, else the only module whose
+   name holds the package's or is held by it (`curl` installs `libcurl`, `libuv`
+   installs `libuv-static`, `freetype` installs `freetype2`, `libjpeg-turbo`
+   installs `libjpeg`). Name it with `.pc` when that is not one module. Its compile flags reach your compiles, and its link
    flags your link, with the package's own dependencies in the order its `.pc`
    files give: `libpng` links `libpng16.a` and `libz.a`. `PKG_CONFIG_PATH` and
    `PKG_CONFIG_SYSROOT_DIR` are ignored for this, so a library of yours cannot
@@ -44,7 +47,7 @@ Project P = { .targets = { &png, &app } };
 ## Fields
 
 - `.features`: optional parts of the package, as in `vcpkg install curl[ssl]`.
-- `.pc`: the pkg-config module, when it is not the package's name.
+- `.pc`: the pkg-config module, when Nour cannot tell which one stands for the package.
 - `.defines`, `.ldflags` and the like stay on the Library, as for `cmake()`.
 - `.sources`, `.mods`, `.includes`, `.import` and `.from` are errors: vcpkg decides
   what is installed.
@@ -53,7 +56,9 @@ Project P = { .targets = { &png, &app } };
 
 - `--toolchain` with a vcpkg Library stops the build. Cross builds are not done yet.
 - No version pinning: you get what your vcpkg offers.
-- A package with no `.pc` file fails, listing the modules that were installed.
+- A package that installs no `.pc` file at all (lua) is linked from its `include/` and
+  `lib/*.a` files: the first library is the Library's own, the rest are linked after it.
+  One that installs modules, none of which fits, fails and lists them.
 - Static libraries only.
 
 `nour gc` removes installs no build uses. `nour clean` removes them with `.nour/`.

@@ -476,11 +476,11 @@ static Result install_vcpkg(
 	);
 }
 
-// The names of the `.pc` files in `dirs`, comma separated.
-static const char *pc_modules(Arena *a, const char *const *dirs)
+// The names of the `.pc` files in `dirs`, without the extension; NULL-terminated.
+static const char **module_names(Arena *a, const char *const *dirs)
 {
-	strbuf_open(a);
-	bool any = false;
+	usize cap = 16, n = 0;
+	const char **found = arena_alloc(a, cap * sizeof(*found));
 	for (; *dirs; ++dirs) {
 		const char **names = NULL;
 		usize count = 0;
@@ -489,13 +489,51 @@ static const char *pc_modules(Arena *a, const char *const *dirs)
 		for (usize i = 0; r.ok && i < count; ++i) {
 			usize len = strlen(names[i]);
 			if (len > 3 && strcmp(names[i] + len - 3, ".pc") == 0) {
-				strbuf_printf(a, "%s%.*s", any ? ", " : "", (int)len - 3, names[i]);
-				any = true;
+				if (n + 1 == cap) {
+					const char **grown = arena_alloc(a, 2 * cap * sizeof(*grown));
+					memcpy(grown, found, n * sizeof(*grown));
+					found = grown;
+					cap *= 2;
+				}
+				found[n++] = rnstr_sprintf(a, "%.*s", (int)len - 3, names[i]);
 			}
 		}
 	}
+	found[n] = NULL;
+	return found;
+}
+
+// The module names, comma separated, for an error.
+static const char *pc_modules(Arena *a, const char *const *dirs)
+{
+	strbuf_open(a);
+	const char **names = module_names(a, dirs);
+	for (usize i = 0; names[i]; ++i) {
+		strbuf_printf(a, "%s%s", i ? ", " : "", names[i]);
+	}
 	const char *text = strbuf_finish(a);
-	return any ? text : "no modules";
+	return names[0] ? text : "no modules";
+}
+
+/* The module that stands for `package` when the manifest names none. A package is rarely
+ * named as its module is: libuv installs `libuv-static`, curl `libcurl`, freetype
+ * `freetype2`, libjpeg-turbo `libjpeg`. The exact name wins; else the only module whose name
+ * holds the package's or is held by it. NULL when that is not one module. */
+static const char *module_for(Arena *a, const char *const *dirs, const char *package)
+{
+	const char **names = module_names(a, dirs);
+	const char	*only = NULL;
+	usize like = 0;
+	for (usize i = 0; names[i]; ++i) {
+		if (strcmp(names[i], package) == 0) {
+			return names[i];
+		}
+		if (strstr(names[i], package) || strstr(package, names[i])) {
+			only = names[i];
+			like++;
+		}
+	}
+	return like == 1 ? only : NULL;
 }
 
 // What pkg-config says of `module` in the install's own `.pc` files, and nobody else's.
@@ -581,7 +619,7 @@ static void apply_module(Arena *a, const char *project_dir, Library *lib, const 
 		def[nd++] = lib->public_defines[i];
 	}
 
-	const char *own = NULL;
+	const char *own = NULL, *own_file = NULL;
 	for (usize i = 0; i < n; ++i) {
 		const char *w = words[i];
 		if (strncmp(w, "-I", 2) == 0 && w[2]) {
@@ -591,7 +629,9 @@ static void apply_module(Arena *a, const char *project_dir, Library *lib, const 
 		} else if (strncmp(w, "-L", 2) == 0 && w[2]) {
 			dirs[ndirs++] = w + 2;
 			ld[nl++] = w;
-		} else if (strncmp(w, "-l", 2) == 0 && w[2] && !own) {
+		} else if (strncmp(w, "-l:", 3) == 0 && w[3] && !own && !own_file) {
+			own_file = w + 3; // GNU's "this exact file", which other linkers do not know
+		} else if (strncmp(w, "-l", 2) == 0 && w[2] && !own && !own_file) {
 			own = w + 2;
 		} else if (strncmp(w, "-I", 2) != 0 && strncmp(w, "-D", 2) != 0) {
 			ld[nl++] = w;
@@ -603,8 +643,9 @@ static void apply_module(Arena *a, const char *project_dir, Library *lib, const 
 	lib->ldflags = ld;
 	lib->public_includes = inc;
 	lib->public_defines = def;
-	for (usize d = 0; own && d < ndirs && !lib->path; ++d) {
-		const char *file = rnstr_sprintf(a, "%s/lib%s.a", dirs[d], own);
+	for (usize d = 0; (own || own_file) && d < ndirs && !lib->path; ++d) {
+		const char *file = own_file ? rnstr_sprintf(a, "%s/%s", dirs[d], own_file) :
+									  rnstr_sprintf(a, "%s/lib%s.a", dirs[d], own);
 		if (fs_file_exists(file)) {
 			lib->path = project_relative(project_dir, file);
 		}
@@ -614,6 +655,52 @@ static void apply_module(Arena *a, const char *project_dir, Library *lib, const 
 		ld[nl++] = rnstr_sprintf(a, "-l%s", own);
 		ld[nl] = NULL;
 	}
+}
+
+/* A package that installs no `.pc` file at all (lua): its headers are `include/`, and its
+ * libraries the `lib*.a` files of `lib/`, the first being the Library's own. */
+static Result apply_files(Arena *a, const char *project_dir, Library *lib, const char *triplet_dir)
+{
+	const char	*lib_dir = rnstr_path(a, triplet_dir, "lib", NULL);
+	const char **names = NULL;
+	usize count = 0;
+	Result r = fs_list_dir(a, lib_dir, &names, &count);
+	result_free(&r);
+	const char **ld = arena_alloc(a, (count + 2 + count_words(lib->ldflags)) * sizeof(*ld));
+	usize nl = 0;
+	for (usize i = 0; lib->ldflags && lib->ldflags[i]; ++i) {
+		ld[nl++] = lib->ldflags[i];
+	}
+	bool any = false;
+	for (usize i = 0; r.ok && i < count; ++i) {
+		usize len = strlen(names[i]);
+		if (len < 6 || strncmp(names[i], "lib", 3) != 0 || strcmp(names[i] + len - 2, ".a") != 0) {
+			continue;
+		}
+		if (!lib->path) {
+			lib->path = project_relative(project_dir, rnstr_path(a, lib_dir, names[i], NULL));
+		} else {
+			if (!any) {
+				ld[nl++] = rnstr_sprintf(a, "-L%s", lib_dir);
+			}
+			ld[nl++] = rnstr_sprintf(a, "-l%.*s", (int)len - 5, names[i] + 3);
+		}
+		any = true;
+	}
+	ld[nl] = NULL;
+	lib->ldflags = ld;
+	if (!lib->path) {
+		return Err(ERR_RECIPE_NO_PC, lib->name, lib->recipe->lib, "no modules and no libraries");
+	}
+	const char **inc = arena_alloc(a, (count_words(lib->public_includes) + 2) * sizeof(*inc));
+	usize ni = 0;
+	for (usize i = 0; lib->public_includes && lib->public_includes[i]; ++i) {
+		inc[ni++] = lib->public_includes[i];
+	}
+	inc[ni++] = project_relative(project_dir, rnstr_path(a, triplet_dir, "include", NULL));
+	inc[ni] = NULL;
+	lib->public_includes = inc;
+	return Ok(NULL);
 }
 
 static Result resolve_vcpkg(Arena *a, const BuildEnv *env, const BuildEvents *events, Library *lib)
@@ -677,6 +764,20 @@ static Result resolve_vcpkg(Arena *a, const BuildEnv *env, const BuildEvents *ev
 	const char *module = lib->recipe->pc ? lib->recipe->pc : lib->recipe->lib;
 	if (!triplet_dir) {
 		return Err(ERR_RECIPE_NO_PC, lib->name, module, "no modules");
+	}
+	const char *dirs[] = {
+		rnstr_path(a, triplet_dir, "lib", "pkgconfig", NULL),
+		rnstr_path(a, triplet_dir, "share", "pkgconfig", NULL),
+		NULL,
+	};
+	if (!lib->recipe->pc) {
+		if (!module_names(a, dirs)[0]) {
+			Try(apply_files(a, env->project_dir, lib, triplet_dir));
+			lib->recipe->resolved = true;
+			return record_live(a, env, VCPKG_DIR, lib, key);
+		}
+		const char *chosen_module = module_for(a, dirs, lib->recipe->lib);
+		module = chosen_module ? chosen_module : module;
 	}
 	const char **words = NULL;
 	Try(read_module(

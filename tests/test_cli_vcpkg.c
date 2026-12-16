@@ -427,3 +427,91 @@ TEST(CliVcpkg, gc_removes_installs_no_build_uses_any_more)
 	ASSERT_EQ(out.exit_code, 0);
 	ASSERT_EQ(kept_installs(td.path), 1);
 }
+
+// Runs `build`, then the program, with the stand-in writing the modules `modules` names.
+static void run_with_modules(
+	const char *dir, const FakeVcpkg *v, const char *modules, const char *cmd, CliOutput *out
+) {
+	setenv("NOUR_TEST_VCPKG_MODULE", modules, 1);
+	bool ran = run_cli_env(dir, "PATH", v->path, cmd, out);
+	unsetenv("NOUR_TEST_VCPKG_MODULE");
+	ASSERT_TRUE(ran);
+}
+
+TEST(CliVcpkg, a_module_named_a_little_differently_is_found_without_naming_it)
+{
+	if (!have_pkg_config()) {
+		return;
+	}
+	// libuv installs `libuv-static`, libjpeg-turbo `libjpeg`, curl `libcurl`: all hold one name
+	// in the other, and are the only module that does.
+	static const char *const modules[] = {"greet-static", "libgreet", "greet2"};
+	for (usize i = 0; i < sizeof(modules) / sizeof(modules[0]); ++i) {
+		TMPDIR_AUTO(td);
+		LoggingCc w = logging_cc(td.path);
+		FakeVcpkg v = fake_vcpkg(td.path);
+		write_app(td.path, w.cc, "Library greet = vcpkg(\"greet\");");
+		CliOutput out;
+		run_with_modules(td.path, &v, modules[i], "run", &out);
+		ASSERT_EQ(out.exit_code, 0);
+		ASSERT_STR_CONTAINS(out.stdout_str, "greet=7");
+	}
+}
+
+TEST(CliVcpkg, an_ambiguous_module_is_an_error_listing_the_choices)
+{
+	if (!have_pkg_config()) {
+		return;
+	}
+	TMPDIR_AUTO(td);
+	LoggingCc w = logging_cc(td.path);
+	FakeVcpkg v = fake_vcpkg(td.path);
+	write_app(td.path, w.cc, "Library greet = vcpkg(\"greet\");");
+	CliOutput out;
+	run_with_modules(td.path, &v, "greet-static greet-shared", "build", &out);
+	ASSERT_NE(out.exit_code, 0);
+	ASSERT_STR_CONTAINS(out.stderr_str, "no pkg-config module 'greet'");
+	ASSERT_STR_CONTAINS(out.stderr_str, "greet-static");
+	ASSERT_STR_CONTAINS(out.stderr_str, "greet-shared");
+
+	// Naming one settles it.
+	write_app(td.path, w.cc, "Library greet = vcpkg(\"greet\", .pc = \"greet-shared\");");
+	run_with_modules(td.path, &v, "greet-static greet-shared", "run", &out);
+	ASSERT_EQ(out.exit_code, 0);
+	ASSERT_STR_CONTAINS(out.stdout_str, "greet=7");
+	ASSERT_EQ(fake_vcpkg_calls(&v), 1);
+}
+
+TEST(CliVcpkg, a_package_with_no_pc_file_links_from_its_lib_folder)
+{
+	if (!have_pkg_config()) {
+		return;
+	}
+	TMPDIR_AUTO(td);
+	LoggingCc w = logging_cc(td.path);
+	FakeVcpkg v = fake_vcpkg(td.path);
+	write_app(td.path, w.cc, "Library greet = vcpkg(\"greet\");");
+	CliOutput out;
+	run_with_modules(td.path, &v, "", "run", &out); // lua installs no .pc at all
+	ASSERT_EQ(out.exit_code, 0);
+	ASSERT_STR_CONTAINS(out.stdout_str, "greet=7");
+}
+
+TEST(CliVcpkg, a_module_asking_for_gnus_dash_l_colon_file_still_links)
+{
+	if (!have_pkg_config()) {
+		return;
+	}
+	TMPDIR_AUTO(td);
+	LoggingCc w = logging_cc(td.path);
+	FakeVcpkg v = fake_vcpkg(td.path);
+	write_app(td.path, w.cc, "Library greet = vcpkg(\"greet\");");
+	// vcpkg's libuv-static says `-l:libuv.a`, which macOS's linker does not read.
+	setenv("NOUR_TEST_VCPKG_LIBS", "-l:libgreet.a", 1);
+	CliOutput out;
+	bool ran = run_cli_env(td.path, "PATH", v.path, "run", &out);
+	unsetenv("NOUR_TEST_VCPKG_LIBS");
+	ASSERT_TRUE(ran);
+	ASSERT_EQ(out.exit_code, 0);
+	ASSERT_STR_CONTAINS(out.stdout_str, "greet=7");
+}
