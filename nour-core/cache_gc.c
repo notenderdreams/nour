@@ -287,3 +287,29 @@ Result cache_gc(const char *project_dir, usize *out_removed)
 	Try(gc_caches(&a, rnstr_path(&a, dot_nour, "cache", NULL), 2, out_removed));
 	return gc_cmake(&a, dot_nour, out_removed);
 }
+
+Result cache_cmake_installs_of(
+	Arena *a, const char *project_dir, const char *toolchain, const char ***out, usize *count
+) {
+	const char	*dir = rnstr_path(a, project_dir, CMAKE_DIR, NULL);
+	const char **names = NULL;
+	usize num = 0;
+	*out			   = NULL;
+	*count			   = 0;
+	if (!fs_dir_exists(dir)) {
+		return Ok(NULL);
+	}
+	Try(fs_list_dir(a, dir, &names, &num));
+	const char **found = arena_alloc(a, (num + 1) * sizeof(*found));
+	for (usize i = 0; i < num; ++i) {
+		const char *key_dir = rnstr_path(a, dir, names[i], NULL);
+		char *mark = NULL;
+		Result r = fs_read_file(a, rnstr_path(a, key_dir, TOOLCHAIN_MARK, NULL), &mark);
+		result_free(&r); // `live`, or an install from before the mark: not known to be anyone's
+		if (r.ok && strcmp(rnstr_sv_dup(a, sv_trim(sv_fromc(mark))), toolchain) == 0) {
+			found[(*count)++] = key_dir;
+		}
+	}
+	*out = found;
+	return Ok(NULL);
+}

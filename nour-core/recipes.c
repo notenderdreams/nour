@@ -374,6 +374,10 @@ static Result resolve_one(Arena *a, const BuildEnv *env, const BuildEvents *even
 			Try(fs_remove_dir(key_dir));
 		}
 		Try(fs_create_dir(key_dir));
+		// The key is a hash, so clean --toolchain learns whose install this is from here.
+		Try(fs_write_file(
+			rnstr_path(a, key_dir, TOOLCHAIN_MARK, NULL), env->toolchain ? env->toolchain : ""
+		));
 		f64 began = time_ms();
 		if (events && events->recipe_begin) {
 			events->recipe_begin(lib->name);

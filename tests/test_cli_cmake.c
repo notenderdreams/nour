@@ -269,6 +269,33 @@ TEST(CliCmake, a_toolchain_reaches_cmake_as_a_well_formed_file)
 	ASSERT_STR_CONTAINS(file, "set(CMAKE_C_FLAGS_INIT \"-DFROM_TOOLCHAIN -O1\")\n");
 }
 
+TEST(CliCmake, clean_toolchain_removes_that_toolchains_installs_only)
+{
+	if (!have_cmake()) {
+		return;
+	}
+	TMPDIR_AUTO(td);
+	LoggingCc w = logging_cc(td.path);
+	char url[700];
+	git_greet(td.path, GREET_CMAKELISTS, url, sizeof(url));
+	write_app(
+		td.path, w.cc, url,
+		"Toolchain host = { .cc = \"cc\" };\n"
+		"Library greet = cmake(greet_git, \"greet\");"
+	);
+
+	CliOutput out;
+	ASSERT_TRUE(run_cli(td.path, "build", &out));
+	ASSERT_EQ(out.exit_code, 0);
+	ASSERT_TRUE(run_cli(td.path, "build --toolchain host", &out));
+	ASSERT_EQ(out.exit_code, 0);
+	ASSERT_EQ(kept_builds(td.path), 2);
+
+	ASSERT_TRUE(run_cli(td.path, "clean --toolchain host", &out));
+	ASSERT_EQ(out.exit_code, 0);
+	ASSERT_EQ(kept_builds(td.path), 1);
+}
+
 TEST(CliCmake, gc_removes_installs_no_build_uses_any_more)
 {
 	if (!have_cmake()) {
