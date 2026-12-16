@@ -1,0 +1,27 @@
+[
+    {
+        "group": "Get started",
+        "pages": [
+            ["introduction", "Introduction"],
+            ["installation", "Installation"],
+            ["quick-start", "Quick start"]
+        ]
+    },
+    {
+        "group": "Guides",
+        "pages": [
+            ["testing", "Testing"],
+            ["git-dependencies", "Git dependencies"],
+            ["toolchains", "Toolchains"],
+            ["editors", "Editor support"]
+        ]
+    },
+    {
+        "group": "Reference",
+        "pages": [
+            ["manifest", "Manifest"],
+            ["cli", "CLI"],
+            ["incremental-rebuilds", "Incremental rebuilds"]
+        ]
+    }
+]
