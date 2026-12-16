@@ -613,7 +613,13 @@ FakeVcpkg fake_vcpkg(const char *dir)
 		"if [ -n \"$NOUR_TEST_VCPKG_FAIL\" ]; then echo boom; exit 1; fi\n"
 		"root=\n"
 		"for a in \"$@\"; do case $a in --x-install-root=*) root=${a#--x-install-root=};; esac; done\n"
-		"t=$root/arm64-osx\n"
+		// A Toolchain's build names its triplet; its overlay file goes in the log to be read.
+		"triplet=arm64-osx\n"
+		"for a in \"$@\"; do case $a in --triplet=*) triplet=${a#--triplet=};; esac; done\n"
+		"for a in \"$@\"; do case $a in\n"
+		"--overlay-triplets=*) cat \"${a#--overlay-triplets=}/$triplet.cmake\" >> \"%s\";;\n"
+		"esac; done\n"
+		"t=$root/$triplet\n"
 		"mkdir -p \"$t/include\" \"$t/lib/pkgconfig\" \"$root/vcpkg\"\n"
 		"echo 'int greet(void);' > \"$t/include/greet.h\"\n"
 		"echo 'int greet(void) { return 7; }' > \"$root/vcpkg/greet.c\"\n"
@@ -623,7 +629,7 @@ FakeVcpkg fake_vcpkg(const char *dir)
 		"printf 'prefix=${pcfiledir}/../..\\nName: greet\\nDescription: g\\nVersion: 1\\n"
 		"Libs: -L${prefix}/lib '\"${NOUR_TEST_VCPKG_LIBS:--lgreet}\"' -pthread\\nCflags: -I${prefix}/include\\n' > \"$t/lib/pkgconfig/$m.pc\"\n"
 		"done\n",
-		v.log, v.log
+		v.log, v.log, v.log
 	);
 	write_test_script(bin, "vcpkg", script);
 	return v;

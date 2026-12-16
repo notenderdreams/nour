@@ -195,7 +195,37 @@ TEST(CliVcpkg, a_missing_vcpkg_fails_naming_the_library)
 	ASSERT_STR_CONTAINS(out.stderr_str, "not on your PATH");
 }
 
-TEST(CliVcpkg, a_toolchain_stops_the_build_naming_the_library)
+// A Toolchain `x` for `target`, named by the compiler of the test, and the Library `greet`.
+static void write_cross_app(const char *dir, const char *cc, const char *target)
+{
+	arena_scratch(a, 1024);
+	write_app(
+		dir, cc,
+		rnstr_sprintf(
+			&a,
+			"Toolchain x = { .cc = \"%s\", .target = \"%s\" };\nLibrary greet = vcpkg(\"greet\");",
+			cc, target
+		)
+	);
+}
+
+// The triple of this machine, so a cross build that links can run here.
+static const char *host_target(void)
+{
+#if defined(__APPLE__)
+#if defined(__aarch64__) || defined(__arm64__)
+	return "arm64-apple-darwin";
+#else
+	return "x86_64-apple-darwin";
+#endif
+#elif defined(__aarch64__)
+	return "aarch64-linux-gnu";
+#else
+	return "x86_64-linux-gnu";
+#endif
+}
+
+TEST(CliVcpkg, a_toolchain_gives_vcpkg_a_triplet_and_the_build_still_links)
 {
 	if (!have_pkg_config()) {
 		return;
@@ -203,16 +233,142 @@ TEST(CliVcpkg, a_toolchain_stops_the_build_naming_the_library)
 	TMPDIR_AUTO(td);
 	LoggingCc w = logging_cc(td.path);
 	FakeVcpkg v = fake_vcpkg(td.path);
+	write_cross_app(td.path, w.cc, host_target());
+
+	CliOutput out;
+	ASSERT_TRUE(run_cli_env(td.path, "PATH", v.path, "run --toolchain x", &out));
+	ASSERT_EQ(out.exit_code, 0);
+	ASSERT_STR_CONTAINS(out.stdout_str, "greet=7");
+	arena_scratch(a, 1024);
+	const char *log = vcpkg_log(&a, &v);
+	ASSERT_STR_CONTAINS(log, "--triplet=nour");
+	ASSERT_STR_CONTAINS(log, "--overlay-triplets=");
+	ASSERT_STR_CONTAINS(log, "VCPKG_CHAINLOAD_TOOLCHAIN_FILE");
+	ASSERT_STR_CONTAINS(log, "VCPKG_LIBRARY_LINKAGE static");
+}
+
+TEST(CliVcpkg, without_a_toolchain_vcpkg_picks_its_own_triplet)
+{
+	if (!have_pkg_config()) {
+		return;
+	}
+	TMPDIR_AUTO(td);
+	LoggingCc w = logging_cc(td.path);
+	FakeVcpkg v = fake_vcpkg(td.path);
+	write_cross_app(td.path, w.cc, host_target());
+
+	CliOutput out;
+	ASSERT_TRUE(run_cli_env(td.path, "PATH", v.path, "build", &out));
+	ASSERT_EQ(out.exit_code, 0);
+	arena_scratch(a, 1024);
+	ASSERT_NULL(strstr(vcpkg_log(&a, &v), "--triplet"));
+	ASSERT_NULL(strstr(vcpkg_log(&a, &v), "--overlay-triplets"));
+}
+
+TEST(CliVcpkg, the_triplet_names_the_targets_cpu_and_system)
+{
+	if (!have_pkg_config()) {
+		return;
+	}
+	static const struct {
+		const char *target, *arch, *system, *extra;
+	} cases[] = {
+		{"aarch64-linux-gnu", "arm64", "Linux", NULL},
+		{"x86_64-apple-darwin", "x64", "Darwin", "VCPKG_OSX_ARCHITECTURES x86_64"},
+		{"arm64-apple-darwin", "arm64", "Darwin", "VCPKG_OSX_ARCHITECTURES arm64"},
+		{"x86_64-w64-mingw32", "x64", "MinGW", NULL},
+		{"riscv64-linux-gnu", "riscv64", "Linux", NULL},
+		{"i686-linux-gnu", "x86", "Linux", NULL},
+	};
+	for (usize i = 0; i < sizeof(cases) / sizeof(cases[0]); ++i) {
+		TMPDIR_AUTO(td);
+		LoggingCc w = logging_cc(td.path);
+		FakeVcpkg v = fake_vcpkg(td.path);
+		write_cross_app(td.path, w.cc, cases[i].target);
+
+		// It may fail to link for another machine: only what vcpkg was given is read here.
+		CliOutput out;
+		ASSERT_TRUE(run_cli_env(td.path, "PATH", v.path, "build --toolchain x", &out));
+		arena_scratch(a, 1024);
+		const char *log = vcpkg_log(&a, &v);
+		ASSERT_STR_CONTAINS(log, rnstr_sprintf(&a, "VCPKG_TARGET_ARCHITECTURE %s)", cases[i].arch));
+		ASSERT_STR_CONTAINS(log, rnstr_sprintf(&a, "VCPKG_CMAKE_SYSTEM_NAME %s)", cases[i].system));
+		if (cases[i].extra) {
+			ASSERT_STR_CONTAINS(log, cases[i].extra);
+		}
+	}
+}
+
+TEST(CliVcpkg, a_target_vcpkg_has_no_triplet_for_stops_the_build_naming_the_library)
+{
+	if (!have_pkg_config()) {
+		return;
+	}
+	static const char *const targets[] = {"arm-none-eabi", "wasm32-unknown-emscripten"};
+	for (usize i = 0; i < sizeof(targets) / sizeof(targets[0]); ++i) {
+		TMPDIR_AUTO(td);
+		LoggingCc w = logging_cc(td.path);
+		FakeVcpkg v = fake_vcpkg(td.path);
+		write_cross_app(td.path, w.cc, targets[i]);
+
+		CliOutput out;
+		ASSERT_TRUE(run_cli_env(td.path, "PATH", v.path, "build --toolchain x", &out));
+		ASSERT_NE(out.exit_code, 0);
+		ASSERT_STR_CONTAINS(out.stderr_str, "Library 'greet'");
+		ASSERT_STR_CONTAINS(out.stderr_str, "no triplet");
+		ASSERT_STR_CONTAINS(out.stderr_str, targets[i]);
+		ASSERT_EQ(fake_vcpkg_calls(&v), 0);
+	}
+}
+
+TEST(CliVcpkg, a_toolchain_without_a_target_has_no_triplet_either)
+{
+	if (!have_pkg_config()) {
+		return;
+	}
+	TMPDIR_AUTO(td);
+	LoggingCc w = logging_cc(td.path);
+	FakeVcpkg v = fake_vcpkg(td.path);
+	write_app(td.path, w.cc, "Toolchain x = { .cc = \"cc\" };\nLibrary greet = vcpkg(\"greet\");");
+
+	CliOutput out;
+	ASSERT_TRUE(run_cli_env(td.path, "PATH", v.path, "build --toolchain x", &out));
+	ASSERT_NE(out.exit_code, 0);
+	ASSERT_STR_CONTAINS(out.stderr_str, "no triplet for the Toolchain's target '(none)'");
+	ASSERT_EQ(fake_vcpkg_calls(&v), 0);
+}
+
+TEST(CliVcpkg, each_toolchain_installs_once_and_clean_toolchain_removes_only_its_own)
+{
+	if (!have_pkg_config()) {
+		return;
+	}
+	TMPDIR_AUTO(td);
+	LoggingCc w = logging_cc(td.path);
+	FakeVcpkg v = fake_vcpkg(td.path);
+	arena_scratch(a, 2048);
 	write_app(
-		td.path, w.cc, "Toolchain host = { .cc = \"cc\" };\nLibrary greet = vcpkg(\"greet\");"
+		td.path, w.cc,
+		rnstr_sprintf(
+			&a,
+			"Toolchain x = { .cc = \"%s\", .target = \"%s\" };\n"
+			"Toolchain y = { .cc = \"%s\", .target = \"%s\", .cflags = { \"-O1\" } };\n"
+			"Library greet = vcpkg(\"greet\");",
+			w.cc, host_target(), w.cc, host_target()
+		)
 	);
 
 	CliOutput out;
-	ASSERT_TRUE(run_cli_env(td.path, "PATH", v.path, "build --toolchain host", &out));
-	ASSERT_NE(out.exit_code, 0);
-	ASSERT_STR_CONTAINS(out.stderr_str, "Library 'greet'");
-	ASSERT_STR_CONTAINS(out.stderr_str, "cannot be built for a Toolchain");
-	ASSERT_EQ(fake_vcpkg_calls(&v), 0);
+	ASSERT_TRUE(run_cli_env(td.path, "PATH", v.path, "build", &out));
+	ASSERT_TRUE(run_cli_env(td.path, "PATH", v.path, "build --toolchain x", &out));
+	ASSERT_TRUE(run_cli_env(td.path, "PATH", v.path, "build --toolchain x", &out));
+	ASSERT_TRUE(run_cli_env(td.path, "PATH", v.path, "build --toolchain y", &out));
+	ASSERT_EQ(fake_vcpkg_calls(&v), 3); // none, x and y; the second x reuses its install
+	ASSERT_EQ(kept_installs(td.path), 3);
+
+	ASSERT_TRUE(run_cli_env(td.path, "PATH", v.path, "clean --toolchain x", &out));
+	ASSERT_EQ(out.exit_code, 0);
+	ASSERT_EQ(kept_installs(td.path), 2);
 }
 
 TEST(CliVcpkg, a_vcpkg_library_with_its_own_sources_is_an_error)

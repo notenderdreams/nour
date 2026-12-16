@@ -54,7 +54,9 @@ Project P = { .targets = { &png, &app } };
 
 ## Limits
 
-- `--toolchain` with a vcpkg Library stops the build. Cross builds are not done yet.
+- A Toolchain needs a `.target` vcpkg has a triplet for: Linux, macOS or Windows (MinGW) on
+  x86, x64, arm, arm64, riscv32, riscv64, ppc64le or s390x. Bare metal, Android, iOS and
+  WebAssembly stop the build, naming the Library and the target.
 - No version pinning: you get what your vcpkg offers.
 - A package that installs no `.pc` file at all (lua) is linked from its `include/` and
   `lib/*.a` files: the first library is the Library's own, the rest are linked after it.
@@ -62,3 +64,25 @@ Project P = { .targets = { &png, &app } };
 - Static libraries only.
 
 `nour gc` removes installs no build uses. `nour clean` removes them with `.nour/`.
+
+## Building for another machine
+
+`nour build --toolchain intel` builds a vcpkg Library for that Toolchain:
+
+```c
+Toolchain intel = { .cc = "clang", .target = "x86_64-apple-darwin" };
+Library png = vcpkg("libpng");
+```
+
+Nour writes a triplet for the target into the install's folder, `.nour/vcpkg/<key>/triplets/nour.cmake`,
+and gives it to vcpkg with `--overlay-triplets` and `--triplet=nour`:
+
+- The CPU comes from `.target`, the system from what Nour already works out for the Toolchain.
+- The Toolchain's compiler, archiver, sysroot and flags reach vcpkg's build through the same CMake toolchain
+  file `cmake()` uses, as `VCPKG_CHAINLOAD_TOOLCHAIN_FILE`.
+- Libraries are static, as without a Toolchain.
+- Each Toolchain has its own install, so a native build and a cross build do not touch each other.
+  `nour clean --toolchain intel` removes that Toolchain's `cmake()` and `vcpkg()` installs.
+
+Checked on an arm64 Mac with `x86_64-apple-darwin`: libpng and its program are x86_64 (`lipo -info`),
+and the program runs under Rosetta. A Linux or Windows target needs its sysroot and linker, as in `toolchains.md`.

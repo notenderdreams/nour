@@ -289,28 +289,46 @@ Result cache_gc(const char *project_dir, usize *out_removed)
 	return gc_installs(&a, dot_nour, "vcpkg", out_removed);
 }
 
-Result cache_cmake_installs_of(
-	Arena *a, const char *project_dir, const char *toolchain, const char ***out, usize *count
+// Appends the installs in `dir` that `toolchain` built; `*cap` is what `*found` has room for.
+static Result installs_in(
+	Arena *a, const char *dir, const char *toolchain, const char ***found, usize *count, usize *cap
 ) {
-	const char	*dir = rnstr_path(a, project_dir, CMAKE_DIR, NULL);
-	const char **names = NULL;
-	usize num = 0;
-	*out			   = NULL;
-	*count			   = 0;
 	if (!fs_dir_exists(dir)) {
 		return Ok(NULL);
 	}
+	const char **names = NULL;
+	usize num = 0;
 	Try(fs_list_dir(a, dir, &names, &num));
-	const char **found = arena_alloc(a, (num + 1) * sizeof(*found));
 	for (usize i = 0; i < num; ++i) {
 		const char *key_dir = rnstr_path(a, dir, names[i], NULL);
 		char *mark = NULL;
 		Result r = fs_read_file(a, rnstr_path(a, key_dir, TOOLCHAIN_MARK, NULL), &mark);
 		result_free(&r); // `live`, or an install from before the mark: not known to be anyone's
 		if (r.ok && strcmp(rnstr_sv_dup(a, sv_trim(sv_fromc(mark))), toolchain) == 0) {
-			found[(*count)++] = key_dir;
+			if (*count == *cap) {
+				const char **grown = arena_alloc(a, 2 * *cap * sizeof(*grown));
+				memcpy(grown, *found, *count * sizeof(*grown));
+				*found = grown;
+				*cap *= 2;
+			}
+			(*found)[(*count)++] = key_dir;
 		}
 	}
+	return Ok(NULL);
+}
+
+Result cache_installs_of(
+	Arena *a, const char *project_dir, const char *toolchain, const char ***out, usize *count
+) {
+	usize cap = 16;
+	const char **found = arena_alloc(a, cap * sizeof(*found));
+	*count			   = 0;
+	Try(
+		installs_in(a, rnstr_path(a, project_dir, CMAKE_DIR, NULL), toolchain, &found, count, &cap)
+	);
+	Try(
+		installs_in(a, rnstr_path(a, project_dir, VCPKG_DIR, NULL), toolchain, &found, count, &cap)
+	);
 	*out = found;
 	return Ok(NULL);
 }

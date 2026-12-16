@@ -133,8 +133,8 @@ Result cache_gc(const char *project_dir, usize *out_removed);
 // Whether `name` in the cache is a profile of this machine's builds, not a toolchain.
 bool cache_is_profile(const char *project_dir, const char *name);
 
-/* The installs `toolchain` built, as paths under `project_dir`. An install made before
- * Nour recorded its Toolchain is not listed. */
-Result cache_cmake_installs_of(
+/* The cmake() and vcpkg() installs `toolchain` built, as paths under `project_dir`. An
+ * install made before Nour recorded its Toolchain is not listed. */
+Result cache_installs_of(
 	Arena *a, const char *project_dir, const char *toolchain, const char ***out, usize *count
 );

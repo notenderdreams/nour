@@ -53,6 +53,26 @@ static const char *checked_out(Arena *a, const char *dir, const Git *g)
 	return sv_empty(sv) || sv_starts(sv, SV("ref:")) ? g->rev : rnstr_sv_dup(a, sv);
 }
 
+// What a Toolchain changes about a build, for a cache key.
+static void feed_toolchain(Hasher *h, const BuildEnv *env)
+{
+	hasher_feed_str(h, "toolchain", env->toolchain ? env->toolchain : "");
+	if (!env->tc) {
+		return;
+	}
+	const Toolchain *t = env->tc;
+	hasher_feed_str(h, "tc.cc", t->cc ? t->cc : "");
+	hasher_feed_str(h, "tc.ar", t->ar ? t->ar : "");
+	hasher_feed_str(h, "tc.target", t->target ? t->target : "");
+	hasher_feed_str(h, "tc.sysroot", t->sysroot ? t->sysroot : "");
+	for (const char **f = t->cflags; f && *f; ++f) {
+		hasher_feed_str(h, "tc.cflag", *f);
+	}
+	for (const char **f = t->ldflags; f && *f; ++f) {
+		hasher_feed_str(h, "tc.ldflag", *f);
+	}
+}
+
 static const char *cache_key(Arena *a, const BuildEnv *env, const Library *lib, const char *commit)
 {
 	Hasher h;
@@ -66,20 +86,7 @@ static const char *cache_key(Arena *a, const BuildEnv *env, const Library *lib, 
 	hasher_feed_str(&h, "profile", env->profile);
 	hasher_feed_str(&h, "cc", env->cc);
 	hasher_feed_str(&h, "compiler", env->compiler_id);
-	hasher_feed_str(&h, "toolchain", env->toolchain ? env->toolchain : "");
-	if (env->tc) {
-		const Toolchain *t = env->tc;
-		hasher_feed_str(&h, "tc.cc", t->cc ? t->cc : "");
-		hasher_feed_str(&h, "tc.ar", t->ar ? t->ar : "");
-		hasher_feed_str(&h, "tc.target", t->target ? t->target : "");
-		hasher_feed_str(&h, "tc.sysroot", t->sysroot ? t->sysroot : "");
-		for (const char **f = t->cflags; f && *f; ++f) {
-			hasher_feed_str(&h, "tc.cflag", *f);
-		}
-		for (const char **f = t->ldflags; f && *f; ++f) {
-			hasher_feed_str(&h, "tc.ldflag", *f);
-		}
-	}
+	feed_toolchain(&h, env);
 	return hasher_hex(a, &h);
 }
 
@@ -407,9 +414,9 @@ static const char *vcpkg_checkout(Arena *a, const char *root)
 }
 
 /* What decides what vcpkg installs: the package, its features, and the vcpkg it runs, by
- * checkout and by the triplet it will pick. The profile and compiler never reach vcpkg, so
- * they are not here. */
-static const char *vcpkg_key(Arena *a, const Library *lib, const char *root)
+ * checkout and by the triplet it will pick, which a Toolchain decides. The profile and
+ * compiler never reach vcpkg, so they are not here. */
+static const char *vcpkg_key(Arena *a, const BuildEnv *env, const Library *lib, const char *root)
 {
 	Hasher h;
 	hasher_init(&h);
@@ -422,6 +429,7 @@ static const char *vcpkg_key(Arena *a, const Library *lib, const char *root)
 	hasher_feed_str(&h, "checkout", vcpkg_checkout(a, root));
 	hasher_feed_str(&h, "triplet", triplet ? triplet : "");
 	hasher_feed_str(&h, "host", host_name());
+	feed_toolchain(&h, env);
 	return hasher_hex(a, &h);
 }
 
@@ -437,11 +445,73 @@ static const char *vcpkg_root(Arena *a, const char *program)
 	return slash ? rnstr_sprintf(a, "%.*s", (int)(slash - real), real) : ".";
 }
 
+// vcpkg's name for the CPU in a target triple, or NULL for one it has none for.
+static const char *vcpkg_arch(const char *target)
+{
+	static const struct {
+		const char *prefix, *arch;
+	} cpus[] = {
+		{"x86_64", "x64"},
+		{"amd64", "x64"},
+		{"aarch64", "arm64"},
+		{"arm64", "arm64"},
+		{"i386", "x86"},
+		{"i486", "x86"},
+		{"i586", "x86"},
+		{"i686", "x86"},
+		{"riscv64", "riscv64"},
+		{"riscv32", "riscv32"},
+		{"powerpc64le", "ppc64le"},
+		{"ppc64le", "ppc64le"},
+		{"s390x", "s390x"},
+		{"arm", "arm"},
+	};
+	usize len = strcspn(target, "-");
+	for (usize i = 0; i < sizeof(cpus) / sizeof(cpus[0]); ++i) {
+		if (strlen(cpus[i].prefix) == len && strncmp(target, cpus[i].prefix, len) == 0) {
+			return cpus[i].arch;
+		}
+	}
+	return NULL;
+}
+
+/* The triplet vcpkg builds a Toolchain's machine with: a file of its own in `key_dir`, which
+ * chainloads the CMake toolchain file Nour writes for cmake(). Static libraries only. */
+static Result write_triplet(Arena *a, const BuildEnv *env, const Library *lib, const char *key_dir)
+{
+	const Toolchain *t = env->tc;
+	const char *arch = t->target ? vcpkg_arch(t->target) : NULL;
+	const char *sys = env->os == OS_LINUX	  ? "Linux" :
+							env->os == OS_MACOS	  ? "Darwin" :
+							env->os == OS_WINDOWS ? "MinGW" :
+													NULL;
+	if (!arch || !sys) {
+		return Err(ERR_RECIPE_VCPKG_TOOLCHAIN, lib->name, t->target ? t->target : "(none)");
+	}
+	const char *file = rnstr_path(a, key_dir, "toolchain.cmake", NULL);
+	Try(write_toolchain_file(a, env, file));
+	strbuf_open(a);
+	strbuf_printf(a, "set(VCPKG_TARGET_ARCHITECTURE %s)\n", arch);
+	strbuf_printf(a, "set(VCPKG_CRT_LINKAGE dynamic)\nset(VCPKG_LIBRARY_LINKAGE static)\n");
+	strbuf_printf(a, "set(VCPKG_CMAKE_SYSTEM_NAME %s)\n", sys);
+	if (env->os == OS_MACOS) {
+		strbuf_printf(
+			a, "set(VCPKG_OSX_ARCHITECTURES %s)\n", strcmp(arch, "x64") == 0 ? "x86_64" : arch
+		);
+	}
+	strbuf_printf(a, "set(VCPKG_CHAINLOAD_TOOLCHAIN_FILE \"%s\")\n", file);
+	const char *text = strbuf_finish(a);
+	const char *dir = rnstr_path(a, key_dir, "triplets", NULL);
+	Try(fs_create_dir(dir));
+	return fs_write_file(rnstr_path(a, dir, "nour.cmake", NULL), text);
+}
+
 // Installs the package and what it needs into `key_dir`, and nowhere else.
 static Result install_vcpkg(
-	Arena *a, const BuildEvents *events, const Library *lib, const char *program,
-	const char *project_dir, const char *key_dir
+	Arena *a, const BuildEnv *build, const BuildEvents *events, const Library *lib,
+	const char *program, const char *key_dir
 ) {
+	const char *project_dir = build->project_dir;
 	const Recipe *rec = lib->recipe;
 	strbuf_open(a);
 	strbuf_printf(a, "%s", rec->lib);
@@ -456,7 +526,7 @@ static Result install_vcpkg(
 	// Its tools (CMake, Ninja) are downloaded here, hundreds of MB: one folder for every key.
 	const char *downloads = rnstr_path(a, project_dir, VCPKG_DIR, "downloads", NULL);
 	Try(fs_create_dir(downloads));
-	const char *argv[] = {
+	const char *argv[16] = {
 		program,
 		"install",
 		spec,
@@ -468,8 +538,14 @@ static Result install_vcpkg(
 		rnstr_sprintf(a, "--downloads-root=%s", downloads),
 		"--binarysource=clear", // the default cache is in the home directory
 		"--disable-metrics",
-		NULL,
 	};
+	usize n = 11;
+	if (build->tc) {
+		Try(write_triplet(a, build, lib, key_dir));
+		argv[n++] = rnstr_sprintf(a, "--overlay-triplets=%s/triplets", key_dir);
+		argv[n++] = "--triplet=nour";
+	}
+	argv[n] = NULL;
 	const char *env[] = {rnstr_sprintf(a, "VCPKG_ROOT=%s", vcpkg_root(a, program)), NULL};
 	return run_step(
 		a, events, rec, lib->name, "install", argv, env, rnstr_path(a, key_dir, "log", NULL)
@@ -709,9 +785,6 @@ static Result resolve_vcpkg(Arena *a, const BuildEnv *env, const BuildEvents *ev
 	if (lib->recipe->resolved) {
 		return Ok(NULL);
 	}
-	if (env->toolchain && env->toolchain[0]) {
-		return Err(ERR_RECIPE_VCPKG_TOOLCHAIN, lib->name);
-	}
 	const char *program = fs_find_program(a, "vcpkg");
 	if (!program) {
 		return Err(ERR_RECIPE_NO_VCPKG, lib->name);
@@ -725,7 +798,7 @@ static Result resolve_vcpkg(Arena *a, const BuildEnv *env, const BuildEvents *ev
 	command[0] = pkg_config;
 
 	const char *root = vcpkg_root(a, program);
-	const char *key = vcpkg_key(a, lib, root);
+	const char *key = vcpkg_key(a, env, lib, root);
 	const char *key_dir = rnstr_path(a, env->project_dir, VCPKG_DIR, key, NULL);
 	const char *done = rnstr_path(a, key_dir, "done", NULL);
 	if (!fs_file_exists(done)) {
@@ -734,12 +807,14 @@ static Result resolve_vcpkg(Arena *a, const BuildEnv *env, const BuildEvents *ev
 			Try(fs_remove_dir(key_dir));
 		}
 		Try(fs_create_dir(key_dir));
-		Try(fs_write_file(rnstr_path(a, key_dir, TOOLCHAIN_MARK, NULL), ""));
+		Try(fs_write_file(
+			rnstr_path(a, key_dir, TOOLCHAIN_MARK, NULL), env->toolchain ? env->toolchain : ""
+		));
 		f64 began = time_ms();
 		if (events && events->recipe_begin) {
 			events->recipe_begin(lib->name, "vcpkg");
 		}
-		Result built = install_vcpkg(a, events, lib, program, env->project_dir, key_dir);
+		Result built = install_vcpkg(a, env, events, lib, program, key_dir);
 		if (events && events->recipe_end) {
 			events->recipe_end(lib->name, built.ok, time_ms() - began);
 		}

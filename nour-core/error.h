@@ -325,7 +325,8 @@ __attribute__((unused)) static const char *const messages[] = {
 	[ERR_RECIPE_NO_PC] =
 		"Library '%s': vcpkg installed no pkg-config module '%s'; the install holds: %s",
 	[ERR_RECIPE_VCPKG_TOOLCHAIN] =
-		"Library '%s': a vcpkg() Library cannot be built for a Toolchain yet",
+		"Library '%s': vcpkg has no triplet for the Toolchain's target '%s'; it builds for Linux, "
+		"macOS and Windows on x86, x64, arm, arm64, riscv32, riscv64, ppc64le and s390x",
 };
 
 #define error_messages messages

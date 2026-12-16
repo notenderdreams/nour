@@ -944,7 +944,7 @@ Result cmd_clean(Context *ctx)
 		}
 		const char **installs = NULL;
 		usize num_installs = 0;
-		Try(cache_cmake_installs_of(&a, project_dir, toolchain, &installs, &num_installs));
+		Try(cache_installs_of(&a, project_dir, toolchain, &installs, &num_installs));
 		for (usize i = 0; i < num_installs; ++i) {
 			remove_counted(installs[i], &cleaned);
 		}
