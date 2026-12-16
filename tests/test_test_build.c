@@ -160,7 +160,7 @@ TEST(TestBuild, named_test_and_errors)
 	Project bare = {.name = "Bare", .targets = (void *[]){&vec, NULL}};
 	r = build_tests(&bare, td.path, NULL, "debug", &a, &bins);
 	ASSERT_FALSE(r.ok);
-	ASSERT_STR_CONTAINS(r.error, "declares no tests");
+	ASSERT_STR_CONTAINS(r.error, "has no tests");
 	result_free(&r);
 
 	// Two files that would link to the same binary name.

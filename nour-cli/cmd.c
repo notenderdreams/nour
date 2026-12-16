@@ -210,6 +210,13 @@ static Result scaffold_project(const char *name, const char *base_dir)
 	Try(scaffold_file(nour_file, rnstr_sprintf(&a, MANIFEST_TEMPLATE, name, name, name), &kept));
 	Try(scaffold_file(main_file, rnstr_sprintf(&a, MAIN_TEMPLATE, name), &kept));
 	Try(scaffold_file(gitignore_file, GITIGNORE_TEMPLATE, &kept));
+	// A project with its own tests keeps them as they are.
+	const char *tests_dir = rnstr_sprintf(&a, "%s/tests", base_dir);
+	if (!fs_dir_exists(tests_dir)) {
+		Try(fs_create_dir(tests_dir));
+		bool unused = false;
+		Try(scaffold_file(rnstr_path(&a, tests_dir, "example.c", NULL), TEST_TEMPLATE, &unused));
+	}
 	if (kept) {
 		char *ignored = NULL;
 		Try(fs_read_file(&a, gitignore_file, &ignored));
@@ -436,7 +443,7 @@ static Result execute_project_build(
 	const char *so_path = NULL;
 	Try(prepare_manifest(a, project_dir, &so_path));
 
-	Project *proj = Unwrap(load_manifest(so_path));
+	Project *proj = Unwrap(load_project(so_path, project_dir));
 	defer(unload_manifest);
 	Try(check_actions(cli, proj));
 	if (out_bin) {
@@ -680,7 +687,7 @@ Result cmd_test(Context *ctx)
 	ctx->exit_code = 2;
 	const char *so_path = NULL;
 	Try(prepare_manifest(&a, project_dir, &so_path));
-	Project *proj = Unwrap(load_manifest(so_path));
+	Project *proj = Unwrap(load_project(so_path, project_dir));
 	defer(unload_manifest);
 	Try(check_actions(ctx->cli, proj));
 	Try(build_check_runnable(proj));
@@ -738,7 +745,7 @@ Result cmd_actions(Context *ctx)
 	arena_scratch(a, 4096);
 	const char *so_path = NULL;
 	Try(prepare_manifest(&a, project_dir, &so_path));
-	Project *proj = Unwrap(load_manifest(so_path));
+	Project *proj = Unwrap(load_project(so_path, project_dir));
 	defer(unload_manifest);
 	Try(check_actions(ctx->cli, proj));
 
@@ -780,7 +787,7 @@ Result cmd_update(Context *ctx)
 	arena_scratch(a, 4096);
 	const char *so_path = NULL;
 	Try(prepare_manifest(&a, project_dir, &so_path));
-	Project *proj = Unwrap(load_manifest(so_path));
+	Project *proj = Unwrap(load_project(so_path, project_dir));
 	defer(unload_manifest);
 	if (!name && (!proj->gits || !proj->gits[0])) {
 		ui_info("No Gits declared");
@@ -808,7 +815,7 @@ Result cmd_add(Context *ctx)
 	arena_scratch(a, 4096);
 	const char *so_path = NULL;
 	Try(prepare_manifest(&a, project_dir, &so_path));
-	Project *proj = Unwrap(load_manifest(so_path));
+	Project *proj = Unwrap(load_project(so_path, project_dir));
 	defer(unload_manifest);
 	AddReport report;
 	Try(add_dependency(&a, proj, project_dir, &req, progress_start(), &report));
@@ -838,7 +845,7 @@ Result cmd_action(Context *ctx)
 
 	const char *so_path = NULL;
 	Try(prepare_manifest(&a, project_dir, &so_path));
-	Project *proj = Unwrap(load_manifest(so_path));
+	Project *proj = Unwrap(load_project(so_path, project_dir));
 	defer(unload_manifest);
 	Try(check_actions(ctx->cli, proj));
 

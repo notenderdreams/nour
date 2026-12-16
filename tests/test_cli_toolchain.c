@@ -287,7 +287,7 @@ TEST(CliToolchain, compile_commands_carry_the_toolchains_flags_and_stay_apart)
 	ASSERT_EQ(out.exit_code, 0);
 	ASSERT_FALSE(file_has(td.path, "compile_commands.json", "-DFROM_TOOLCHAIN"));
 	ASSERT_TRUE(
-		file_has(td.path, ".nour/config/pi/debug/app/compile_commands.json", "-DFROM_TOOLCHAIN")
+		file_has(td.path, ".nour/config/pi/debug/app/compile_entries.json", "-DFROM_TOOLCHAIN")
 	);
 }
 

@@ -1,5 +1,7 @@
 #include "test.h"
 #include "support.h"
+#include "arena.h"
+#include "fs.h"
 
 #include <stdio.h>
 #include <string.h>
@@ -154,13 +156,15 @@ TEST(CLITest, build_and_manifest_errors_exit_2)
 	ASSERT_EQ(out.exit_code, 2);
 	ASSERT_STR_CONTAINS(out.stderr_str, "error:");
 
+	// No Test, and nothing in tests/ for the default one to find.
+	ASSERT_TRUE(run_sh("rm -rf '%s/tests'", td.path));
 	write_test_file(
 		td.path, "project.nour",
 		"Executable app = { .root = \"src/main.c\" };\nProject T = { .targets = { &app } };\n"
 	);
 	ASSERT_TRUE(run_cli(td.path, "test", &out));
 	ASSERT_EQ(out.exit_code, 2);
-	ASSERT_STR_CONTAINS(out.stderr_str, "declares no tests");
+	ASSERT_STR_CONTAINS(out.stderr_str, "has no tests: add a file such as tests/example.c");
 }
 
 TEST(CLITest, release_and_dir_flags)
@@ -545,4 +549,139 @@ TEST(CLITest, keep_going_shows_the_errors_of_every_broken_test_file)
 	// The runner is stored from before: a.c and b.c are the two compiles, and both fail.
 	ASSERT_EQ(cc_calls(&w).compiles, 2);
 	ASSERT_STR_CONTAINS(out.stderr_str, "2 compiles failed");
+}
+
+// Not declared, not listed: what is in tests/ is tested, against the app's own code.
+TEST(CLITest, tests_in_the_tests_folder_run_with_no_test_declared)
+{
+	TMPDIR_AUTO(td);
+	write_test_file(
+		td.path, "project.nour",
+		"Executable app = { .root = \"src/main.c\", .sources = { \"src/*.c\" } };\n"
+		"Project T = { .targets = { &app } };\n"
+	);
+	write_test_file(
+		td.path, "src/main.c", "int twice(int);\nint main(void) { return twice(0); }\n"
+	);
+	write_test_file(td.path, "src/util.c", "int twice(int x) { return 2 * x; }\n");
+	write_test_file(
+		td.path, "tests/util.c",
+		"#include <nour/test.h>\nint twice(int);\nTEST(util, twice) { EXPECT_EQ(twice(4), 8); }\n"
+	);
+
+	CliOutput out;
+	ASSERT_TRUE(run_cli(td.path, "test", &out));
+	ASSERT_EQ(out.exit_code, 0);
+	ASSERT_STR_CONTAINS(out.stdout_str, "util.twice");
+	ASSERT_STR_CONTAINS(out.stdout_str, "1 passed");
+}
+
+TEST(CLITest, a_declared_test_turns_the_tests_folder_default_off)
+{
+	TMPDIR_AUTO(td);
+	write_test_file(
+		td.path, "project.nour",
+		"Executable app = { .root = \"src/main.c\" };\n"
+		"Test mine = { .sources = { \"checks/*.c\" } };\n"
+		"Project T = { .targets = { &app } };\n"
+	);
+	write_test_file(td.path, "src/main.c", "int main(void) { return 0; }\n");
+	write_test_file(
+		td.path, "checks/a.c", "#include <nour/test.h>\nTEST(mine, ok) { EXPECT_EQ(1, 1); }\n"
+	);
+	write_test_file(
+		td.path, "tests/b.c", "#include <nour/test.h>\nTEST(other, never) { EXPECT_EQ(1, 2); }\n"
+	);
+
+	CliOutput out;
+	ASSERT_TRUE(run_cli(td.path, "test", &out));
+	ASSERT_EQ(out.exit_code, 0);
+	ASSERT_STR_CONTAINS(out.stdout_str, "mine.ok");
+	ASSERT_NULL(strstr(out.stdout_str, "other.never"));
+}
+
+/* An editor reads compile_commands.json: after a build, which compiles no test, it already
+ * lists the test files with the folder that holds <nour/test.h>. */
+TEST(CLITest, a_build_tells_editors_about_tests_without_compiling_them)
+{
+	TMPDIR_AUTO(td);
+	LoggingCc w = logging_cc(td.path);
+	arena_scratch(a, 4096);
+	write_test_file(
+		td.path, "project.nour",
+		rnstr_sprintf(
+			&a,
+			"Executable app = { .root = \"src/main.c\" };\nProject T = { .cc = \"%s\", .targets = "
+			"{ &app } };\n",
+			w.cc
+		)
+	);
+	write_test_file(td.path, "src/main.c", "int main(void) { return 0; }\n");
+	write_test_file(
+		td.path, "tests/a.c", "#include <nour/test.h>\nTEST(a, ok) { EXPECT_EQ(1, 1); }\n"
+	);
+
+	CliOutput out;
+	ASSERT_TRUE(run_cli(td.path, "build", &out));
+	ASSERT_EQ(out.exit_code, 0);
+	char *log = NULL;
+	ASSERT_RESULT_OK(fs_read_file(&a, w.log, &log));
+	ASSERT_NULL(strstr(log, "tests/a.c"));
+
+	char *db = NULL;
+	ASSERT_RESULT_OK(fs_read_file(&a, rnstr_path(&a, td.path, "compile_commands.json", NULL), &db));
+	ASSERT_STR_CONTAINS(db, "tests/a.c");
+	ASSERT_STR_CONTAINS(db, ".nour/config/debug/tests");
+	ASSERT_TRUE(
+		fs_file_exists(rnstr_path(&a, td.path, ".nour/config/debug/tests/nour/test.h", NULL))
+	);
+	// Only the database at the root: one in an -I folder is one clangd tries to read.
+	ASSERT_TRUE(run_sh("test -z \"$(find '%s/.nour' -name compile_commands.json)\"", td.path));
+}
+
+TEST(CLITest, a_build_leaves_out_a_test_whose_library_it_did_not_install)
+{
+	TMPDIR_AUTO(td);
+	LoggingCc w = logging_cc(td.path);
+	FakeVcpkg v = fake_vcpkg(td.path);
+	arena_scratch(a, 4096);
+	write_test_file(
+		td.path, "project.nour",
+		rnstr_sprintf(
+			&a,
+			"Library greet = vcpkg(\"greet\");\n"
+			"Executable app = { .root = \"src/main.c\" };\n"
+			"Test unit = { .sources = { \"tests/*.c\" }, .deps = { &greet } };\n"
+			"Project T = { .cc = \"%s\", .targets = { &greet, &app } };\n",
+			w.cc
+		)
+	);
+	write_test_file(td.path, "src/main.c", "int main(void) { return 0; }\n");
+	write_test_file(
+		td.path, "tests/a.c", "#include <nour/test.h>\nTEST(a, ok) { EXPECT_EQ(1, 1); }\n"
+	);
+
+	// Only `app` is built, so `greet` is not installed.
+	CliOutput out;
+	ASSERT_TRUE(run_cli_env(td.path, "PATH", v.path, "build -t app", &out));
+	ASSERT_EQ(out.exit_code, 0);
+	ASSERT_EQ(fake_vcpkg_calls(&v), 0);
+	// Without the install its flags are unknown: `nour test` records them, not a guess now.
+	char *db = NULL;
+	ASSERT_RESULT_OK(fs_read_file(&a, rnstr_path(&a, td.path, "compile_commands.json", NULL), &db));
+	ASSERT_NULL(strstr(db, "tests/a.c"));
+}
+
+TEST(CLITest, a_new_project_has_a_passing_example_test)
+{
+	TMPDIR_AUTO(td);
+	CliOutput out;
+	ASSERT_TRUE(run_cli(td.path, "new demo", &out));
+	ASSERT_EQ(out.exit_code, 0);
+	arena_scratch(a, 1024);
+	const char *dir = rnstr_path(&a, td.path, "demo", NULL);
+	ASSERT_TRUE(fs_file_exists(rnstr_path(&a, dir, "tests/example.c", NULL)));
+	ASSERT_TRUE(run_cli(dir, "test", &out));
+	ASSERT_EQ(out.exit_code, 0);
+	ASSERT_STR_CONTAINS(out.stdout_str, "example.adds");
 }

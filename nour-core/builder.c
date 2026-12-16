@@ -1233,6 +1233,28 @@ resolve_imports(Arena *a, const Project *proj, const char *project_dir, const ch
 	return imports_resolve((Project *)proj, project_dir, roots, n, build_events);
 }
 
+/* Tests are not built by a build, but an editor needs their flags and <nour/test.h>.
+ * Only for a Test made of what this build already resolved: a build never fetches or
+ * installs for a Test. Whatever goes wrong here is left for `nour test` to say. */
+static void record_tests_for_editors(
+	Arena *a, const Project *proj, const BuildEnv *env, Target **planned, usize count
+) {
+	for (void **t = proj->tests; t && *t; ++t) {
+		DepPlan plan = {0};
+		Result	r = deps_resolve_test(proj, (const Test *)*t, a, &plan);
+		bool	known = r.ok;
+		result_free(&r);
+		for (usize i = 0; known && i < plan.count; ++i) {
+			known =
+				plan.targets[i]->kind == T_TEST || targets_contain(planned, count, plan.targets[i]);
+		}
+		if (known) {
+			r = build_record_test(a, proj, env, (Target *)*t);
+			result_free(&r);
+		}
+	}
+}
+
 Result build_target(
 	const Project *proj, const char *project_dir, const char *target_name, const char *profile
 ) {
@@ -1255,6 +1277,7 @@ Result build_target(
 	Try(recipes_resolve(&a, &b.env, plan.targets, plan.count, build_events));
 	Try(run_before_actions(&a, &b.env, plan.targets, plan.count, &b.actions));
 	Try(check_targets(&b.env, plan.targets, plan.count));
+	record_tests_for_editors(&a, proj, &b.env, plan.targets, plan.count);
 
 	// Archives and links in plan order, so each link finds the outputs before it.
 	PlannedTarget *planned;

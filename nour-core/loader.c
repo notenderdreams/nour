@@ -146,6 +146,44 @@ Result load_manifest(const char *path)
 	return Ok(project);
 }
 
+// The Test a project gets when it declares none and `tests/` holds C files.
+static void add_default_test(Project *proj, const char *project_dir)
+{
+	if (proj->tests && proj->tests[0]) {
+		return;
+	}
+	Arena *a = &g_loader_arena;
+	const char **found = NULL;
+	usize count = 0;
+	const char	*pattern = rnstr_path(a, fs_glob_escape(a, project_dir), "tests", "*.c", NULL);
+	Result r = fs_glob(a, pattern, &found, &count);
+	result_free(&r); // no tests/ folder: no default Test
+	if (!r.ok || !count) {
+		return;
+	}
+	const char **sources = arena_alloc(a, 2 * sizeof(*sources));
+	sources[0] = "tests/*.c";
+	sources[1] = NULL;
+	Test *test = arena_alloc(a, sizeof(*test));
+	*test				 = (Test){
+					   .kind	= T_TEST,
+					   .name	= "tests",
+					   .sources = sources,
+					   .deps	= proj->targets, // an Executable gives its sources, without its main
+	   };
+	void **tests = arena_alloc(a, 2 * sizeof(*tests));
+	tests[0] = test;
+	tests[1] = NULL;
+	proj->tests = tests;
+}
+
+Result load_project(const char *path, const char *project_dir)
+{
+	Project *proj = Unwrap(load_manifest(path));
+	add_default_test(proj, project_dir);
+	return Ok(proj);
+}
+
 void unload_manifest(void)
 {
 	imports_release(); // they hang off the manifest being unloaded

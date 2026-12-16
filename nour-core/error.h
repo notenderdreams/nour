@@ -218,7 +218,8 @@ __attribute__((unused)) static const char *const messages[] = {
 	[ERR_CLEAN_FAILED] = "failed to remove %zu directories during clean",
 	[ERR_TEST_IN_TARGETS] = "'%s' is a Test: Tests are found, not listed in .targets",
 	[ERR_NOT_A_TEST] = "'%s' in .tests is not a Test",
-	[ERR_NO_TESTS] = "project '%s' declares no tests; declare a Test",
+	[ERR_NO_TESTS] =
+		"project '%s' has no tests: add a file such as tests/example.c, or declare a Test",
 	[ERR_TEST_DUPLICATE_FILE] = "Test '%s': two test files are named '%s'",
 	[ERR_PROC_SPAWN] = "cannot start '%s': %s",
 	[ERR_PROC_WAIT] = "waiting for a child process failed: %s",

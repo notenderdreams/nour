@@ -26,7 +26,7 @@ static const char *
 compile_entries_path(Arena *a, const char *project_dir, const char *profile, const char *target)
 {
 	return rnstr_path(
-		a, build_config_include_dir(a, project_dir, profile, target), "compile_commands.json", NULL
+		a, build_config_include_dir(a, project_dir, profile, target), "compile_entries.json", NULL
 	);
 }
 
@@ -114,5 +114,10 @@ Result compiledb_record(
 
 	const char *path = compile_entries_path(&a, env->project_dir, env->profile, target);
 	Try(fs_write_if_changed(&a, path, content));
+	// The name it had before: in an `-I` folder, where clangd took it for a database.
+	Try(fs_remove_file(rnstr_path(
+		&a, build_config_include_dir(&a, env->project_dir, env->profile, target),
+		"compile_commands.json", NULL
+	)));
 	return write_compile_database(&a, proj, env);
 }

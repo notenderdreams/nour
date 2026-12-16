@@ -111,11 +111,12 @@ static Result write_test_runner(Arena *a, const BuildEnv *env, const char *test)
 	return Ok((void *)runner_path);
 }
 
-Result build_plan_test(
-	Arena *a, const Project *proj, const BuildEnv *env, CompilePool *pool, PlannedTarget *pt
-) {
+/* What a Test compiles and with which flags, recorded in compile_commands.json, with
+ * <nour/test.h> written beside its config header: everything short of compiling. */
+static Result
+test_inputs(Arena *a, const Project *proj, const BuildEnv *env, PlannedTarget *pt, StrList *srcs)
+{
 	const Test *test = (const Test *)pt->target;
-	build_report_begin();
 	Try(generate_config_header(proj, pt->target, env->project_dir, env->profile));
 
 	if (!test->sources || !test->sources[0]) {
@@ -137,13 +138,12 @@ Result build_plan_test(
 		}
 	}
 
-	StrList srcs = {0};
-	Try(collect_shared_sources(a, test, &pt->trans, env->project_dir, &pt->files, &srcs));
+	Try(collect_shared_sources(a, test, &pt->trans, env->project_dir, &pt->files, srcs));
 	const char *runner = Unwrap(write_test_runner(a, env, test->name));
-	Try(build_strlist_push(a, &srcs, runner));
-	pt->num_shared = srcs.count;
+	Try(build_strlist_push(a, srcs, runner));
+	pt->num_shared = srcs->count;
 	for (usize i = 0; i < pt->files.count; ++i) {
-		Try(build_strlist_push(a, &srcs, pt->files.items[i]));
+		Try(build_strlist_push(a, srcs, pt->files.items[i]));
 	}
 
 	Try(build_system_flags(a, env, test->name, test->system, &pt->trans, &pt->sys));
@@ -157,9 +157,24 @@ Result build_plan_test(
 	pt->flags = build_compile_flags(a, env, test->name, &inputs, &pt->trans, false);
 	pt->scope = build_cache_scope(env, CACHE_TEST, test->name);
 	pt->scope.std = test_standard(proj, test, &pt->trans);
-	Try(compiledb_record(proj, env, &pt->scope, pt->flags, &srcs));
+	return compiledb_record(proj, env, &pt->scope, pt->flags, srcs);
+}
 
+Result build_plan_test(
+	Arena *a, const Project *proj, const BuildEnv *env, CompilePool *pool, PlannedTarget *pt
+) {
+	build_report_begin();
+	StrList srcs = {0};
+	Try(test_inputs(a, proj, env, pt, &srcs));
 	return cache_find_objects(a, &pt->scope, pt->flags, srcs.items, srcs.count, pool, &pt->objects);
+}
+
+Result build_record_test(Arena *a, const Project *proj, const BuildEnv *env, Target *test)
+{
+	PlannedTarget pt = {.target = test};
+	Try(deps_collect_transitive(proj, test, a, &pt.trans));
+	StrList srcs = {0};
+	return test_inputs(a, proj, env, &pt, &srcs);
 }
 
 Result build_finish_test(

@@ -6,6 +6,44 @@ own suite runs this way (the `unit` Test in this repo's `project.nour`).
 
 The requirements are in `.scratch/nour-test/spec.md` (local, gitignored).
 
+## Your first test
+
+1. Write `tests/example.c` (`nour new` writes this one for you):
+
+   ```c
+   #include <nour/test.h>
+
+   TEST(example, adds)
+   {
+   	EXPECT_EQ(1 + 1, 2);
+   }
+   ```
+
+2. Run `nour test`.
+
+No manifest change is needed. A project that declares no `Test` gets one for the `.c`
+files in `tests/`, as if it had written:
+
+```c
+Test tests = {
+	.sources = { "tests/*.c" },
+	.deps    = { /* every target in the Project's .targets */ },
+};
+```
+
+So a test can call the app's and the libraries' code; an Executable gives its sources
+without its `.root`, so its `main` does not clash. Declaring any `Test` turns this off.
+With several Executables that define the same function, declare a Test with the `.deps`
+it needs.
+
+### In the editor
+
+clangd finds `<nour/test.h>` through `compile_commands.json`. Every `nour build`,
+`nour run` and `nour test` lists the test files there, with the folder holding the
+header, without compiling them. So after a fresh clone, or a first test written by
+hand, run any of them once. A `nour build` leaves out a Test whose libraries it did not
+build itself, such as a `vcpkg()` Library only the tests use; `nour test` adds it.
+
 ## Declaring tests
 
 ```c

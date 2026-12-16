@@ -21,4 +21,9 @@ void   loader_close(void *handle);
 
 Result load_manifest(const char *path);
 
+// load_manifest, then the default Test: a project that declares none, with `.c` files in
+// `<project_dir>/tests/`, gets `Test tests = { .sources = { "tests/*.c" } }` depending on
+// every target, so a first test needs no manifest edit.
+Result load_project(const char *path, const char *project_dir);
+
 void unload_manifest(void);

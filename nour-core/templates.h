@@ -21,6 +21,14 @@ static const char MAIN_TEMPLATE[] =
 	"    return 0;\n"
 	"}\n";
 
+// Found with no Test declared: Nour tests every file in tests/.
+static const char TEST_TEMPLATE[] =
+	"#include <nour/test.h>\n\n"
+	"TEST(example, adds)\n"
+	"{\n"
+	"    EXPECT_EQ(1 + 1, 2);\n"
+	"}\n";
+
 static const char GITIGNORE_TEMPLATE[] =
 	".nour/\n"
 	"build/\n"

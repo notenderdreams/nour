@@ -110,6 +110,9 @@ Result compiledb_record(
 Result build_plan_test(
 	Arena *a, const Project *proj, const BuildEnv *env, CompilePool *pool, PlannedTarget *pt
 );
+/* Records how a Test's files compile, for editors, and writes <nour/test.h>, without
+ * compiling anything. */
+Result build_record_test(Arena *a, const Project *proj, const BuildEnv *env, Target *test);
 Result build_finish_test(
 	Arena *a, const BuildEnv *env, const PlannedTarget *pt, Arena *out_arena, TestBinaries *out
 );
