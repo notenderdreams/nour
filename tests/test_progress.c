@@ -180,3 +180,119 @@ TEST(Progress, each_status_line_times_its_target_from_the_one_before)
 	ASSERT_NULL(strstr(line, "(0.0s)"));
 	ASSERT_STR_CONTAINS(line_with(out, " app ", line, sizeof(line)), "(0.0s)");
 }
+
+// The last line of `text` holding `needle`: a view draws a frame at a time, and the last is what stays.
+static const char *last_line_with(const char *text, const char *needle, char *line, usize cap)
+{
+	const char *last = NULL;
+	for (const char *hit = strstr(text, needle); hit; hit = strstr(hit + 1, needle)) {
+		last = hit;
+	}
+	return last ? line_with(last, needle, line, cap) : (line[0] = '\0', line);
+}
+
+static void recipe_step_of(
+	const BuildEvents *ev, const char *step, i32 percent, const char *file, bool done, f64 ms
+) {
+	RecipeStatus st = {.name = "zlib", .step = step, .percent = percent, .done = done, .ms = ms};
+	snprintf(st.file, sizeof(st.file), "%s", file);
+	ev->recipe_step(&st);
+}
+
+TEST(Progress, a_cmake_block_lists_the_steps_and_fills_the_bar_from_cmakes_count)
+{
+	FakeTerm t;
+	ASSERT_TRUE(term_open(&t, 24, 120));
+	const BuildEvents *ev = progress_start();
+	ASSERT_NOT_NULL(ev->recipe_begin);
+	ev->recipe_begin("zlib", "cmake");
+	recipe_step_of(ev, "configure", -1, "", true, 800);
+	recipe_step_of(ev, "build", 54, "inflate.c", false, 2000);
+	char out[16384];
+	term_close(&t, out, sizeof(out));
+
+	char line[512];
+	ASSERT_STR_CONTAINS(last_line_with(out, "cmake zlib", line, sizeof(line)), "cmake zlib");
+	ASSERT_STR_CONTAINS(last_line_with(out, "configure", line, sizeof(line)), "done  0.8s");
+	// 54% of 24 cells is 12.
+	last_line_with(out, "build ", line, sizeof(line));
+	ASSERT_STR_CONTAINS(line, "[xxxxxxxxxxxx............]");
+	ASSERT_STR_CONTAINS(line, " 54%");
+	ASSERT_STR_CONTAINS(line, "inflate.c");
+	ASSERT_STR_CONTAINS(line, "~2s left"); // 2.0s for 54%
+	ASSERT_STR_CONTAINS(last_line_with(out, "install", line, sizeof(line)), "waiting");
+}
+
+TEST(Progress, the_bar_is_empty_before_cmake_says_and_full_at_a_hundred)
+{
+	FakeTerm t;
+	ASSERT_TRUE(term_open(&t, 24, 120));
+	const BuildEvents *ev = progress_start();
+	ev->recipe_begin("zlib", "cmake");
+	recipe_step_of(ev, "configure", -1, "", true, 100);
+	recipe_step_of(ev, "build", -1, "", false, 10);
+	char first[16384];
+	term_close(&t, first, sizeof(first));
+	char line[512];
+	ASSERT_STR_CONTAINS(
+		last_line_with(first, "build ", line, sizeof(line)), "[........................]"
+	);
+
+	ASSERT_TRUE(term_open(&t, 24, 120));
+	ev = progress_start();
+	ev->recipe_begin("zlib", "cmake");
+	recipe_step_of(ev, "build", 100, "libz.a", false, 3000);
+	char second[16384];
+	term_close(&t, second, sizeof(second));
+	last_line_with(second, "build ", line, sizeof(line));
+	ASSERT_STR_CONTAINS(line, "[xxxxxxxxxxxxxxxxxxxxxxxx]");
+	ASSERT_STR_CONTAINS(line, "100%");
+	ASSERT_NULL(strstr(line, "left")); // nothing is left to wait for
+}
+
+TEST(Progress, a_vcpkg_block_shows_only_its_install_step)
+{
+	FakeTerm t;
+	ASSERT_TRUE(term_open(&t, 24, 120));
+	const BuildEvents *ev = progress_start();
+	ev->recipe_begin("png", "vcpkg");
+	recipe_step_of(ev, "install", -1, "", false, 1500);
+	char out[16384];
+	term_close(&t, out, sizeof(out));
+
+	char line[512];
+	ASSERT_STR_CONTAINS(last_line_with(out, "vcpkg png", line, sizeof(line)), "vcpkg png");
+	ASSERT_STR_CONTAINS(last_line_with(out, "install", line, sizeof(line)), "running  1.5s");
+	ASSERT_NULL(strstr(out, "configure"));
+	ASSERT_NULL(strstr(out, "build "));
+}
+
+TEST(Progress, a_finished_recipe_leaves_one_ok_line_and_a_failed_one_leaves_none)
+{
+	FakeTerm t;
+	ASSERT_TRUE(term_open(&t, 24, 120));
+	const BuildEvents *ev = progress_start();
+	ev->recipe_begin("zlib", "cmake");
+	recipe_step_of(ev, "configure", -1, "", true, 800);
+	recipe_step_of(ev, "build", 100, "libz.a", true, 2000);
+	recipe_step_of(ev, "install", -1, "", true, 100);
+	ev->recipe_end("zlib", true, 2900);
+	ev->recipe_begin("png", "vcpkg");
+	recipe_step_of(ev, "install", -1, "", true, 3000);
+	ev->recipe_end("png", true, 3000);
+	ev->recipe_begin("bad", "cmake");
+	ev->recipe_end("bad", false, 50);
+	char out[16384];
+	term_close(&t, out, sizeof(out));
+
+	char line[512];
+	ASSERT_STR_CONTAINS(last_line_with(out, "ok  ", line, sizeof(line)), "png");
+	ASSERT_STR_CONTAINS(
+		line_with(out, "ok        zlib", line, sizeof(line)),
+		"configure 0.8s, build 2.0s, install 0.1s (2.9s)"
+	);
+	ASSERT_STR_CONTAINS(
+		line_with(out, "ok        png", line, sizeof(line)), "install 3.0s (vcpkg)"
+	);
+	ASSERT_NULL(strstr(out, "ok        bad")); // the error says what failed
+}
