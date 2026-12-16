@@ -42,9 +42,9 @@ Measured on a 10-CPU Apple-silicon Mac, building Nour itself from an empty cache
 | 10 | 1.2 s | 4.3× |
 | default | 1.2 s | 4.3× |
 
-Going from 4 to 10 jobs gains little: past a few jobs the linking, which does
-not run in parallel, and the slowest file set the time. On a build with few
-sources, `-j` changes nothing.
+Each extra job helps less: 1 to 4 jobs saves 3.6 s, 4 to 10 saves 0.4 s. Work that
+does not run in parallel (linking, and the slowest single file) is what is left. On
+a build with few sources, `-j` changes little.
 
 A build that finds everything in `.nour/cache` compiles nothing, so `-j` does
 not matter for it. See `incremental-rebuilds.md`.
