@@ -3,8 +3,6 @@
 A `Toolchain` names a machine to build for. `nour build --toolchain <name>`
 builds the project for it. Without `--toolchain`, nothing changes.
 
-The requirements are in `.scratch/toolchains/spec.md` (local, gitignored).
-
 ## Declaring one
 
 ```c

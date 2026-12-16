@@ -10,45 +10,20 @@ A manifest is a list of C declarations. Refer to another declaration with `&name
 | --- | --- |
 | `.version` | The project version. |
 | `.cc` | The compiler. |
-| `.build_dir` | Where outputs go. |
+| `.std` | The C standard for every target that sets none: see [C standard](c-standard.md). |
+| `.build_dir` | Where outputs go, under `<build_dir>/<profile>`. Defaults to `build`. |
 | `.targets` | Executables and Libraries to build. |
-| `.tests` | Tests run by `nour test`. |
+| `.exports` | The Libraries others may [import](dependencies.md). Every Library in `.targets` when unset. |
+| `.tests` | Tests run by `nour test`. Set by Nour to every Test declared. |
 
-## Executable
+## Targets
 
-```nour
-Executable app = {
-	.root   = "src/main.c",
-	.deps   = { &mathlib },
-	.system = { "zlib >= 1.2" }, // pkg-config modules
-};
-```
-
-Other fields: `.sources`, `.includes`, `.defines`, `.mods`, `.cflags`, `.ldflags`, `.before`, `.after`.
-
-## Library
-
-```nour
-Library mathlib = {
-	.type            = STATIC, // or SHARED
-	.sources         = { "math/*.c" },
-	.public_includes = { "math" },
-	.public_defines  = { "MATH_LIB=1" },
-};
-```
-
-`public_includes` and `public_defines` reach every target that depends on the library. `.path` names a prebuilt library to use instead of building one, and `.from` builds from a [Git dependency](git-dependencies.md).
-
-## Module
-
-A group of sources shared by targets, listed in their `.mods`.
-
-```nour
-Module test_support = {
-	.sources  = { "tests/support.c" },
-	.includes = { "tests" },
-};
-```
+| Declaration | What it is |
+| --- | --- |
+| [`Executable`](executable.md) | A program. |
+| [`Library`](library.md) | Code others link: yours, prebuilt, or from [Git, CMake or vcpkg](dependencies.md). |
+| [`Module`](module.md) | Sources and includes shared by several targets. |
+| [`Test`](testing.md) | Test files, each built into its own binary. |
 
 ## Profile
 
@@ -85,3 +60,19 @@ Action embed = script(
 | `env` | `NAME=value` pairs set for it alone. |
 
 Run one by name with `nour embed`, or list them with `nour actions`.
+
+## Git
+
+A repository that Libraries build from. See [Dependencies](dependencies.md#from-a-git).
+
+```nour
+Git fmt = github("fmtlib/fmt", "11.0.2");
+```
+
+## Toolchain
+
+A machine to build for, chosen with `--toolchain <name>`. See [Toolchains](toolchains.md).
+
+```nour
+Toolchain arm = { .target = "aarch64-linux-gnu", .sysroot = "sysroots/arm64" };
+```

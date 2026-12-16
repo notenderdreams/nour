@@ -35,7 +35,7 @@ Project demo = {
 
 - **Incremental rebuilds** Only what changed is compiled again. [Incremental rebuilds](incremental-rebuilds.md)
 - **Tests built in** `nour test` builds and runs each test file. [Testing](testing.md)
-- **Git dependencies** Fetched and pinned in `nour.lock`. [Git dependencies](git-dependencies.md)
+- **Dependencies** From Git, CMake or vcpkg, pinned in `nour.lock`. [Dependencies](dependencies.md)
 - **Cross builds** Declare a `Toolchain` and pass `--toolchain`. [Toolchains](toolchains.md)
 - **Editor support** `nour lsp` ships in the binary. [Editor support](editors.md)
 

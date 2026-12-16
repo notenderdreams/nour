@@ -7,9 +7,6 @@ otherwise it is built. Staleness is computed on each run from content. Nothing
 records "dirty", and file modification times are never compared to decide
 what to rebuild.
 
-This describes the system as built. The requirements are in
-`.scratch/incremental-rebuilds/spec.md` (local, gitignored).
-
 ## Layout
 
 ```

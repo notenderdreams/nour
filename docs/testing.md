@@ -4,8 +4,6 @@ A project declares its tests in `project.nour`, writes cases against the
 `<nour/test.h>` header that Nour ships, and runs them with `nour test`. Nour's
 own suite runs this way (the `unit` Test in this repo's `project.nour`).
 
-The requirements are in `.scratch/nour-test/spec.md` (local, gitignored).
-
 ## Your first test
 
 1. Write `tests/example.c` (`nour new` writes this one for you):
@@ -143,6 +141,10 @@ nour test --failed         only the cases that failed or crashed last time
 nour test --list           name the cases, run nothing
 nour test -j 1             one test file at a time (default: every CPU)
 nour test --fail-fast      start no new file after one fails
+nour test -k               after a compile error, still build and run the rest
+nour test -v               also list every case that ran, passing ones too
+nour test -C <dir>         run the project in another folder
+nour test --toolchain <n>  build the tests for a declared Toolchain
 nour test -r               release profile; -p <name> for others
 nour test -- --verbose     arguments for the tests
 ```

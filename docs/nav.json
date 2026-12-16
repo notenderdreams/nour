@@ -10,9 +10,10 @@
     {
         "group": "Guides",
         "pages": [
-            ["testing", "Testing"],
-            ["git-dependencies", "Git dependencies"],
+            ["dependencies", "Dependencies"],
             ["toolchains", "Toolchains"],
+            ["testing", "Testing"],
+            ["parallel-builds", "Parallel builds"],
             ["editors", "Editor support"]
         ]
     },
@@ -20,7 +21,11 @@
         "group": "Reference",
         "pages": [
             ["manifest", "Manifest"],
+            ["executable", "Executable"],
+            ["library", "Library"],
+            ["module", "Module"],
             ["cli", "CLI"],
+            ["c-standard", "C standard"],
             ["incremental-rebuilds", "Incremental rebuilds"]
         ]
     }
