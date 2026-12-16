@@ -45,6 +45,7 @@ typedef struct CompileJob CompileJob;
  * limit holds for the whole build. Start one with `{.jobs = ..., .events = ...}`. */
 typedef struct {
 	u32				   jobs; // compiles at once; 0 uses every CPU
+	bool			   keep_going; // after a failure, start the rest anyway
 	const BuildEvents *events; // may be NULL
 	CompileJob		  *items;
 	usize			   count;
@@ -63,7 +64,8 @@ Result cache_find_objects(
 
 /* Compiles everything queued, up to the pool's `jobs` at a time. After a
  * failure nothing new starts, the running compiles finish and are stored, and
- * the first failure is returned. */
+ * the first failure is returned. With `keep_going` the rest start anyway, so every
+ * compile that can succeed is stored, and the failure says how many did not. */
 Result cache_compile(Arena *a, CompilePool *pool);
 
 typedef struct {

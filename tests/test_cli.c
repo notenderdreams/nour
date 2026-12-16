@@ -1356,6 +1356,78 @@ TEST(CLI, a_failed_compile_leaves_every_target_unfinished)
 	ASSERT_EQ(run_built(td.path, "build/debug/app"), 1);
 }
 
+// Four sources: a.c and c.c are broken, b.c and d.c are fine. One job, so they run in order.
+static void write_two_broken(const char *dir, const LoggingCc *w)
+{
+	arena_scratch(a, 2048);
+	write_test_file(
+		dir, "project.nour",
+		rnstr_sprintf(
+			&a,
+			"Executable app = {\n    .sources = { \"src/*.c\" },\n};\n"
+			"Project P = {\n    .cc = \"%s\",\n    .targets = { &app },\n};\n",
+			w->cc
+		)
+	);
+	write_test_file(dir, "src/a.c", "int a(void) { return ( }\n");
+	write_test_file(dir, "src/b.c", "int b(void) { return 2; }\n");
+	write_test_file(dir, "src/c.c", "int c(void) { return ( }\n");
+	write_test_file(dir, "src/d.c", "int d(void) { return 4; }\nint main(void) { return 0; }\n");
+}
+
+TEST(CLI, a_failed_compile_stops_new_ones_unless_keep_going)
+{
+	TMPDIR_AUTO(td);
+	LoggingCc w = logging_cc(td.path);
+	write_two_broken(td.path, &w);
+
+	CliOutput out;
+	ASSERT_TRUE(run_cli(td.path, "build -j1", &out));
+	ASSERT_NE(out.exit_code, 0);
+	ASSERT_STR_CONTAINS(out.stderr_str, "Build failed for target 'app'");
+	ASSERT_EQ(cc_calls(&w).compiles, 1); // a.c failed, so b.c, c.c and d.c never started
+}
+
+TEST(CLI, keep_going_compiles_the_rest_and_says_how_many_failed)
+{
+	TMPDIR_AUTO(td);
+	LoggingCc w = logging_cc(td.path);
+	write_two_broken(td.path, &w);
+
+	CliOutput out;
+	ASSERT_TRUE(run_cli(td.path, "build -j1 --keep-going", &out));
+	ASSERT_NE(out.exit_code, 0);
+	ASSERT_EQ(cc_calls(&w).compiles, 4);
+	// Both broken files show their errors, and nothing links.
+	ASSERT_STR_CONTAINS(out.stderr_str, "a.c");
+	ASSERT_STR_CONTAINS(out.stderr_str, "c.c");
+	ASSERT_STR_CONTAINS(out.stderr_str, "2 compiles failed");
+	ASSERT_EQ(cc_calls(&w).links, 0);
+
+	// Fixed, only the two that failed compile again: the others were stored.
+	write_test_file(td.path, "src/a.c", "int a(void) { return 1; }\n");
+	write_test_file(td.path, "src/c.c", "int c(void) { return 3; }\n");
+	remove(w.log);
+	ASSERT_TRUE(run_cli(td.path, "build -j1", &out));
+	ASSERT_EQ(out.exit_code, 0);
+	ASSERT_EQ(cc_calls(&w).compiles, 2);
+}
+
+TEST(CLI, keep_going_with_one_failure_reports_it_as_usual)
+{
+	TMPDIR_AUTO(td);
+	LoggingCc w = logging_cc(td.path);
+	write_two_broken(td.path, &w);
+	write_test_file(td.path, "src/c.c", "int c(void) { return 3; }\n");
+
+	CliOutput out;
+	ASSERT_TRUE(run_cli(td.path, "build -j1 -k", &out));
+	ASSERT_NE(out.exit_code, 0);
+	ASSERT_EQ(cc_calls(&w).compiles, 4);
+	ASSERT_STR_CONTAINS(out.stderr_str, "Build failed for target 'app'");
+	ASSERT_NULL(strstr(out.stderr_str, "compiles failed"));
+}
+
 TEST(CLI, header_only_library_reaches_the_app_and_builds_nothing)
 {
 	TMPDIR_AUTO(td);

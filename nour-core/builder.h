@@ -10,6 +10,8 @@ Result generate_config_header(
 );
 // How many compiles run at once in later builds; 0 uses every CPU.
 void build_set_jobs(u32 jobs);
+// After a compile fails, the rest still run, so every error shows at once.
+void build_set_keep_going(bool keep_going);
 u32	 build_job_count(void); // what that resolves to
 // The Toolchain later builds are for; NULL or empty for this machine. Not copied.
 void		build_set_toolchain(const char *name);

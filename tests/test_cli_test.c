@@ -518,3 +518,31 @@ TEST(CLITest, a_failure_shows_no_source_when_the_file_is_gone)
 	ASSERT_STR_CONTAINS(out.stdout_str, "expected  1 == 2");
 	ASSERT_NULL(strstr(out.stdout_str, "│"));
 }
+
+TEST(CLITest, keep_going_shows_the_errors_of_every_broken_test_file)
+{
+	TMPDIR_AUTO(td);
+	LoggingCc w = logging_cc(td.path);
+	char manifest[512];
+	snprintf(
+		manifest, sizeof(manifest),
+		"Test unit = { .sources = { \"t/*.c\" } };\n"
+		"Project P = { .cc = \"%s\", .tests = { &unit } };\n",
+		w.cc
+	);
+	write_test_file(td.path, "project.nour", manifest);
+	write_test_file(td.path, "t/a.c", "#include <nour/test.h>\nTEST(a, x) { ASSERT_EQ(1, ( }\n");
+	write_test_file(td.path, "t/b.c", "#include <nour/test.h>\nTEST(b, x) { ASSERT_EQ(1, ( }\n");
+
+	CliOutput out;
+	ASSERT_TRUE(run_cli(td.path, "test -j1", &out));
+	ASSERT_NE(out.exit_code, 0);
+	ASSERT_EQ(cc_calls(&w).compiles, 2); // the runner, then a.c, which fails; b.c never starts
+
+	remove(w.log);
+	ASSERT_TRUE(run_cli(td.path, "test -j1 -k", &out));
+	ASSERT_NE(out.exit_code, 0);
+	// The runner is stored from before: a.c and b.c are the two compiles, and both fail.
+	ASSERT_EQ(cc_calls(&w).compiles, 2);
+	ASSERT_STR_CONTAINS(out.stderr_str, "2 compiles failed");
+}

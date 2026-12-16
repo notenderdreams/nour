@@ -38,7 +38,8 @@
 		{"profile", 'p', FLAG_STR, .val.s = "", "build profile (e.g. debug, release, staging)", \
 		 "<name>"},                                                                             \
 		{"release", 'r', FLAG_BOOL, .val.b = false, "shorthand for --profile release"},         \
-		{"jobs", 'j', FLAG_INT, .val.i = 0, "compiles at once (default: every CPU)", "<n>"},
+		{"jobs", 'j', FLAG_INT, .val.i = 0, "compiles at once (default: every CPU)", "<n>"},    \
+		{"keep-going", 'k', FLAG_BOOL, .val.b = false, "after a compile error, finish the rest"},
 
 #define TOOLCHAIN_FLAG \
 	{"toolchain", NO_SHORT, FLAG_STR, .val.s = "", "build for a declared Toolchain", "<name>"},
@@ -93,6 +94,7 @@ Command test_cmd = {
 		 {"failed", NO_SHORT, FLAG_BOOL, .val.b = false, "run only the cases that failed last time"},
 		 {"jobs", 'j', FLAG_INT, .val.i = 0, "test files and compiles at once (default: every CPU)",
 		  "<n>"},
+		 {"keep-going", 'k', FLAG_BOOL, .val.b = false, "after a compile error, finish the rest"},
 		 TOOLCHAIN_FLAG{
 			 "list", NO_SHORT, FLAG_BOOL, .val.b = false, "list the cases without running them"
 		 },
@@ -485,6 +487,7 @@ static Result apply_jobs(Context *ctx)
 		return Err("'--jobs' must be 0 or more, got %d", jobs);
 	}
 	build_set_jobs((u32)jobs);
+	build_set_keep_going(flag(ctx, "keep-going", false));
 	return Ok(NULL);
 }
 
@@ -637,6 +640,7 @@ Result cmd_test(Context *ctx)
 		return Err("'--jobs' must be 0 or more, got %d", jobs);
 	}
 	build_set_jobs((u32)jobs);
+	build_set_keep_going(flag(ctx, "keep-going", false));
 	apply_toolchain(ctx);
 	TestOptions opts = {
 		.test_name = ctx->n_args > 0 ? ctx->args[0] : NULL,

@@ -203,6 +203,7 @@ Result build_collect_sources(
 
 static const BuildEvents *build_events;
 static u32				  build_jobs;
+static bool				  build_keep_going;
 void					  build_set_toolchain(const char *name)
 {
 	build_toolchain = (name && name[0]) ? name : NULL;
@@ -216,6 +217,11 @@ const char *build_get_toolchain(void)
 void build_set_jobs(u32 jobs)
 {
 	build_jobs = jobs;
+}
+
+void build_set_keep_going(bool keep_going)
+{
+	build_keep_going = keep_going;
 }
 
 u32 build_job_count(void)
@@ -294,7 +300,9 @@ CacheScope build_cache_scope(const BuildEnv *env, CacheKind kind, const char *ta
 
 static CompilePool compile_pool(void)
 {
-	return (CompilePool){.jobs = build_jobs, .events = build_events};
+	return (CompilePool){.jobs = build_jobs,
+						 .keep_going = build_keep_going,
+						 .events	 = build_events};
 }
 
 /* ─── Compile flags ─── */

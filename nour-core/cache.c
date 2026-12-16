@@ -354,10 +354,11 @@ static Result run_jobs(Arena *a, CompilePool *pool)
 	usize next = 0;
 	usize running = 0;
 	Result failure = Ok(NULL);
+	usize failed = 0; // compiles that ran and did not succeed
 	ActiveCompile *active = arena_alloc(a, (count ? count : 1) * sizeof(*active));
 
 	while (next < count || running) {
-		while (next < count && running < limit && failure.ok) {
+		while (next < count && running < limit && (failure.ok || pool->keep_going)) {
 			CompileJob *job = &jobs[next++];
 			clock_gettime(CLOCK_REALTIME, &job->start);
 			job->started = time_ms();
@@ -398,6 +399,7 @@ static Result run_jobs(Arena *a, CompilePool *pool)
 		show_output(a, pool->events, done->tmp_output);
 
 		if (exit.signaled || exit.code != 0) {
+			failed++;
 			keep_first(&failure, Err(ERR_BUILD_FAILED, done->scope->target));
 			continue;
 		}
@@ -412,6 +414,10 @@ static Result run_jobs(Arena *a, CompilePool *pool)
 	}
 	if (pool->events && pool->events->compiles_end) {
 		pool->events->compiles_end();
+	}
+	if (pool->keep_going && failed > 1) {
+		result_free(&failure);
+		return Err(ERR_BUILD_FAILED_MANY, failed);
 	}
 	return failure;
 }
