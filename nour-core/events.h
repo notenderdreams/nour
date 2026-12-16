@@ -46,6 +46,16 @@ typedef struct {
 	f64			ms;
 } FetchEnd;
 
+// One step of a CMake build on its way. Its strings last only for the call.
+typedef struct {
+	const char *name; // the Library
+	const char *step; // "configure", "build" or "install"
+	i32			percent; // CMake's own count while it builds; -1 when it has not said
+	char		file[64]; // what it is building, such as "inflate.c"; ""
+	bool		done; // the step ended: `ms` is its whole time
+	f64			ms; // since the step began
+} RecipeStatus;
+
 /* What a build tells its caller as it goes. Core draws nothing itself; the one
  * default is that compiler output goes to stderr when nobody takes it. Every
  * member may be NULL. */
@@ -69,6 +79,10 @@ typedef struct {
 	void (*fetch_end)(const FetchEnd *end);
 	// No more fetches for now: something else may print.
 	void (*fetches_end)(void);
+	// A Library's CMake build starts, then reports each step; recipe_step is repeated while one runs.
+	void (*recipe_begin)(const char *name);
+	void (*recipe_step)(const RecipeStatus *status);
+	void (*recipe_end)(const char *name, bool ok, f64 ms);
 } BuildEvents;
 
 // Run at scope exit by what fetches, so an error is never printed under a view of fetches.
