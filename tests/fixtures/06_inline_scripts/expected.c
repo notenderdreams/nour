@@ -71,6 +71,7 @@ struct Recipe {
 	// A vcpkg() Library: `.lib` is its package.
 	const char	*pc; // the pkg-config module it installs, when not the package's name
 	const char **features; // optional parts of the package
+	bool		 resolved; // set by Nour once the Library's flags are filled in
 };
 
 struct Library {

@@ -24,15 +24,22 @@ Project P = { .targets = { &png, &app } };
 
 ## What happens
 
-1. The first build runs `vcpkg install` with every folder it writes (install,
-   build trees, packages, downloads) under `.nour/vcpkg/<key>/`, and its binary
-   cache off, so nothing lands in your home directory.
+1. The first build runs `vcpkg install --classic` (so a `vcpkg.json` in or above
+   the project does not matter) with the folders it writes under `.nour/vcpkg/`:
+   the install, build trees and packages under `<key>/`, and its downloads, which
+   hold vcpkg's own tools and are large, in one folder shared by every key. Its
+   binary cache is off, so nothing lands in your home directory. Build trees and
+   packages are cleaned after each build; only `<key>/installed/` is kept.
 2. Nour asks pkg-config, using only that install's `.pc` files, for the module
    named like the package. Its compile flags reach your compiles, and its link
    flags your link, with the package's own dependencies in the order its `.pc`
-   files give: `libpng` links `libpng16.a` and `libz.a`.
-3. The next build runs nothing. A different `.features`, profile, compiler or
-   host installs again under another key.
+   files give: `libpng` links `libpng16.a` and `libz.a`. `PKG_CONFIG_PATH` and
+   `PKG_CONFIG_SYSROOT_DIR` are ignored for this, so a library of yours cannot
+   stand in for the install's.
+3. The next build runs nothing. A different `.features`, host, `VCPKG_ROOT` or
+   `VCPKG_DEFAULT_TRIPLET`, or a new commit in your vcpkg checkout, installs again
+   under another key. The profile and compiler do not: vcpkg is told of neither.
+   A failed pkg-config lookup (a wrong `.pc`) does not cost the install again.
 
 ## Fields
 

@@ -619,7 +619,7 @@ FakeVcpkg fake_vcpkg(const char *dir)
 		"echo 'int greet(void) { return 7; }' > \"$root/vcpkg/greet.c\"\n"
 		"cc -c \"$root/vcpkg/greet.c\" -o \"$root/vcpkg/greet.o\" && ar rcs \"$t/lib/libgreet.a\" \"$root/vcpkg/greet.o\"\n"
 		"printf 'prefix=${pcfiledir}/../..\\nName: greet\\nDescription: g\\nVersion: 1\\n"
-		"Libs: -L${prefix}/lib -lgreet\\nCflags: -I${prefix}/include\\n' > \"$t/lib/pkgconfig/greet.pc\"\n",
+		"Libs: -L${prefix}/lib -lgreet -pthread\\nCflags: -I${prefix}/include\\n' > \"$t/lib/pkgconfig/greet.pc\"\n",
 		v.log, v.log
 	);
 	write_test_script(bin, "vcpkg", script);

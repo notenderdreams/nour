@@ -385,7 +385,31 @@ static const char *host_name(void)
 #endif
 }
 
-static const char *vcpkg_key(Arena *a, const BuildEnv *env, const Library *lib)
+/* The checkout vcpkg's ports come from: its HEAD, and the ref that names. Without a Git
+ * checkout (a release archive) the folder stands for itself. */
+static const char *vcpkg_checkout(Arena *a, const char *root)
+{
+	char *head = NULL;
+	Result r = fs_read_file(a, rnstr_path(a, root, ".git", "HEAD", NULL), &head);
+	result_free(&r);
+	if (!r.ok) {
+		return "";
+	}
+	StrView sv = sv_trim(sv_fromc(head));
+	if (!sv_starts(sv, SV("ref:"))) {
+		return rnstr_sv_dup(a, sv);
+	}
+	StrView ref = sv_trim(sv_new(sv.data + 4, sv.len - 4));
+	char *commit = NULL;
+	r = fs_read_file(a, rnstr_path(a, root, ".git", rnstr_sv_dup(a, ref), NULL), &commit);
+	result_free(&r);
+	return r.ok ? rnstr_sv_dup(a, sv_trim(sv_fromc(commit))) : rnstr_sv_dup(a, sv);
+}
+
+/* What decides what vcpkg installs: the package, its features, and the vcpkg it runs, by
+ * checkout and by the triplet it will pick. The profile and compiler never reach vcpkg, so
+ * they are not here. */
+static const char *vcpkg_key(Arena *a, const Library *lib, const char *root)
 {
 	Hasher h;
 	hasher_init(&h);
@@ -393,9 +417,10 @@ static const char *vcpkg_key(Arena *a, const BuildEnv *env, const Library *lib)
 	for (const char **f = lib->recipe->features; f && *f; ++f) {
 		hasher_feed_str(&h, "feature", *f);
 	}
-	hasher_feed_str(&h, "profile", env->profile);
-	hasher_feed_str(&h, "cc", env->cc);
-	hasher_feed_str(&h, "compiler", env->compiler_id);
+	const char *triplet = getenv("VCPKG_DEFAULT_TRIPLET");
+	hasher_feed_str(&h, "root", root);
+	hasher_feed_str(&h, "checkout", vcpkg_checkout(a, root));
+	hasher_feed_str(&h, "triplet", triplet ? triplet : "");
 	hasher_feed_str(&h, "host", host_name());
 	return hasher_hex(a, &h);
 }
@@ -415,7 +440,7 @@ static const char *vcpkg_root(Arena *a, const char *program)
 // Installs the package and what it needs into `key_dir`, and nowhere else.
 static Result install_vcpkg(
 	Arena *a, const BuildEvents *events, const Library *lib, const char *program,
-	const char *key_dir
+	const char *project_dir, const char *key_dir
 ) {
 	const Recipe *rec = lib->recipe;
 	strbuf_open(a);
@@ -428,14 +453,19 @@ static Result install_vcpkg(
 	}
 	const char *spec = strbuf_finish(a);
 
+	// Its tools (CMake, Ninja) are downloaded here, hundreds of MB: one folder for every key.
+	const char *downloads = rnstr_path(a, project_dir, VCPKG_DIR, "downloads", NULL);
+	Try(fs_create_dir(downloads));
 	const char *argv[] = {
 		program,
 		"install",
 		spec,
+		"--classic", // a vcpkg.json in this folder or above would turn package arguments into errors
+		"--clean-after-build", // only `installed/` is read afterwards
 		rnstr_sprintf(a, "--x-install-root=%s/installed", key_dir),
 		rnstr_sprintf(a, "--x-buildtrees-root=%s/buildtrees", key_dir),
 		rnstr_sprintf(a, "--x-packages-root=%s/packages", key_dir),
-		rnstr_sprintf(a, "--downloads-root=%s/downloads", key_dir),
+		rnstr_sprintf(a, "--downloads-root=%s", downloads),
 		"--binarysource=clear", // the default cache is in the home directory
 		"--disable-metrics",
 		NULL,
@@ -470,7 +500,7 @@ static const char *pc_modules(Arena *a, const char *const *dirs)
 
 // What pkg-config says of `module` in the install's own `.pc` files, and nobody else's.
 static Result read_module(
-	Arena *a, const char *pkg_config, const char *triplet_dir, const Library *lib,
+	Arena *a, const char *const *command, const char *triplet_dir, const Library *lib,
 	const char *module, const char *log, const char ***words
 ) {
 	const char *dirs[] = {
@@ -478,11 +508,31 @@ static Result read_module(
 		rnstr_path(a, triplet_dir, "share", "pkgconfig", NULL),
 		NULL,
 	};
-	const char *argv[] = {pkg_config, "--cflags", "--libs", module, NULL};
+	// $PKG_CONFIG may carry arguments ("pkgconf --define-prefix"), as for system libraries.
+	usize n = 0;
+	while (command[n]) {
+		n++;
+	}
+	const char **argv = arena_alloc(a, (n + 4) * sizeof(*argv));
+	memcpy(argv, command, n * sizeof(*argv));
+	argv[n] = "--cflags";
+	argv[n + 1] = "--libs";
+	argv[n + 2] = module;
+	argv[n + 3] = NULL;
+
 	const char *env[] = {rnstr_sprintf(a, "PKG_CONFIG_LIBDIR=%s:%s", dirs[0], dirs[1]), NULL};
-	ProcSpec	spec = {.argv = argv, .env = env, .out_path = log, .err_path = log};
+	// These would put the user's own libraries, or a sysroot, in front of the install's.
+	const char *unset[] = {"PKG_CONFIG_PATH", "PKG_CONFIG_SYSROOT_DIR", NULL};
+	// Its stderr is kept apart: a warning there must not be read as a flag.
+	ProcSpec spec = {
+		.argv	  = argv,
+		.env	  = env,
+		.unset	  = unset,
+		.out_path = log,
+		.err_path = rnstr_sprintf(a, "%s.err", log),
+	};
 	i32 pid = 0, done = 0;
-	ProcExit	exit = {0};
+	ProcExit exit = {0};
 	Try(proc_spawn(&spec, &pid));
 	Try(proc_wait(pid, &done, &exit));
 	if (exit.signaled || exit.code != 0) {
@@ -568,6 +618,10 @@ static void apply_module(Arena *a, const char *project_dir, Library *lib, const 
 
 static Result resolve_vcpkg(Arena *a, const BuildEnv *env, const BuildEvents *events, Library *lib)
 {
+	// Each Test that uses the Library resolves it again; its flags must not be added twice.
+	if (lib->recipe->resolved) {
+		return Ok(NULL);
+	}
 	if (env->toolchain && env->toolchain[0]) {
 		return Err(ERR_RECIPE_VCPKG_TOOLCHAIN, lib->name);
 	}
@@ -575,13 +629,16 @@ static Result resolve_vcpkg(Arena *a, const BuildEnv *env, const BuildEvents *ev
 	if (!program) {
 		return Err(ERR_RECIPE_NO_VCPKG, lib->name);
 	}
-	const char *chosen = getenv("PKG_CONFIG");
-	const char *pkg_config = fs_find_program(a, chosen && chosen[0] ? chosen : "pkg-config");
+	const char	*chosen = getenv("PKG_CONFIG");
+	const char **command = deps_split_words(a, chosen && chosen[0] ? chosen : "pkg-config");
+	const char	*pkg_config = command[0] ? fs_find_program(a, command[0]) : NULL;
 	if (!pkg_config) {
 		return Err(ERR_RECIPE_NO_PKG_CONFIG, lib->name);
 	}
+	command[0] = pkg_config;
 
-	const char *key = vcpkg_key(a, env, lib);
+	const char *root = vcpkg_root(a, program);
+	const char *key = vcpkg_key(a, lib, root);
 	const char *key_dir = rnstr_path(a, env->project_dir, VCPKG_DIR, key, NULL);
 	const char *done = rnstr_path(a, key_dir, "done", NULL);
 	if (!fs_file_exists(done)) {
@@ -595,11 +652,14 @@ static Result resolve_vcpkg(Arena *a, const BuildEnv *env, const BuildEvents *ev
 		if (events && events->recipe_begin) {
 			events->recipe_begin(lib->name, "vcpkg");
 		}
-		Result built = install_vcpkg(a, events, lib, program, key_dir);
+		Result built = install_vcpkg(a, events, lib, program, env->project_dir, key_dir);
 		if (events && events->recipe_end) {
 			events->recipe_end(lib->name, built.ok, time_ms() - began);
 		}
 		Try(built);
+		// Written once vcpkg has finished, not once the module is read: a wrong `.pc` must not
+		// cost the install again.
+		Try(fs_write_file(done, ""));
 	}
 
 	// The install holds one folder named for its triplet, besides vcpkg's own `vcpkg/`.
@@ -620,12 +680,10 @@ static Result resolve_vcpkg(Arena *a, const BuildEnv *env, const BuildEvents *ev
 	}
 	const char **words = NULL;
 	Try(read_module(
-		a, pkg_config, triplet_dir, lib, module, rnstr_path(a, key_dir, "pc.log", NULL), &words
+		a, command, triplet_dir, lib, module, rnstr_path(a, key_dir, "pc.log", NULL), &words
 	));
 	apply_module(a, env->project_dir, lib, words);
-	if (!fs_file_exists(done)) {
-		Try(fs_write_file(done, ""));
-	}
+	lib->recipe->resolved = true;
 	return record_live(a, env, VCPKG_DIR, lib, key);
 }
 
