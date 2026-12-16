@@ -1,5 +1,7 @@
 #ifdef __APPLE__
 #define _DARWIN_C_SOURCE 1 // struct stat nanosecond timestamps, hidden by _POSIX_C_SOURCE
+#else
+#define _XOPEN_SOURCE 700 // realpath, hidden by _POSIX_C_SOURCE alone
 #endif
 
 #include "fs.h"
@@ -489,4 +491,10 @@ Result fs_write_if_changed(Arena *a, const char *path, const char *content)
 
 	// Renamed into place so a concurrent build never reads a half-written file.
 	return fs_write_file_atomic(a, path, content);
+}
+
+const char *fs_real_path(Arena *a, const char *path)
+{
+	char buf[PATH_MAX];
+	return realpath(path, buf) ? rnstr_dup(a, buf) : path;
 }

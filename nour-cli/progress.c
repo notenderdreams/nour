@@ -197,14 +197,16 @@ enum { STEP_CONFIGURE, STEP_BUILD, STEP_INSTALL, STEP_COUNT };
 #define BAR_W 24
 static const char *const step_names[STEP_COUNT] = {"configure", "build", "install"};
 typedef struct {
-	char name[64];
-	f64	 began;
-	f64	 ms[STEP_COUNT]; // of each step, once it ended
-	bool done[STEP_COUNT];
-	i32	 current;
-	i32	 percent;
-	char file[64];
-	f64	 step_ms;
+	char  name[64];
+	char  tool[16];
+	usize first; // the first step the tool has: vcpkg only installs
+	f64	  began;
+	f64	  ms[STEP_COUNT]; // of each step, once it ended
+	bool  done[STEP_COUNT];
+	i32	  current;
+	i32	  percent;
+	char  file[64];
+	f64	  step_ms;
 } RecipeView;
 static RecipeView recipe;
 
@@ -249,26 +251,33 @@ static void recipe_draw(void)
 	}
 	f64 now = time_ms();
 	n += (usize)snprintf(
-		frame + n, sizeof(frame) - n, "  %scmake %s%s  %s%.1fs%s\033[K\n", th.bold, recipe.name,
-		th.reset, th.dim, (now - recipe.began) / 1000.0, th.reset
+		frame + n, sizeof(frame) - n, "  %s%s %s%s  %s%.1fs%s\033[K\n", th.bold, recipe.tool,
+		recipe.name, th.reset, th.dim, (now - recipe.began) / 1000.0, th.reset
 	);
-	for (usize i = 0; i < STEP_COUNT; ++i) {
+	for (usize i = recipe.first; i < STEP_COUNT; ++i) {
 		n += recipe_line(frame + n, sizeof(frame) - n, i, now);
 		n += (usize)snprintf(frame + n, sizeof(frame) - n, "\033[K\n");
 	}
-	drawn = 1 + STEP_COUNT;
+	drawn = 1 + STEP_COUNT - recipe.first;
 	fputs("\033[?7l", stdout); // long lines are cut, not wrapped, so `drawn` stays true
 	fputs(frame, stdout);
 	fputs("\033[?7h", stdout);
 	fflush(stdout);
 }
 
-static void recipe_begin(const char *name)
+static void recipe_begin(const char *name, const char *tool)
 {
 	fetchview_finish();
 	clear_live();
-	recipe = (RecipeView){.began = time_ms(), .current = STEP_CONFIGURE, .percent = -1};
+	bool vcpkg = strcmp(tool, "vcpkg") == 0;
+	recipe = (RecipeView){
+			.began	 = time_ms(),
+			.current = vcpkg ? STEP_INSTALL : STEP_CONFIGURE,
+			.percent = -1,
+			.first	 = vcpkg ? STEP_INSTALL : STEP_CONFIGURE,
+	};
 	snprintf(recipe.name, sizeof(recipe.name), "%s", name);
+	snprintf(recipe.tool, sizeof(recipe.tool), "%s", tool);
 }
 
 static void recipe_step(const RecipeStatus *st)
@@ -300,11 +309,18 @@ static void recipe_end(const char *name, bool ok, f64 ms)
 	if (!ok) {
 		return; // the error says what failed
 	}
-	printf(
-		"  %sok%s        %-16s %sconfigure %.1fs, build %.1fs, install %.1fs (%.1fs)%s\n",
-		th.emerald, th.reset, name, th.dim, recipe.ms[STEP_CONFIGURE] / 1000.0,
-		recipe.ms[STEP_BUILD] / 1000.0, recipe.ms[STEP_INSTALL] / 1000.0, ms / 1000.0, th.reset
-	);
+	if (recipe.first == STEP_INSTALL) {
+		printf(
+			"  %sok%s        %-16s %sinstall %.1fs (%s)%s\n", th.emerald, th.reset, name, th.dim,
+			recipe.ms[STEP_INSTALL] / 1000.0, recipe.tool, th.reset
+		);
+	} else {
+		printf(
+			"  %sok%s        %-16s %sconfigure %.1fs, build %.1fs, install %.1fs (%.1fs)%s\n",
+			th.emerald, th.reset, name, th.dim, recipe.ms[STEP_CONFIGURE] / 1000.0,
+			recipe.ms[STEP_BUILD] / 1000.0, recipe.ms[STEP_INSTALL] / 1000.0, ms / 1000.0, th.reset
+		);
+	}
 	fflush(stdout);
 }
 

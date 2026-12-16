@@ -75,3 +75,6 @@ typedef struct {
  * arguments), else `pkg-config` from PATH. */
 Result
 deps_system_lib(SystemLibs *libs, const char *target, const char *module, const SystemLib **out);
+
+// `text` as a shell would split it: backslash escapes, single and double quotes. NULL-terminated.
+const char **deps_split_words(Arena *a, const char *text);

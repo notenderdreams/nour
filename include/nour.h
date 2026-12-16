@@ -57,16 +57,21 @@ struct Executable {
 
 typedef enum {
 	R_CMAKE,
+	R_VCPKG,
 } RecipeTool;
 
-/* An external build Nour runs to make a prebuilt Library from its `.from`.
- * Written in the manifest as `Library name = cmake(git_name, "file", ...);`,
- * never by hand: `.options` of the call land here, the other fields on the
- * Library. */
+/* An external build Nour runs to make a prebuilt Library: CMake on its `.from`, or a
+ * vcpkg package. Written in the manifest as `Library name = cmake(git_name, "file", ...);`
+ * or `Library name = vcpkg("package", ...);`, never by hand: `.options`, `.pc` and
+ * `.features` of the call land here, the other fields on the Library. */
 struct Recipe {
 	RecipeTool	 tool;
 	const char	*lib; // the file to take from the install: "z" is libz.a
 	const char **options; // for the configure step, after Nour's own
+	// A vcpkg() Library: `.lib` is its package.
+	const char	*pc; // the pkg-config module it installs, when not the package's name
+	const char **features; // optional parts of the package
+	bool		 resolved; // set by Nour once the Library's flags are filled in
 };
 
 struct Library {

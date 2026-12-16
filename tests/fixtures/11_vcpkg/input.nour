@@ -1,0 +1,15 @@
+Library zlib = vcpkg("zlib");
+
+Library png = vcpkg("libpng",
+    // read through its own pkg-config module
+    .pc = "libpng16",
+    .features = { "tools", "fast" },
+    .defines = { "PNG_STATIC" },
+);
+
+Executable app = {
+    .root = "main.c",
+    .deps = { &png, &zlib },
+};
+
+Project P = { .targets = { &zlib, &png, &app } };

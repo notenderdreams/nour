@@ -80,7 +80,7 @@ typedef struct {
 	// No more fetches for now: something else may print.
 	void (*fetches_end)(void);
 	// A Library's CMake build starts, then reports each step; recipe_step is repeated while one runs.
-	void (*recipe_begin)(const char *name);
+	void (*recipe_begin)(const char *name, const char *tool); // "cmake" or "vcpkg"
 	void (*recipe_step)(const RecipeStatus *status);
 	void (*recipe_end)(const char *name, bool ok, f64 ms);
 } BuildEvents;

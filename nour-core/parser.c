@@ -1247,7 +1247,7 @@ static const char *cmake_call_start(const char *line)
 		return NULL;
 	}
 	StrView value = sv_trim(sv_fromc(eq + 1));
-	return sv_starts(value, SV("cmake(")) ? value.data : NULL;
+	return sv_starts(value, SV("cmake(")) || sv_starts(value, SV("vcpkg(")) ? value.data : NULL;
 }
 
 // `s` up to a `//` outside a string.
@@ -1356,10 +1356,38 @@ static usize split_call(Arena *a, const char *open, const char *close, StrView *
 	return n;
 }
 
-/* Writes the Recipe of the `cmake(` call in `text` as a static, and the Library
- * as `Library x = { ... };` for the rest of the preprocessor to work on. Returns
- * false, leaving `text` to the compiler to complain about, when the call is not
- * of the form `cmake(git, "file", ...)`. */
+// `.name = { a, b }` in `arg` as `, .name = (const char*[]){ a, b, NULL }`, else "".
+static const char *list_field(Arena *a, StrView arg, const char *name)
+{
+	if (!sv_starts(arg, sv_fromc(name))) {
+		return "";
+	}
+	const char *lb = memchr(arg.data, '{', arg.len);
+	const char *rb = arg.data + arg.len - 1;
+	while (rb > arg.data && *rb != '}') {
+		rb--;
+	}
+	if (!lb || *rb != '}' || rb <= lb) {
+		return "";
+	}
+	StrView body = sv_trim(sv_new(lb + 1, (usize)(rb - lb - 1)));
+	return rnstr_sprintf(
+		a, ", %s = (const char*[]){ %.*s%sNULL }", name, (int)body.len, body.data,
+		(sv_empty(body) || sv_ends(body, SV(","))) ? " " : ", "
+	);
+}
+
+// The fields of a call that belong to its Recipe, not to the Library.
+static bool is_recipe_field(StrView arg, bool vcpkg)
+{
+	return vcpkg ? sv_starts(arg, SV(".features")) || sv_starts(arg, SV(".pc")) :
+				   sv_starts(arg, SV(".options"));
+}
+
+/* Writes the Recipe of the `cmake(` or `vcpkg(` call in `text` as a static, and the
+ * Library as `Library x = { ... };` for the rest of the preprocessor to work on.
+ * Returns false, leaving `text` to the compiler to complain about, when the call is
+ * not of the form `cmake(git, "file", ...)` or `vcpkg("package", ...)`. */
 static bool expand_cmake(Arena *a, const char *text, const char **recipe_c, const char **decl)
 {
 	const char *open  = cmake_call_start(text);
@@ -1367,9 +1395,11 @@ static bool expand_cmake(Arena *a, const char *text, const char **recipe_c, cons
 	if (!close) {
 		return false;
 	}
+	bool	 vcpkg = open[0] == 'v';
+	usize	 first = vcpkg ? 0 : 1; // the argument after the Git, which vcpkg has none of
 	StrView *args;
 	usize	 n = split_call(a, open + 5, close, &args);
-	if (n < 2 || args[1].data[0] != '"') {
+	if (n < first + 1 || args[first].data[0] != '"') {
 		return false;
 	}
 
@@ -1379,38 +1409,34 @@ static bool expand_cmake(Arena *a, const char *text, const char **recipe_c, cons
 	const char *eq	  = strchr(name.data, '=');
 	StrView		ident = sv_trim(sv_new(name.data, (usize)(eq - name.data)));
 
-	const char *options = "";
 	strbuf_open(a);
-	for (usize i = 2; i < n; ++i) {
-		if (sv_starts(args[i], SV(".options"))) {
-			const char *lb = memchr(args[i].data, '{', args[i].len);
-			const char *rb = args[i].data + args[i].len - 1;
-			while (rb > args[i].data && *rb != '}') {
-				rb--;
-			}
-			if (lb && *rb == '}' && rb > lb) {
-				StrView body = sv_trim(sv_new(lb + 1, (usize)(rb - lb - 1)));
-				options		 = rnstr_sprintf(
-					 a, ", .options = (const char*[]){ %.*s%sNULL }", (int)body.len, body.data,
-					 (sv_empty(body) || sv_ends(body, SV(","))) ? " " : ", "
-				 );
-			}
+	for (usize i = first + 1; i < n; ++i) {
+		if (vcpkg) {
+			strbuf_printf(
+				a, "%s",
+				sv_starts(args[i], SV(".pc")) ?
+					rnstr_sprintf(a, ", %.*s", (int)args[i].len, args[i].data) :
+					list_field(a, args[i], ".features")
+			);
+		} else {
+			strbuf_printf(a, "%s", list_field(a, args[i], ".options"));
 		}
 	}
-	strbuf_finish(a);
+	const char *fields = strbuf_finish(a);
 
 	*recipe_c = rnstr_sprintf(
-		a, "static Recipe nour_recipe_%.*s = { .tool = R_CMAKE, .lib = %.*s%s };\n", (int)ident.len,
-		ident.data, (int)args[1].len, args[1].data, options
+		a, "static Recipe nour_recipe_%.*s = { .tool = %s, .lib = %.*s%s };\n", (int)ident.len,
+		ident.data, vcpkg ? "R_VCPKG" : "R_CMAKE", (int)args[first].len, args[first].data, fields
 	);
 
 	strbuf_open(a);
-	strbuf_printf(
-		a, "Library %.*s = { .from = &%.*s, .recipe = &nour_recipe_%.*s", (int)ident.len,
-		ident.data, (int)args[0].len, args[0].data, (int)ident.len, ident.data
-	);
-	for (usize i = 2; i < n; ++i) {
-		if (!sv_starts(args[i], SV(".options"))) {
+	strbuf_printf(a, "Library %.*s = { ", (int)ident.len, ident.data);
+	if (!vcpkg) {
+		strbuf_printf(a, ".from = &%.*s, ", (int)args[0].len, args[0].data);
+	}
+	strbuf_printf(a, ".recipe = &nour_recipe_%.*s", (int)ident.len, ident.data);
+	for (usize i = first + 1; i < n; ++i) {
+		if (!is_recipe_field(args[i], vcpkg)) {
 			strbuf_printf(a, ", %.*s", (int)args[i].len, args[i].data);
 		}
 	}

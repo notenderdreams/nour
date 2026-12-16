@@ -1,0 +1,59 @@
+# vcpkg libraries
+
+A Library can be a vcpkg package. Nour installs it under `.nour/vcpkg/` and links
+it like a prebuilt library.
+
+```c
+Library zlib = vcpkg("zlib");
+Library png  = vcpkg("libpng", .features = { "tools" });
+
+Executable app = {
+	.root = "main.c",
+	.deps = { &png },
+};
+
+Project P = { .targets = { &png, &app } };
+```
+
+## What you need
+
+- `vcpkg` on `PATH`. Nour does not fetch or build it. It sets `VCPKG_ROOT` to the
+  folder the program lives in, unless you have set it.
+- `pkg-config` (or the program `PKG_CONFIG` names). The install is read through
+  the `.pc` files vcpkg writes.
+
+## What happens
+
+1. The first build runs `vcpkg install --classic` (so a `vcpkg.json` in or above
+   the project does not matter) with the folders it writes under `.nour/vcpkg/`:
+   the install, build trees and packages under `<key>/`, and its downloads, which
+   hold vcpkg's own tools and are large, in one folder shared by every key. Its
+   binary cache is off, so nothing lands in your home directory. Build trees and
+   packages are cleaned after each build; only `<key>/installed/` is kept.
+2. Nour asks pkg-config, using only that install's `.pc` files, for the module
+   named like the package. Its compile flags reach your compiles, and its link
+   flags your link, with the package's own dependencies in the order its `.pc`
+   files give: `libpng` links `libpng16.a` and `libz.a`. `PKG_CONFIG_PATH` and
+   `PKG_CONFIG_SYSROOT_DIR` are ignored for this, so a library of yours cannot
+   stand in for the install's.
+3. The next build runs nothing. A different `.features`, host, `VCPKG_ROOT` or
+   `VCPKG_DEFAULT_TRIPLET`, or a new commit in your vcpkg checkout, installs again
+   under another key. The profile and compiler do not: vcpkg is told of neither.
+   A failed pkg-config lookup (a wrong `.pc`) does not cost the install again.
+
+## Fields
+
+- `.features`: optional parts of the package, as in `vcpkg install curl[ssl]`.
+- `.pc`: the pkg-config module, when it is not the package's name.
+- `.defines`, `.ldflags` and the like stay on the Library, as for `cmake()`.
+- `.sources`, `.mods`, `.includes`, `.import` and `.from` are errors: vcpkg decides
+  what is installed.
+
+## Limits
+
+- `--toolchain` with a vcpkg Library stops the build. Cross builds are not done yet.
+- No version pinning: you get what your vcpkg offers.
+- A package with no `.pc` file fails, listing the modules that were installed.
+- Static libraries only.
+
+`nour gc` removes installs no build uses. `nour clean` removes them with `.nour/`.

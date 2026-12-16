@@ -121,12 +121,12 @@ static usize skip_ident(StrView text, usize i, usize end)
 }
 
 /* A call that stands for a block: `github(` or `git(` of a Git, `import(`, `nour(` or
- * `cmake(` of a Library. */
+ * `cmake(` or `vcpkg(` of a Library. */
 static bool is_call(const SchemaKind *kind, StrView value)
 {
 	if (sv_eq_cstr(sv_fromc(kind->name), "Library")) {
 		return sv_starts(value, SV("import(")) || sv_starts(value, SV("nour(")) ||
-			   sv_starts(value, SV("cmake("));
+			   sv_starts(value, SV("cmake(")) || sv_starts(value, SV("vcpkg("));
 	}
 	return sv_eq_cstr(sv_fromc(kind->name), "Git") &&
 		   (sv_starts(value, SV("github(")) || sv_starts(value, SV("git(")));

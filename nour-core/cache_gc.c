@@ -218,11 +218,11 @@ static bool is_cmake_key(const char *name)
 	return n == 32;
 }
 
-/* Removes the installs of cmake() Libraries that no build's live file names. Without a
+/* Removes the installs of cmake() and vcpkg() Libraries that no build's live file names. Without a
  * live directory nothing is known to be unused, as for a target without a list. */
-static Result gc_cmake(Arena *a, const char *dot_nour, usize *removed)
+static Result gc_installs(Arena *a, const char *dot_nour, const char *kind, usize *removed)
 {
-	const char *dir = rnstr_path(a, dot_nour, "cmake", NULL);
+	const char *dir = rnstr_path(a, dot_nour, kind, NULL);
 	const char *live = rnstr_path(a, dir, CMAKE_LIVE_DIR, NULL);
 	if (!fs_dir_exists(live)) {
 		return Ok(NULL);
@@ -285,7 +285,8 @@ Result cache_gc(const char *project_dir, usize *out_removed)
 
 	// A folder of profiles holds folders of targets; a toolchain adds one more level.
 	Try(gc_caches(&a, rnstr_path(&a, dot_nour, "cache", NULL), 2, out_removed));
-	return gc_cmake(&a, dot_nour, out_removed);
+	Try(gc_installs(&a, dot_nour, "cmake", out_removed));
+	return gc_installs(&a, dot_nour, "vcpkg", out_removed);
 }
 
 Result cache_cmake_installs_of(

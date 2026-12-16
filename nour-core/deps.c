@@ -503,7 +503,7 @@ Result deps_collect_transitive(
 
 // pkg-config escapes its output for a shell (`-I/My\ Libs`, `-DNAME=\"x\"`), so
 // it is split as a shell would: backslash escapes, single and double quotes.
-static const char **split_words(Arena *a, const char *text)
+const char **deps_split_words(Arena *a, const char *text)
 {
 	// Each word takes at least one byte of text and its end one more, so these
 	// bound the words and the bytes they need.
@@ -560,7 +560,7 @@ static Result pkg_config(
 	const char *env_program = getenv("PKG_CONFIG");
 	const char *name = (env_program && env_program[0]) ? env_program : "pkg-config";
 	// Cross setups put arguments in PKG_CONFIG, such as "pkgconf --define-prefix".
-	const char **command = split_words(a, name);
+	const char **command = deps_split_words(a, name);
 	const char	*program = command[0] ? fs_find_program(a, command[0]) : NULL;
 	if (!program) {
 		return Err(ERR_PKG_CONFIG_START, name, module, target);
@@ -620,7 +620,7 @@ static Result pkg_config(
 		}
 		return Err(ERR_SYSTEM_LIB, module, target, err);
 	}
-	*out = split_words(a, text);
+	*out = deps_split_words(a, text);
 	return Ok(NULL);
 }
 

@@ -595,3 +595,46 @@ void tool_dir(const char *dir, const char *const *tools)
 		}
 	}
 }
+
+FakeVcpkg fake_vcpkg(const char *dir)
+{
+	FakeVcpkg v;
+	char bin[512];
+	snprintf(bin, sizeof(bin), "%s/vcpkg-bin", dir);
+	snprintf(v.log, sizeof(v.log), "%s/vcpkg.log", dir);
+	snprintf(v.path, sizeof(v.path), "%s:%s", bin, getenv("PATH") ? getenv("PATH") : "");
+
+	char script[3600];
+	snprintf(
+		script, sizeof(script),
+		"#!/bin/sh\n"
+		"echo \"$*\" >> \"%s\"\n"
+		"echo \"VCPKG_ROOT=$VCPKG_ROOT\" >> \"%s\"\n"
+		"if [ -n \"$NOUR_TEST_VCPKG_FAIL\" ]; then echo boom; exit 1; fi\n"
+		"root=\n"
+		"for a in \"$@\"; do case $a in --x-install-root=*) root=${a#--x-install-root=};; esac; done\n"
+		"t=$root/arm64-osx\n"
+		"mkdir -p \"$t/include\" \"$t/lib/pkgconfig\" \"$root/vcpkg\"\n"
+		"echo 'int greet(void);' > \"$t/include/greet.h\"\n"
+		"echo 'int greet(void) { return 7; }' > \"$root/vcpkg/greet.c\"\n"
+		"cc -c \"$root/vcpkg/greet.c\" -o \"$root/vcpkg/greet.o\" && ar rcs \"$t/lib/libgreet.a\" \"$root/vcpkg/greet.o\"\n"
+		"printf 'prefix=${pcfiledir}/../..\\nName: greet\\nDescription: g\\nVersion: 1\\n"
+		"Libs: -L${prefix}/lib -lgreet -pthread\\nCflags: -I${prefix}/include\\n' > \"$t/lib/pkgconfig/greet.pc\"\n",
+		v.log, v.log
+	);
+	write_test_script(bin, "vcpkg", script);
+	return v;
+}
+
+usize fake_vcpkg_calls(const FakeVcpkg *v)
+{
+	arena_scratch(a, 4096);
+	char *text = NULL;
+	Result r = fs_read_file(&a, v->log, &text);
+	result_free(&r);
+	usize n = 0;
+	for (const char *p = r.ok ? text : ""; (p = strstr(p, "install ")); ++p) {
+		n++;
+	}
+	return n;
+}
