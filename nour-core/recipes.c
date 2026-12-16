@@ -10,6 +10,7 @@
 
 #include <errno.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 static Result check_fields(const Library *lib)
@@ -147,16 +148,98 @@ static Result write_toolchain_file(Arena *a, const BuildEnv *env, const char *pa
 	return Ok(NULL);
 }
 
-// Runs `argv` with its output in `log`; a failure is the step's name and what it printed.
-static Result
-run_step(Arena *a, const char *lib, const char *step, const char *const *argv, const char *log)
+void recipes_read_progress(const char *output, RecipeStatus *status)
 {
+	// The last line that opens with a count says where the build is now.
+	const char *line = NULL;
+	for (const char *p = output; p && *p; ++p) {
+		if (*p == '[' && (p == output || p[-1] == '\n')) {
+			line = p;
+		}
+	}
+	if (!line) {
+		return;
+	}
+	char *end = NULL;
+	long a = strtol(line + 1, &end, 10);
+	if (end == line + 1) {
+		return;
+	}
+	if (*end == '%') {
+		status->percent = (i32)a;
+	} else if (*end == '/') {
+		long total = strtol(end + 1, NULL, 10);
+		status->percent = total > 0 ? (i32)(a * 100 / total) : -1;
+	} else {
+		return;
+	}
+
+	// "... Building C object CMakeFiles/z.dir/inflate.c.o"
+	const char *obj = strstr(line, "object ");
+	const char *eol = strpbrk(line, "\r\n");
+	if (!obj || (eol && obj > eol)) {
+		status->file[0] = '\0';
+		return;
+	}
+	StrView path = sv_trim(sv_fromc(obj + 7));
+	if (eol && (usize)(eol - path.data) < path.len) {
+		path.len = (usize)(eol - path.data);
+	}
+	for (usize i = 0; i < path.len; ++i) {
+		if (path.data[i] == '/') {
+			path.data += i + 1;
+			path.len -= i + 1;
+			i = (usize)-1;
+		}
+	}
+	if (path.len > 2 && memcmp(path.data + path.len - 2, ".o", 2) == 0) {
+		path.len -= 2;
+	}
+	snprintf(status->file, sizeof(status->file), "%.*s", (int)path.len, path.data);
+}
+
+static void report(const BuildEvents *events, RecipeStatus *st, const char *log, f64 began)
+{
+	if (strcmp(st->step, "build") == 0 && !st->done) {
+		arena_scratch(a, 4096);
+		char *output = NULL;
+		Result r = fs_read_file(&a, log, &output);
+		result_free(&r); // not created yet
+		recipes_read_progress(output, st);
+	}
+	st->ms = time_ms() - began;
+	events->recipe_step(st);
+}
+
+/* Runs `argv` with its output in `log`; a failure is the step's name and what it printed.
+ * With `events`, the caller is told how the step goes while it runs. */
+static Result run_step(
+	Arena *a, const BuildEvents *events, const char *lib, const char *step, const char *const *argv,
+	const char *log
+) {
+	bool watch = events && events->recipe_step;
 	ProcSpec spec = {.argv = argv, .out_path = log};
 	i32 pid = 0, done = 0;
 	ProcExit exit = {0};
+	f64 began = time_ms();
+	RecipeStatus st = {.name = lib, .step = step, .percent = -1};
 	Try(proc_spawn(&spec, &pid));
-	Try(proc_wait(pid, &done, &exit));
-	if (!exit.signaled && exit.code == 0) {
+	if (!watch) {
+		Try(proc_wait(pid, &done, &exit));
+	}
+	while (watch && !done) {
+		Try(proc_check(pid, &done, &exit));
+		if (!done) {
+			report(events, &st, log, began);
+			proc_sleep_ms(80);
+		}
+	}
+	bool ok = !exit.signaled && exit.code == 0;
+	if (watch && ok) {
+		st.done = true;
+		report(events, &st, log, began);
+	}
+	if (ok) {
 		return Ok(NULL);
 	}
 	char *text = NULL;
@@ -165,9 +248,10 @@ run_step(Arena *a, const char *lib, const char *step, const char *const *argv, c
 	return Err(ERR_RECIPE_STEP, lib, step, r.ok ? text : "(no output)");
 }
 
-static Result
-build_cmake(Arena *a, const BuildEnv *env, const Library *lib, const char *src, const char *key_dir)
-{
+static Result build_cmake(
+	Arena *a, const BuildEnv *env, const BuildEvents *events, const Library *lib, const char *src,
+	const char *key_dir
+) {
 	const Recipe *rec = lib->recipe;
 	const char *cmake = fs_find_program(a, "cmake");
 	if (!cmake) {
@@ -206,14 +290,14 @@ build_cmake(Arena *a, const BuildEnv *env, const Library *lib, const char *src, 
 		cfg[n++] = *o;
 	}
 	cfg[n] = NULL;
-	Try(run_step(a, lib->name, "configure", cfg, log));
+	Try(run_step(a, events, lib->name, "configure", cfg, log));
 
 	const char *jobs = rnstr_sprintf(a, "%u", build_job_count());
 	const char *compile[] = {cmake, "--build", build, "--parallel", jobs, NULL};
-	Try(run_step(a, lib->name, "build", compile, log));
+	Try(run_step(a, events, lib->name, "build", compile, log));
 
 	const char *install[] = {cmake, "--install", build, NULL};
-	return run_step(a, lib->name, "install", install, log);
+	return run_step(a, events, lib->name, "install", install, log);
 }
 
 static bool is_library_file(const char *name)
@@ -274,7 +358,7 @@ static Result record_live(Arena *a, const BuildEnv *env, const Library *lib, con
 	return fs_write_file_atomic(a, rnstr_path(a, dir, name, NULL), key);
 }
 
-static Result resolve_one(Arena *a, const BuildEnv *env, Library *lib)
+static Result resolve_one(Arena *a, const BuildEnv *env, const BuildEvents *events, Library *lib)
 {
 	Try(check_fields(lib));
 	const Git *g = lib->from;
@@ -290,7 +374,15 @@ static Result resolve_one(Arena *a, const BuildEnv *env, Library *lib)
 			Try(fs_remove_dir(key_dir));
 		}
 		Try(fs_create_dir(key_dir));
-		Try(build_cmake(a, env, lib, src, key_dir));
+		f64 began = time_ms();
+		if (events && events->recipe_begin) {
+			events->recipe_begin(lib->name);
+		}
+		Result built = build_cmake(a, env, events, lib, src, key_dir);
+		if (events && events->recipe_end) {
+			events->recipe_end(lib->name, built.ok, time_ms() - began);
+		}
+		Try(built);
 	}
 
 	const char *out = rnstr_path(a, key_dir, "out", NULL);
@@ -313,13 +405,14 @@ static Result resolve_one(Arena *a, const BuildEnv *env, Library *lib)
 	return Ok(NULL);
 }
 
-Result recipes_resolve(Arena *a, const BuildEnv *env, Target **targets, usize count)
-{
+Result recipes_resolve(
+	Arena *a, const BuildEnv *env, Target **targets, usize count, const BuildEvents *events
+) {
 	for (usize i = 0; i < count; ++i) {
 		if (targets[i]->kind != T_LIBRARY || !((Library *)targets[i])->recipe) {
 			continue;
 		}
-		Try(resolve_one(a, env, (Library *)targets[i]));
+		Try(resolve_one(a, env, events, (Library *)targets[i]));
 	}
 	return Ok(NULL);
 }

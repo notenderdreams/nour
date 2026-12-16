@@ -191,6 +191,123 @@ static void action_end(const ActionEnd *end)
 	}
 }
 
+/* A Library's CMake build: one line per step, the build's with a bar of CMake's
+ * own count. Drawn as one write over the last frame, so it does not flicker. */
+enum { STEP_CONFIGURE, STEP_BUILD, STEP_INSTALL, STEP_COUNT };
+#define BAR_W 24
+static const char *const step_names[STEP_COUNT] = {"configure", "build", "install"};
+typedef struct {
+	char name[64];
+	f64	 began;
+	f64	 ms[STEP_COUNT]; // of each step, once it ended
+	bool done[STEP_COUNT];
+	i32	 current;
+	i32	 percent;
+	char file[64];
+	f64	 step_ms;
+} RecipeView;
+static RecipeView recipe;
+
+static usize recipe_line(char *out, usize cap, usize step, f64 now)
+{
+	const char *name = step_names[step];
+	if (recipe.done[step]) {
+		return (usize)snprintf(
+			out, cap, "    %s%-9s  done  %.1fs%s", th.dim, name, recipe.ms[step] / 1000.0, th.reset
+		);
+	}
+	if ((i32)step != recipe.current) {
+		return (usize)snprintf(out, cap, "    %s%-9s  waiting%s", th.dim, name, th.reset);
+	}
+	if (step != STEP_BUILD) {
+		return (usize)snprintf(
+			out, cap, "    %-9s  %srunning  %.1fs%s", name, th.dim, recipe.step_ms / 1000.0,
+			th.reset
+		);
+	}
+	i32 pct = recipe.percent < 0 ? 0 : recipe.percent;
+	i32 filled = pct * BAR_W / 100;
+	char eta[24] = "";
+	if (pct >= 10 && pct < 100) {
+		snprintf(eta, sizeof(eta), "~%.0fs left", recipe.step_ms * (100 - pct) / pct / 1000.0);
+	}
+	(void)now;
+	return (usize)snprintf(
+		out, cap, "    %-9s  [%.*s%s%.*s%s] %s%3d%%%s  %s%-24s %s%s", name, filled,
+		"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx", th.dim, BAR_W - filled,
+		"................................", th.reset, th.bold, pct, th.reset, th.dim, recipe.file,
+		eta, th.reset
+	);
+}
+
+static void recipe_draw(void)
+{
+	char frame[1024];
+	usize n = 0;
+	if (drawn) {
+		n += (usize)snprintf(frame + n, sizeof(frame) - n, "\033[%zuA", drawn);
+	}
+	f64 now = time_ms();
+	n += (usize)snprintf(
+		frame + n, sizeof(frame) - n, "  %scmake %s%s  %s%.1fs%s\033[K\n", th.bold, recipe.name,
+		th.reset, th.dim, (now - recipe.began) / 1000.0, th.reset
+	);
+	for (usize i = 0; i < STEP_COUNT; ++i) {
+		n += recipe_line(frame + n, sizeof(frame) - n, i, now);
+		n += (usize)snprintf(frame + n, sizeof(frame) - n, "\033[K\n");
+	}
+	drawn = 1 + STEP_COUNT;
+	fputs("\033[?7l", stdout); // long lines are cut, not wrapped, so `drawn` stays true
+	fputs(frame, stdout);
+	fputs("\033[?7h", stdout);
+	fflush(stdout);
+}
+
+static void recipe_begin(const char *name)
+{
+	fetchview_finish();
+	clear_live();
+	recipe = (RecipeView){.began = time_ms(), .current = STEP_CONFIGURE, .percent = -1};
+	snprintf(recipe.name, sizeof(recipe.name), "%s", name);
+}
+
+static void recipe_step(const RecipeStatus *st)
+{
+	usize step = 0;
+	while (step + 1 < STEP_COUNT && strcmp(st->step, step_names[step]) != 0) {
+		step++;
+	}
+	recipe.current = (i32)step;
+	recipe.step_ms = st->ms;
+	if (st->done) {
+		recipe.done[step] = true;
+		recipe.ms[step] = st->ms;
+		recipe.current = (i32)step + 1;
+		recipe.step_ms = 0; // the next step has not begun
+	} else if (step == STEP_BUILD) {
+		recipe.percent = st->percent;
+		snprintf(recipe.file, sizeof(recipe.file), "%s", st->file);
+	}
+	if (theme_has_color()) {
+		fetchview_finish();
+		recipe_draw();
+	}
+}
+
+static void recipe_end(const char *name, bool ok, f64 ms)
+{
+	clear_live();
+	if (!ok) {
+		return; // the error says what failed
+	}
+	printf(
+		"  %sok%s        %-16s %sconfigure %.1fs, build %.1fs, install %.1fs (%.1fs)%s\n",
+		th.emerald, th.reset, name, th.dim, recipe.ms[STEP_CONFIGURE] / 1000.0,
+		recipe.ms[STEP_BUILD] / 1000.0, recipe.ms[STEP_INSTALL] / 1000.0, ms / 1000.0, th.reset
+	);
+	fflush(stdout);
+}
+
 const BuildEvents *progress_start(void)
 {
 	static BuildEvents events;
@@ -208,6 +325,9 @@ const BuildEvents *progress_start(void)
 		.fetching		 = theme_has_color() ? fetchview_fetching : NULL,
 		.fetch_end		 = fetchview_end,
 		.fetches_end	 = fetchview_finish,
+		.recipe_begin	 = recipe_begin,
+		.recipe_step	 = recipe_step,
+		.recipe_end		 = recipe_end,
 	};
 	totals = (ProgressTotals){0};
 	timing = false;

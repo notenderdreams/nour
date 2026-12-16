@@ -1244,7 +1244,7 @@ Result build_target(
 	DepPlan plan = {0};
 	Try(deps_resolve(proj, target_name, &a, &plan));
 	Try(gits_prepare(&a, proj, b.env.project_dir, plan.targets, plan.count, build_events, &b.gits));
-	Try(recipes_resolve(&a, &b.env, plan.targets, plan.count));
+	Try(recipes_resolve(&a, &b.env, plan.targets, plan.count, build_events));
 	Try(run_before_actions(&a, &b.env, plan.targets, plan.count, &b.actions));
 	Try(check_targets(&b.env, plan.targets, plan.count));
 
@@ -1289,7 +1289,7 @@ Result build_tests(
 		Try(gits_prepare(
 			&a, proj, b.env.project_dir, plan->targets, plan->count, build_events, &b.gits
 		));
-		Try(recipes_resolve(&a, &b.env, plan->targets, plan->count));
+		Try(recipes_resolve(&a, &b.env, plan->targets, plan->count, build_events));
 		num_deps += plan->count;
 	}
 
