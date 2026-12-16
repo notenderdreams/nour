@@ -1,5 +1,7 @@
 #ifdef __APPLE__
 #define _DARWIN_C_SOURCE 1 // struct stat nanosecond timestamps, hidden by _POSIX_C_SOURCE
+#else
+#define _XOPEN_SOURCE 700 // realpath, hidden by _POSIX_C_SOURCE alone
 #endif
 
 #include "fs.h"

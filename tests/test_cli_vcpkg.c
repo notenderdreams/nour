@@ -184,7 +184,8 @@ TEST(CliVcpkg, a_missing_vcpkg_fails_naming_the_library)
 	char bin[512];
 	snprintf(bin, sizeof(bin), "%s/tools", td.path);
 	tool_dir(
-		bin, (const char *const[]){"sh", "cat", "cc", "ar", "mkdir", "rm", "pkg-config", NULL}
+		bin, (const char *const[]){"sh", "cat", "cc", "ar", "mkdir", "rm", "as", "ld", "pkg-config",
+								   NULL}
 	);
 
 	CliOutput out;
