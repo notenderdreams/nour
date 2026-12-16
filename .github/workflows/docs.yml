@@ -1,0 +1,24 @@
+name: Docs
+
+# The docs site (notenderdreams/nour-docs) builds from docs/ here, so a change to docs/ on main
+# asks Cloudflare Pages to rebuild it.
+on:
+  push:
+    branches: [main]
+    paths: ['docs/**']
+
+permissions: {}
+
+jobs:
+  rebuild:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Trigger the docs site deploy hook
+        env:
+          HOOK: ${{ secrets.DOCS_DEPLOY_HOOK }}
+        run: |
+          if [ -z "$HOOK" ]; then
+            echo "::warning::DOCS_DEPLOY_HOOK is not set; the docs site was not rebuilt"
+            exit 0
+          fi
+          curl -fsS -X POST "$HOOK"
