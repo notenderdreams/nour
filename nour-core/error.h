@@ -137,6 +137,10 @@ typedef enum {
 	ERR_RECIPE_NO_CMAKE,
 	ERR_RECIPE_STEP,
 	ERR_RECIPE_NO_LIB,
+	ERR_RECIPE_NO_VCPKG,
+	ERR_RECIPE_NO_PKG_CONFIG,
+	ERR_RECIPE_NO_PC,
+	ERR_RECIPE_VCPKG_TOOLCHAIN,
 	ERR_MAX,
 } ErrorCode;
 
@@ -308,11 +312,18 @@ __attribute__((unused)) static const char *const messages[] = {
 		"the C compiler is not set up (Command Line Tools missing)\n" HOST_CC_NEEDED
 		"         install: %s",
 	[ERR_RECIPE_FIELDS] =
-		"Library '%s': a cmake() Library builds from its Git: it takes no %s of its own",
+		"Library '%s': a %s() Library builds from its own recipe: it takes no %s of its own",
 	[ERR_RECIPE_NO_FROM] = "Library '%s': a recipe needs a Git to build from (.from)",
 	[ERR_RECIPE_NO_CMAKE] = "Library '%s' is built with CMake, which is not on your PATH",
-	[ERR_RECIPE_STEP] = "Library '%s': cmake %s failed:\n%s",
+	[ERR_RECIPE_STEP] = "Library '%s': %s %s failed:\n%s",
 	[ERR_RECIPE_NO_LIB] = "Library '%s': CMake installed no library '%s'; the install holds: %s",
+	[ERR_RECIPE_NO_VCPKG] = "Library '%s' is installed with vcpkg, which is not on your PATH",
+	[ERR_RECIPE_NO_PKG_CONFIG] =
+		"Library '%s' is installed with vcpkg and read through pkg-config, which is not on your PATH",
+	[ERR_RECIPE_NO_PC] =
+		"Library '%s': vcpkg installed no pkg-config module '%s'; the install holds: %s",
+	[ERR_RECIPE_VCPKG_TOOLCHAIN] =
+		"Library '%s': a vcpkg() Library cannot be built for a Toolchain yet",
 };
 
 #define error_messages messages

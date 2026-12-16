@@ -181,3 +181,16 @@ void tool_dir(const char *dir, const char *const *tools);
 /* run_cli with PKG_CONFIG set to `pkg_config` for that run only, so a failing
  * ASSERT afterwards cannot leak it into later tests. */
 bool run_cli_pkg(const char *cwd, const char *pkg_config, const char *args, CliOutput *out);
+
+/* A vcpkg stand-in on PATH: logs each call (its arguments, then VCPKG_ROOT) and writes the
+ * install vcpkg writes, for a package whose module is `greet`: `<root>/arm64-osx/` with
+ * include/greet.h, lib/libgreet.a (greet() returns 7) and lib/pkgconfig/greet.pc, plus
+ * vcpkg's own `<root>/vcpkg/`. Fails with "boom" while NOUR_TEST_VCPKG_FAIL is set. */
+typedef struct {
+	char log[512];
+	char path[4096]; // a PATH to run with: the stand-in first, then the current one
+} FakeVcpkg;
+
+FakeVcpkg fake_vcpkg(const char *dir);
+// The number of times the stand-in was run.
+usize fake_vcpkg_calls(const FakeVcpkg *v);

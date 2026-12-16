@@ -1,5 +1,6 @@
 #include "recipes.h"
 #include "cache_internal.h"
+#include "deps.h"
 #include "error.h"
 #include "fs.h"
 #include "gits.h"
@@ -13,10 +14,15 @@
 #include <stdlib.h>
 #include <string.h>
 
+static const char *tool_name(const Recipe *r)
+{
+	return r->tool == R_VCPKG ? "vcpkg" : "cmake";
+}
+
 static Result check_fields(const Library *lib)
 {
 	const Recipe *r = lib->recipe;
-	if (!lib->from) {
+	if (r->tool == R_CMAKE && !lib->from) {
 		return Err(ERR_RECIPE_NO_FROM, lib->name);
 	}
 	const char *clash = NULL;
@@ -28,11 +34,12 @@ static Result check_fields(const Library *lib)
 		clash = ".includes";
 	} else if (lib->import) {
 		clash = ".import";
+	} else if (r->tool == R_VCPKG && lib->from) {
+		clash = ".from"; // a package comes from vcpkg, not from a Git
 	}
 	if (clash) {
-		return Err(ERR_RECIPE_FIELDS, lib->name, clash);
+		return Err(ERR_RECIPE_FIELDS, lib->name, tool_name(r), clash);
 	}
-	(void)r;
 	return Ok(NULL);
 }
 
@@ -214,11 +221,11 @@ static void report(const BuildEvents *events, RecipeStatus *st, const char *log,
 /* Runs `argv` with its output in `log`; a failure is the step's name and what it printed.
  * With `events`, the caller is told how the step goes while it runs. */
 static Result run_step(
-	Arena *a, const BuildEvents *events, const char *lib, const char *step, const char *const *argv,
-	const char *log
+	Arena *a, const BuildEvents *events, const Recipe *recipe, const char *lib, const char *step,
+	const char *const *argv, const char *const *env, const char *log
 ) {
 	bool watch = events && events->recipe_step;
-	ProcSpec spec = {.argv = argv, .out_path = log};
+	ProcSpec spec = {.argv = argv, .env = env, .out_path = log};
 	i32 pid = 0, done = 0;
 	ProcExit exit = {0};
 	f64 began = time_ms();
@@ -245,7 +252,7 @@ static Result run_step(
 	char *text = NULL;
 	Result r = fs_read_file(a, log, &text);
 	result_free(&r);
-	return Err(ERR_RECIPE_STEP, lib, step, r.ok ? text : "(no output)");
+	return Err(ERR_RECIPE_STEP, lib, tool_name(recipe), step, r.ok ? text : "(no output)");
 }
 
 static Result build_cmake(
@@ -290,14 +297,14 @@ static Result build_cmake(
 		cfg[n++] = *o;
 	}
 	cfg[n] = NULL;
-	Try(run_step(a, events, lib->name, "configure", cfg, log));
+	Try(run_step(a, events, rec, lib->name, "configure", cfg, NULL, log));
 
 	const char *jobs = rnstr_sprintf(a, "%u", build_job_count());
 	const char *compile[] = {cmake, "--build", build, "--parallel", jobs, NULL};
-	Try(run_step(a, events, lib->name, "build", compile, log));
+	Try(run_step(a, events, rec, lib->name, "build", compile, NULL, log));
 
 	const char *install[] = {cmake, "--install", build, NULL};
-	return run_step(a, events, lib->name, "install", install, log);
+	return run_step(a, events, rec, lib->name, "install", install, NULL, log);
 }
 
 static bool is_library_file(const char *name)
@@ -347,9 +354,10 @@ static Result find_file(Arena *a, const Library *lib, const char *out, const cha
 }
 
 // Tells gc this build still uses `key`, so it keeps that install.
-static Result record_live(Arena *a, const BuildEnv *env, const Library *lib, const char *key)
+static Result
+record_live(Arena *a, const BuildEnv *env, const char *base, const Library *lib, const char *key)
 {
-	const char *dir = rnstr_path(a, env->project_dir, CMAKE_DIR, CMAKE_LIVE_DIR, NULL);
+	const char *dir = rnstr_path(a, env->project_dir, base, CMAKE_LIVE_DIR, NULL);
 	Try(fs_create_dir(dir));
 	char *name = rnstr_sprintf(a, "%s.%s", env->key, lib->name);
 	for (char *c = name; *c; ++c) {
@@ -358,9 +366,275 @@ static Result record_live(Arena *a, const BuildEnv *env, const Library *lib, con
 	return fs_write_file_atomic(a, rnstr_path(a, dir, name, NULL), key);
 }
 
+/* ─── vcpkg() ─── */
+
+// Stands in for the triplet in a cache key: vcpkg's choice is not known before it installs.
+static const char *host_name(void)
+{
+#if defined(__APPLE__)
+#define HOST_OS "macos"
+#elif defined(__linux__)
+#define HOST_OS "linux"
+#else
+#define HOST_OS "other"
+#endif
+#if defined(__aarch64__) || defined(__arm64__)
+	return HOST_OS "-arm64";
+#else
+	return HOST_OS "-x64";
+#endif
+}
+
+static const char *vcpkg_key(Arena *a, const BuildEnv *env, const Library *lib)
+{
+	Hasher h;
+	hasher_init(&h);
+	hasher_feed_str(&h, "vcpkg", lib->recipe->lib);
+	for (const char **f = lib->recipe->features; f && *f; ++f) {
+		hasher_feed_str(&h, "feature", *f);
+	}
+	hasher_feed_str(&h, "profile", env->profile);
+	hasher_feed_str(&h, "cc", env->cc);
+	hasher_feed_str(&h, "compiler", env->compiler_id);
+	hasher_feed_str(&h, "host", host_name());
+	return hasher_hex(a, &h);
+}
+
+// The folder holding vcpkg's `scripts/`: $VCPKG_ROOT, else where the program really lives.
+static const char *vcpkg_root(Arena *a, const char *program)
+{
+	const char *chosen = getenv("VCPKG_ROOT");
+	if (chosen && chosen[0]) {
+		return chosen;
+	}
+	const char *real = fs_real_path(a, program);
+	const char *slash = strrchr(real, '/');
+	return slash ? rnstr_sprintf(a, "%.*s", (int)(slash - real), real) : ".";
+}
+
+// Installs the package and what it needs into `key_dir`, and nowhere else.
+static Result install_vcpkg(
+	Arena *a, const BuildEvents *events, const Library *lib, const char *program,
+	const char *key_dir
+) {
+	const Recipe *rec = lib->recipe;
+	strbuf_open(a);
+	strbuf_printf(a, "%s", rec->lib);
+	for (const char **f = rec->features; f && *f; ++f) {
+		strbuf_printf(a, "%s%s", f == rec->features ? "[" : ",", *f);
+		if (!f[1]) {
+			strbuf_printf(a, "]");
+		}
+	}
+	const char *spec = strbuf_finish(a);
+
+	const char *argv[] = {
+		program,
+		"install",
+		spec,
+		rnstr_sprintf(a, "--x-install-root=%s/installed", key_dir),
+		rnstr_sprintf(a, "--x-buildtrees-root=%s/buildtrees", key_dir),
+		rnstr_sprintf(a, "--x-packages-root=%s/packages", key_dir),
+		rnstr_sprintf(a, "--downloads-root=%s/downloads", key_dir),
+		"--binarysource=clear", // the default cache is in the home directory
+		"--disable-metrics",
+		NULL,
+	};
+	const char *env[] = {rnstr_sprintf(a, "VCPKG_ROOT=%s", vcpkg_root(a, program)), NULL};
+	return run_step(
+		a, events, rec, lib->name, "install", argv, env, rnstr_path(a, key_dir, "log", NULL)
+	);
+}
+
+// The names of the `.pc` files in `dirs`, comma separated.
+static const char *pc_modules(Arena *a, const char *const *dirs)
+{
+	strbuf_open(a);
+	bool any = false;
+	for (; *dirs; ++dirs) {
+		const char **names = NULL;
+		usize count = 0;
+		Result r = fs_list_dir(a, *dirs, &names, &count);
+		result_free(&r);
+		for (usize i = 0; r.ok && i < count; ++i) {
+			usize len = strlen(names[i]);
+			if (len > 3 && strcmp(names[i] + len - 3, ".pc") == 0) {
+				strbuf_printf(a, "%s%.*s", any ? ", " : "", (int)len - 3, names[i]);
+				any = true;
+			}
+		}
+	}
+	const char *text = strbuf_finish(a);
+	return any ? text : "no modules";
+}
+
+// What pkg-config says of `module` in the install's own `.pc` files, and nobody else's.
+static Result read_module(
+	Arena *a, const char *pkg_config, const char *triplet_dir, const Library *lib,
+	const char *module, const char *log, const char ***words
+) {
+	const char *dirs[] = {
+		rnstr_path(a, triplet_dir, "lib", "pkgconfig", NULL),
+		rnstr_path(a, triplet_dir, "share", "pkgconfig", NULL),
+		NULL,
+	};
+	const char *argv[] = {pkg_config, "--cflags", "--libs", module, NULL};
+	const char *env[] = {rnstr_sprintf(a, "PKG_CONFIG_LIBDIR=%s:%s", dirs[0], dirs[1]), NULL};
+	ProcSpec	spec = {.argv = argv, .env = env, .out_path = log, .err_path = log};
+	i32 pid = 0, done = 0;
+	ProcExit	exit = {0};
+	Try(proc_spawn(&spec, &pid));
+	Try(proc_wait(pid, &done, &exit));
+	if (exit.signaled || exit.code != 0) {
+		return Err(ERR_RECIPE_NO_PC, lib->name, module, pc_modules(a, dirs));
+	}
+	char *text = NULL;
+	Try(fs_read_file(a, log, &text));
+	*words = deps_split_words(a, text);
+	return Ok(NULL);
+}
+
+static usize count_words(const char **w)
+{
+	usize n = 0;
+	while (w && w[n]) {
+		n++;
+	}
+	return n;
+}
+
+/* Turns pkg-config's answer into what a prebuilt Library holds: the first -l is the
+ * Library's own file, found in the -L folders; the rest go to the link line in order. */
+// `path` relative to `project_dir` when it lies inside, as the rest of the build expects.
+static const char *project_relative(const char *project_dir, const char *path)
+{
+	usize len = strlen(project_dir);
+	return strncmp(path, project_dir, len) == 0 && path[len] == '/' ? path + len + 1 : path;
+}
+
+static void apply_module(Arena *a, const char *project_dir, Library *lib, const char **words)
+{
+	usize n = count_words(words), have_ld = count_words(lib->ldflags);
+	usize have_inc = count_words(lib->public_includes), have_def = count_words(lib->public_defines);
+	const char **ld = arena_alloc(a, (have_ld + n + 1) * sizeof(*ld));
+	const char **inc = arena_alloc(a, (have_inc + n + 1) * sizeof(*inc));
+	const char **def = arena_alloc(a, (have_def + n + 1) * sizeof(*def));
+	const char **dirs = arena_alloc(a, (n + 1) * sizeof(*dirs));
+	usize nl = 0, ni = 0, nd = 0, ndirs = 0;
+	for (usize i = 0; i < have_ld; ++i) {
+		ld[nl++] = lib->ldflags[i];
+	}
+	for (usize i = 0; i < have_inc; ++i) {
+		inc[ni++] = lib->public_includes[i];
+	}
+	for (usize i = 0; i < have_def; ++i) {
+		def[nd++] = lib->public_defines[i];
+	}
+
+	const char *own = NULL;
+	for (usize i = 0; i < n; ++i) {
+		const char *w = words[i];
+		if (strncmp(w, "-I", 2) == 0 && w[2]) {
+			inc[ni++] = project_relative(project_dir, w + 2);
+		} else if (strncmp(w, "-D", 2) == 0 && w[2]) {
+			def[nd++] = w + 2;
+		} else if (strncmp(w, "-L", 2) == 0 && w[2]) {
+			dirs[ndirs++] = w + 2;
+			ld[nl++] = w;
+		} else if (strncmp(w, "-l", 2) == 0 && w[2] && !own) {
+			own = w + 2;
+		} else if (strncmp(w, "-I", 2) != 0 && strncmp(w, "-D", 2) != 0) {
+			ld[nl++] = w;
+		}
+	}
+	ld[nl] = NULL;
+	inc[ni] = NULL;
+	def[nd] = NULL;
+	lib->ldflags = ld;
+	lib->public_includes = inc;
+	lib->public_defines = def;
+	for (usize d = 0; own && d < ndirs && !lib->path; ++d) {
+		const char *file = rnstr_sprintf(a, "%s/lib%s.a", dirs[d], own);
+		if (fs_file_exists(file)) {
+			lib->path = project_relative(project_dir, file);
+		}
+	}
+	if (own && !lib->path) {
+		// Not a file of the install, such as a system library: leave it to the link.
+		ld[nl++] = rnstr_sprintf(a, "-l%s", own);
+		ld[nl] = NULL;
+	}
+}
+
+static Result resolve_vcpkg(Arena *a, const BuildEnv *env, const BuildEvents *events, Library *lib)
+{
+	if (env->toolchain && env->toolchain[0]) {
+		return Err(ERR_RECIPE_VCPKG_TOOLCHAIN, lib->name);
+	}
+	const char *program = fs_find_program(a, "vcpkg");
+	if (!program) {
+		return Err(ERR_RECIPE_NO_VCPKG, lib->name);
+	}
+	const char *chosen = getenv("PKG_CONFIG");
+	const char *pkg_config = fs_find_program(a, chosen && chosen[0] ? chosen : "pkg-config");
+	if (!pkg_config) {
+		return Err(ERR_RECIPE_NO_PKG_CONFIG, lib->name);
+	}
+
+	const char *key = vcpkg_key(a, env, lib);
+	const char *key_dir = rnstr_path(a, env->project_dir, VCPKG_DIR, key, NULL);
+	const char *done = rnstr_path(a, key_dir, "done", NULL);
+	if (!fs_file_exists(done)) {
+		// A run that never finished left a half-installed tree: start over.
+		if (fs_dir_exists(key_dir)) {
+			Try(fs_remove_dir(key_dir));
+		}
+		Try(fs_create_dir(key_dir));
+		Try(fs_write_file(rnstr_path(a, key_dir, TOOLCHAIN_MARK, NULL), ""));
+		f64 began = time_ms();
+		if (events && events->recipe_begin) {
+			events->recipe_begin(lib->name, "vcpkg");
+		}
+		Result built = install_vcpkg(a, events, lib, program, key_dir);
+		if (events && events->recipe_end) {
+			events->recipe_end(lib->name, built.ok, time_ms() - began);
+		}
+		Try(built);
+	}
+
+	// The install holds one folder named for its triplet, besides vcpkg's own `vcpkg/`.
+	const char	*installed = rnstr_path(a, key_dir, "installed", NULL);
+	const char **names = NULL;
+	usize count = 0;
+	Try(fs_list_dir(a, installed, &names, &count));
+	const char *triplet_dir = NULL;
+	for (usize i = 0; i < count; ++i) {
+		const char *path = rnstr_path(a, installed, names[i], NULL);
+		if (strcmp(names[i], "vcpkg") != 0 && fs_dir_exists(path)) {
+			triplet_dir = path;
+		}
+	}
+	const char *module = lib->recipe->pc ? lib->recipe->pc : lib->recipe->lib;
+	if (!triplet_dir) {
+		return Err(ERR_RECIPE_NO_PC, lib->name, module, "no modules");
+	}
+	const char **words = NULL;
+	Try(read_module(
+		a, pkg_config, triplet_dir, lib, module, rnstr_path(a, key_dir, "pc.log", NULL), &words
+	));
+	apply_module(a, env->project_dir, lib, words);
+	if (!fs_file_exists(done)) {
+		Try(fs_write_file(done, ""));
+	}
+	return record_live(a, env, VCPKG_DIR, lib, key);
+}
+
 static Result resolve_one(Arena *a, const BuildEnv *env, const BuildEvents *events, Library *lib)
 {
 	Try(check_fields(lib));
+	if (lib->recipe->tool == R_VCPKG) {
+		return resolve_vcpkg(a, env, events, lib);
+	}
 	const Git *g = lib->from;
 
 	const char *src = rnstr_path(a, env->project_dir, gits_dir(a, g->name), NULL);
@@ -380,7 +654,7 @@ static Result resolve_one(Arena *a, const BuildEnv *env, const BuildEvents *even
 		));
 		f64 began = time_ms();
 		if (events && events->recipe_begin) {
-			events->recipe_begin(lib->name);
+			events->recipe_begin(lib->name, tool_name(lib->recipe));
 		}
 		Result built = build_cmake(a, env, events, lib, src, key_dir);
 		if (events && events->recipe_end) {
@@ -403,7 +677,7 @@ static Result resolve_one(Arena *a, const BuildEnv *env, const BuildEvents *even
 	const char **includes = arena_alloc(a, 2 * sizeof(*includes));
 	includes[0] = rnstr_path(a, out_rel, "include", NULL);
 	includes[1] = NULL;
-	Try(record_live(a, env, lib, key));
+	Try(record_live(a, env, CMAKE_DIR, lib, key));
 	lib->path = file;
 	lib->public_includes = includes;
 	return Ok(NULL);

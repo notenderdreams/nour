@@ -20,6 +20,8 @@ bool fs_dir_exists(const char *path);
 bool fs_is_executable(const char *path);
 // `name` looked up on PATH as a shell would, or as given when it holds a '/'; NULL if not found.
 const char *fs_find_program(Arena *a, const char *name);
+// `path` with symlinks and `..` resolved; as given when it cannot be.
+const char *fs_real_path(Arena *a, const char *path);
 Result		fs_create_dir(const char *path);
 Result		fs_write_file(const char *path, const char *content);
 Result		fs_remove_dir(const char *path);

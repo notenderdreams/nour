@@ -490,3 +490,9 @@ Result fs_write_if_changed(Arena *a, const char *path, const char *content)
 	// Renamed into place so a concurrent build never reads a half-written file.
 	return fs_write_file_atomic(a, path, content);
 }
+
+const char *fs_real_path(Arena *a, const char *path)
+{
+	char buf[PATH_MAX];
+	return realpath(path, buf) ? rnstr_dup(a, buf) : path;
+}
