@@ -23,21 +23,29 @@ Executable hello = {
 Test unit = {
     .sources = { "tests/*.c" },
     .deps = { &mathlib },
+    .std = "c11",
 };
 Project Hello = {
-    .version = "1.0.0",
+    .version = FIXTURE_VERSION,
     .std = "c17",
     .warnings = 2,
     .targets = { &hello },
 };
 """
-TOOLS = """Toolchain mingw = { .cc = "gcc", .ar = "ar" };
+TOOLS = """#define FIXTURE_VERSION "1.0.0"
+Toolchain mingw = { .cc = "gcc", .ar = "ar" };
 Toolchain msvc = { .cc = "cl", .ar = "lib.exe" };
 """
 MAIN = r"""#include <stdio.h>
 #include <string.h>
 #include <nour/config.h>
 #include "answer.h"
+#if __STDC_VERSION__ != 201710L
+#error expected the project C17 standard
+#endif
+#if defined(NOUR_PROFILE_RELEASE) && !defined(NDEBUG)
+#error expected NDEBUG in release
+#endif
 int main(int argc, char **argv) {
     printf("answer=%d version=%s\n", answer(), NOUR_PKG_VERSION);
     if (argc == 2 && !strcmp(argv[1], "fail")) return 41;
@@ -56,6 +64,9 @@ CASES = """#include <nour/test.h>
 #include <stdlib.h>
 #include <string.h>
 #include "answer.h"
+#if __STDC_VERSION__ != 201112L
+#error expected the test target to override C17 with C11
+#endif
 #ifdef _WIN32
 #include <windows.h>
 #endif
@@ -72,7 +83,7 @@ TEST(win, crash) {
 #ifdef _WIN32
 TEST(win, hold) {
     FILE *started = fopen("test-started", "w");
-    ASSERT_NE(started, NULL);
+    ASSERT_TRUE(started != NULL);
     fclose(started);
     for (unsigned int i = 0; i < 3000; ++i) {
         FILE *release = fopen("test-release", "r");
@@ -112,19 +123,24 @@ def wait_for_file(process, marker):
     assert marker.exists(), marker
 
 
-def check_live_reload(root, manifest):
+def check_live_reload(root, tools):
     # The test command retains its manifest while the test process waits.
     with subprocess.Popen([NOUR, "test", "-f", "win.hold"], cwd=root,
                           stdout=subprocess.PIPE, stderr=subprocess.STDOUT) as old:
         try:
             wait_for_file(old, root / "test-started")
-            write(manifest, MANIFEST.replace("1.0.0", "3.0.0"))
+            upgraded = TOOLS.replace("1.0.0", "3.0.0")
+            write(tools, upgraded)
+            assert "3.0.0" in check(root, "build", "--release")
+            write(tools, '#error broken_included_manifest\n')
+            assert "broken_included_manifest" in check(root, "build", success=False)
+            write(tools, upgraded)
             assert "3.0.0" in check(root, "build", "--release")
         finally:
             write(root / "test-release", "")
             output, _ = old.communicate(timeout=30)
         assert old.returncode == 0 and b"v1.0.0" in output and b"win.hold" in output, output
-    write(manifest, MANIFEST)
+    write(tools, TOOLS)
 
 
 def check_locked_output(root):
@@ -140,6 +156,15 @@ def check_locked_output(root):
         assert old.returncode == 0 and b"version=1.0.0" in output, output
     write(root / "main.c", MAIN)
     check(root, "build")
+
+
+def check_debug_symbols(root, app, *args):
+    pdb = app.with_suffix(".pdb")
+    symbols = pdb.read_bytes()
+    assert symbols and b"hello.pdb\x00" in app.read_bytes(), pdb
+    pdb.unlink()
+    check(root, "build", *args)
+    assert pdb.read_bytes() == symbols, pdb
 
 
 def exercise(root):
@@ -167,19 +192,22 @@ def exercise(root):
     flags = " ".join(item["command"] for item in database)
     assert ("-Wextra" in flags or "/W3" in flags) and "c17" in flags, flags
     assert check(root, "build").count("cached") >= 2
+    if WINDOWS and "/W3" in flags:
+        check_debug_symbols(root, app)
     if WINDOWS:
-        check_live_reload(root, manifest)
+        check_live_reload(root, tools)
         check_locked_output(root)
     write(root / "src/value.h", "#define BASE 41\n")
     output = check(root, "run")
     assert "answer=43" in output and "1 compiled" in output, output
     write(root / "src/value.h", "#define BASE 40\n")
     check(root, "build")
-    write(manifest, MANIFEST.replace("1.0.0", "2.0.0"))
+    write(tools, TOOLS.replace("1.0.0", "2.0.0"))
     output = check(root, "run")
     assert "version=2.0.0" in output and "cached" in output, output
     check(root, "build", "--release")
     assert (root / "build/release" / EXE).is_file()
+    assert not (root / "build/release/hello.pdb").exists()
     write(tools, "bad C declaration;\n")
     check(root, "build", success=False)
     write(tools, TOOLS)
@@ -200,6 +228,7 @@ def exercise(root):
             output = check(root, "run", "--toolchain", name)
             assert "answer=42" in output, output
         assert output.count("cached") >= 2, output
+        check_debug_symbols(root, root / "build/msvc/debug/hello.exe", "--toolchain", "msvc")
         check(root, "clean", "--toolchain", "mingw")
         assert (root / "build/msvc/debug/hello.exe").exists()
         assert not (root / "build/mingw/debug/hello.exe").exists()
