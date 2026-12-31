@@ -8,14 +8,21 @@
 #include "arena.h"
 #include "utils.h"
 
-#include <dirent.h>
 #include <errno.h>
+#include <string.h>
+#ifdef _WIN32
+#include "win_utf.h"
+#endif
+
+#define TEMP_MARKER ".tmp."
+
+#ifndef _WIN32
+#include <dirent.h>
 #include <glob.h>
 #include <limits.h>
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
-#include <string.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -92,20 +99,22 @@ Result fs_create_dir(const char *path)
 	return Ok(NULL);
 }
 
+#endif
+
 Result fs_write_file(const char *path, const char *content)
 {
-	FILE *f = fopen(path, "w");
+	FILE *f = fs_open(path, "wb");
 	if (!f) {
 		return Err(ERR_FILE_OPEN, path, strerror(errno));
 	}
-	defer(fclose, f);
-
-	if (content && fputs(content, f) == EOF) {
+	bool failed = content && fputs(content, f) == EOF;
+	if (fclose(f) || failed) {
 		return Err(ERR_FILE_WRITE, path);
 	}
 	return Ok(NULL);
 }
 
+#ifndef _WIN32
 Result fs_remove_dir(const char *path)
 {
 	if (!fs_dir_exists(path))
@@ -178,8 +187,31 @@ Result fs_list_dir(Arena *a, const char *path, const char ***out_names, usize *o
 	return Ok(NULL);
 }
 
+#endif
+
+#ifdef _WIN32
+static bool fs_tree_dir(const char *path, u64 *size)
+{
+	arena_scratch(a, 512);
+	WIN32_FILE_ATTRIBUTE_DATA data;
+	*size = 0;
+	if (!GetFileAttributesExW(win_wide(&a, path), GetFileExInfoStandard, &data) ||
+		(data.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT)) {
+		return false;
+	}
+	*size = ((u64)data.nFileSizeHigh << 32) | data.nFileSizeLow;
+	return (data.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0;
+}
+#endif
+
 u64 fs_tree_size(const char *path)
 {
+#ifdef _WIN32
+	u64 size;
+	if (!fs_tree_dir(path, &size)) {
+		return size;
+	}
+#else
 	struct stat st;
 	if (lstat(path, &st) != 0) {
 		return 0;
@@ -187,6 +219,7 @@ u64 fs_tree_size(const char *path)
 	if (!S_ISDIR(st.st_mode)) {
 		return (u64)st.st_size;
 	}
+#endif
 
 	arena_scratch(a, 4096);
 	const char **names = NULL;
@@ -207,6 +240,12 @@ const char *fs_glob_escape(Arena *a, const char *path)
 {
 	strbuf_open(a);
 	for (const char *p = path; *p; ++p) {
+#ifdef _WIN32
+		if (*p == '\\') {
+			strbuf_putc(a, '/');
+			continue;
+		}
+#endif
 		if (strchr("*?[]\\", *p)) {
 			strbuf_putc(a, '\\');
 		}
@@ -215,6 +254,7 @@ const char *fs_glob_escape(Arena *a, const char *path)
 	return strbuf_finish(a);
 }
 
+#ifndef _WIN32
 Result fs_glob(Arena *a, const char *pattern, const char ***out_paths, usize *out_count)
 {
 	*out_paths = NULL;
@@ -242,8 +282,6 @@ Result fs_glob(Arena *a, const char *pattern, const char ***out_paths, usize *ou
 	return Ok(NULL);
 }
 
-#define TEMP_MARKER ".tmp."
-
 bool fs_file_nonempty(const char *path)
 {
 	struct stat st;
@@ -264,6 +302,17 @@ bool fs_mtime(const char *path, struct timespec *out)
 	return true;
 }
 
+bool fs_absolute(const char *path, char *out)
+{
+	return realpath(path, out) != NULL;
+}
+
+FILE *fs_open(const char *path, const char *mode)
+{
+	return fopen(path, mode);
+}
+#endif
+
 bool fs_is_up_to_date(const char *output, const char *input)
 {
 	struct timespec out, in;
@@ -281,7 +330,7 @@ Result fs_read_file(Arena *a, const char *path, char **out)
 
 Result fs_read_bytes(Arena *a, const char *path, char **out, usize *out_len)
 {
-	FILE *f = fopen(path, "rb");
+	FILE *f = fs_open(path, "rb");
 	if (!f) {
 		return Err(ERR_FILE_OPEN, path, strerror(errno));
 	}
@@ -303,7 +352,7 @@ Result fs_read_bytes(Arena *a, const char *path, char **out, usize *out_len)
 
 Result fs_read_from(Arena *a, const char *path, usize offset, char **out, usize *out_len)
 {
-	FILE *f = fopen(path, "rb");
+	FILE *f = fs_open(path, "rb");
 	if (!f) {
 		return Err(ERR_FILE_OPEN, path, strerror(errno));
 	}
@@ -327,6 +376,7 @@ Result fs_read_from(Arena *a, const char *path, usize offset, char **out, usize 
 	return Ok(NULL);
 }
 
+#ifndef _WIN32
 Result fs_remove_file(const char *path)
 {
 	if (remove(path) && errno != ENOENT) {
@@ -348,11 +398,6 @@ const char *fs_temp_path(Arena *a, const char *final_path)
 	return rnstr_sprintf(a, "%s" TEMP_MARKER "%ld", final_path, (long)getpid());
 }
 
-bool fs_is_temp(const char *name)
-{
-	return strstr(name, TEMP_MARKER) != NULL;
-}
-
 bool fs_is_stale_temp(const char *name)
 {
 	const char *marker = strstr(name, TEMP_MARKER);
@@ -366,20 +411,39 @@ bool fs_is_stale_temp(const char *name)
 	return kill((pid_t)pid, 0) != 0 && errno == ESRCH;
 }
 
+#endif
+
+bool fs_is_temp(const char *name)
+{
+	return strstr(name, TEMP_MARKER) != NULL;
+}
+
+static void discard_file(const char *path)
+{
+	Result r = fs_remove_file(path);
+	result_free(&r);
+}
+
 Result fs_write_file_atomic(Arena *a, const char *path, const char *content)
 {
 	const char *tmp = fs_temp_path(a, path);
-	defer(remove, tmp);
+	defer(discard_file, tmp);
 	Try(fs_write_file(tmp, content));
 	return fs_rename(tmp, path);
 }
 
 static bool same_bytes(Arena *a, const char *path, const char *data, usize size)
 {
+#ifdef _WIN32
+	if (!fs_file_exists(path)) {
+		return false;
+	}
+#else
 	struct stat st;
 	if (stat(path, &st) || !S_ISREG(st.st_mode) || (usize)st.st_size != size) {
 		return false;
 	}
+#endif
 	char *other;
 	usize other_len;
 	Result r = fs_read_bytes(a, path, &other, &other_len);
@@ -390,15 +454,20 @@ static bool same_bytes(Arena *a, const char *path, const char *data, usize size)
 	return other_len == size && memcmp(data, other, size) == 0;
 }
 
-static Result write_bytes(const char *path, const char *data, usize size, mode_t mode)
+static Result write_bytes(const char *path, const char *data, usize size, u32 mode)
 {
-	FILE *f = fopen(path, "wb");
+	FILE *f = fs_open(path, "wb");
 	if (!f) {
 		return Err(ERR_FILE_OPEN, path, strerror(errno));
 	}
 	bool ok = fwrite(data, 1, size, f) == size;
 	ok = (fclose(f) == 0) && ok;
-	if (!ok || chmod(path, mode)) {
+#ifdef _WIN32
+	(void)mode;
+#else
+	ok = ok && !chmod(path, mode);
+#endif
+	if (!ok) {
 		return Err(ERR_FILE_WRITE, path);
 	}
 	return Ok(NULL);
@@ -406,11 +475,15 @@ static Result write_bytes(const char *path, const char *data, usize size, mode_t
 
 Result fs_copy_file(Arena *a, const char *from, const char *to, bool *out_changed)
 {
+	u32 mode = 0;
+#ifndef _WIN32
 	// The stat gives only the mode: the file may change size before it is read.
 	struct stat st;
 	if (stat(from, &st)) {
 		return Err(ERR_FILE_READ, from, strerror(errno));
 	}
+	mode = st.st_mode & 07777;
+#endif
 	char *data;
 	usize size;
 	Try(fs_read_bytes(a, from, &data, &size));
@@ -424,11 +497,12 @@ Result fs_copy_file(Arena *a, const char *from, const char *to, bool *out_change
 	}
 
 	const char *tmp = fs_temp_path(a, to);
-	defer(remove, tmp);
-	Try(write_bytes(tmp, data, size, st.st_mode & 07777));
+	defer(discard_file, tmp);
+	Try(write_bytes(tmp, data, size, mode));
 	return fs_rename(tmp, to);
 }
 
+#ifndef _WIN32
 static bool link_points_to(const char *link_path, const char *target)
 {
 	char	current[PATH_MAX];
@@ -479,6 +553,8 @@ Result fs_read_link(Arena *a, const char *path, const char **out)
 	return Ok(NULL);
 }
 
+#endif
+
 Result fs_write_if_changed(Arena *a, const char *path, const char *content)
 {
 	// Left alone when unchanged, so its timestamp does not move.
@@ -496,5 +572,5 @@ Result fs_write_if_changed(Arena *a, const char *path, const char *content)
 const char *fs_real_path(Arena *a, const char *path)
 {
 	char buf[PATH_MAX];
-	return realpath(path, buf) ? rnstr_dup(a, buf) : path;
+	return fs_absolute(path, buf) ? rnstr_dup(a, buf) : path;
 }
