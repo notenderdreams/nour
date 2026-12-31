@@ -1,0 +1,105 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v[0-9]*'
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Package version without the leading v
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  package:
+    name: Package ${{ matrix.platform }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: linux-x86_64
+            os: ubuntu-24.04
+          - platform: linux-arm64
+            os: ubuntu-24.04-arm
+          - platform: macos-arm64
+            os: macos-15
+    runs-on: ${{ matrix.os }}
+    env:
+      RELEASE_INPUT: ${{ inputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install xxd
+        if: runner.os == 'Linux'
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq xxd
+
+      - name: Build archive
+        shell: bash
+        run: |
+          if [[ "$GITHUB_REF_TYPE" == tag ]]; then
+            version=${GITHUB_REF_NAME#v}
+          else
+            version=$RELEASE_INPUT
+          fi
+          if [[ ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "Expected a version in MAJOR.MINOR.PATCH form." >&2
+            exit 1
+          fi
+          sh scripts/package-unix.sh "$version" "$RUNNER_TEMP/dist"
+          echo "RELEASE_VERSION=$version" >> "$GITHUB_ENV"
+
+      - name: Smoke-test the packaged installer
+        shell: bash
+        env:
+          PLATFORM: ${{ matrix.platform }}
+        run: |
+          package="nour-v$RELEASE_VERSION-$PLATFORM"
+          smoke=$(mktemp -d)
+          tar -xzf "$RUNNER_TEMP/dist/$package.tar.gz" -C "$smoke"
+          sh "$smoke/$package/install.sh" "$smoke/prefix"
+          export PATH="$smoke/prefix/bin:$PATH"
+          test "$(nour --version)" = "nour v$RELEASE_VERSION"
+          cd "$smoke"
+          nour new calc
+          cd calc
+          nour run
+          nour test -v
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: nour-${{ matrix.platform }}
+          path: ${{ runner.temp }}/dist/*.tar.gz
+          if-no-files-found: error
+
+  release:
+    if: github.event_name == 'push'
+    needs: package
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: nour-*
+          path: dist
+          merge-multiple: true
+
+      - name: Publish GitHub prerelease
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" dist/*.tar.gz \
+            --repo "$GITHUB_REPOSITORY" \
+            --verify-tag \
+            --title "Nour $GITHUB_REF_NAME" \
+            --prerelease \
+            --notes 'Extract the archive for your platform and run `sh install.sh` from its directory. The default installation directory is `~/.local/bin`.'
