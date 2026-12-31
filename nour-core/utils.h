@@ -48,6 +48,11 @@ static inline i32 hex_value(char ch)
 static inline const char *path_basename(const char *path)
 {
 	const char *slash = strrchr(path, '/');
+#ifdef _WIN32
+	const char *back = strrchr(path, '\\');
+	if (back && (!slash || back > slash))
+		slash = back;
+#endif
 	return slash ? slash + 1 : path;
 }
 

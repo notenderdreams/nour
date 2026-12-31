@@ -6,6 +6,24 @@
 #include <errno.h>
 #include <string.h>
 
+#ifdef _WIN32
+TEST(Utils, windows_argument_quoting)
+{
+	arena_scratch(a);
+	EXPECT_STR_EQ(sh_quote(&a, ""), "\"\"");
+	EXPECT_STR_EQ(sh_quote(&a, "one \\"), "\"one \\\\\"");
+	EXPECT_STR_EQ(sh_quote(&a, "a\\\"b"), "\"a\\\\\\\"b\"");
+}
+
+TEST(Utils, windows_drive_roots)
+{
+	arena_scratch(a);
+	EXPECT_STR_EQ(path_normalize(&a, "D:\\src/../a.c"), "D:/a.c");
+	EXPECT_STR_EQ(path_normalize(&a, "D:/../../"), "D:/");
+	EXPECT_STR_EQ(path_dirname(&a, "D:/a.c"), "D:/");
+	EXPECT_STR_EQ(path_basename("D:/src\\a.c"), "a.c");
+}
+#else
 TEST(Utils, sh_quote_plain)
 {
 	arena_scratch(a, 256);
@@ -27,6 +45,7 @@ TEST(Utils, sh_quote_null_and_empty)
 	ASSERT_STR_EQ(sh_quote(&a, NULL), "''");
 	ASSERT_STR_EQ(sh_quote(&a, ""), "''");
 }
+#endif
 
 TEST(Utils, project_build_dir_default)
 {

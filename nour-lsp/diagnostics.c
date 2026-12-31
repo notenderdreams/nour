@@ -9,6 +9,7 @@
 #include "index.h"
 #include "json.h"
 #include "parser.h"
+#include "proc.h"
 #include "toolchain.h"
 #include "uri.h"
 #include "utils.h"
@@ -424,11 +425,21 @@ static Result compile_check(Check *c, const char *generated)
 	// makes gcc count a tab as one column, as clang does.
 	const char *cc = NULL;
 	Try(host_cc(c->a, &cc));
+#ifdef _WIN32
+	const char *cmd = rnstr_sprintf(
+		c->a, "%s %s %s", cc,
+		toolchain_is_msvc(cc) ? "/nologo /std:c11 /Zs" : "-fsyntax-only -ftabstop=1 -x c",
+		sh_quote(c->a, src)
+	);
+	i32 status;
+	Try(proc_run(cmd, log, &status));
+#else
 	const char *cmd = rnstr_sprintf(
 		c->a, "LC_ALL=C %s -fsyntax-only -ftabstop=1 -x c %s > %s 2>&1 < /dev/null", cc,
 		sh_quote(c->a, src), sh_quote(c->a, log)
 	);
 	i32 status = system(cmd);
+#endif
 
 	char *output = NULL;
 	Try(fs_read_file(c->a, log, &output));

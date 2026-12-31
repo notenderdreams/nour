@@ -51,33 +51,45 @@ char *test_read_file(const char *name);
 
 #define NOUR_TEST_ID_(kind, suite, name) nour_##kind##_##suite##_##name
 
-#define TEST(suite, name)                                                          \
-	static void			NOUR_TEST_ID_(fn, suite, name)(void);                      \
-	static NourTestCase NOUR_TEST_ID_(case, suite, name) = {                       \
-		#suite, #name, NOUR_TEST_ID_(fn, suite, name), NULL, NULL                  \
-	};                                                                             \
-	__attribute__((constructor)) static void NOUR_TEST_ID_(reg, suite, name)(void) \
-	{                                                                              \
-		nour_test_register(&NOUR_TEST_ID_(case, suite, name));                     \
-	}                                                                              \
+#if defined(_MSC_VER) && !defined(__clang__)
+// The CRT calls pointers from this section before main.
+#pragma section(".CRT$XCU", read)
+#define NOUR_REGISTER_(id)                                                                  \
+	static void __cdecl id(void);                                                           \
+	__declspec(allocate(".CRT$XCU")) void(__cdecl *const nour_init_##id)(void) = id; \
+	static void __cdecl id(void)
+#else
+#define NOUR_REGISTER_(id) __attribute__((constructor)) static void id(void)
+#endif
+#define NOUR_REGISTER_ID_(id) NOUR_REGISTER_(id)
+
+#define TEST(suite, name)                                         \
+	static void			NOUR_TEST_ID_(fn, suite, name)(void);     \
+	static NourTestCase NOUR_TEST_ID_(case, suite, name) = {      \
+		#suite, #name, NOUR_TEST_ID_(fn, suite, name), NULL, NULL \
+	};                                                            \
+	NOUR_REGISTER_ID_(NOUR_TEST_ID_(reg, suite, name))            \
+	{                                                             \
+		nour_test_register(&NOUR_TEST_ID_(case, suite, name));    \
+	}                                                             \
 	static void NOUR_TEST_ID_(fn, suite, name)(void)
 
 #define TEST_SKIP(suite, name, reason)                                                          \
 	static NourTestCase NOUR_TEST_ID_(case, suite, name) = {#suite, #name, NULL, reason, NULL}; \
-	__attribute__((constructor)) static void NOUR_TEST_ID_(reg, suite, name)(void)              \
+	NOUR_REGISTER_ID_(NOUR_TEST_ID_(reg, suite, name))                                          \
 	{                                                                                           \
 		nour_test_register(&NOUR_TEST_ID_(case, suite, name));                                  \
 	}
 
-#define NOUR_TEST_HOOK_(kind, suite, is_teardown)                                  \
-	static void			NOUR_TEST_ID_(kind, suite, fn)(void);                      \
-	static NourTestHook NOUR_TEST_ID_(kind, suite, hook) = {                       \
-		#suite, NOUR_TEST_ID_(kind, suite, fn), is_teardown, NULL                  \
-	};                                                                             \
-	__attribute__((constructor)) static void NOUR_TEST_ID_(kind, suite, reg)(void) \
-	{                                                                              \
-		nour_test_register_hook(&NOUR_TEST_ID_(kind, suite, hook));                \
-	}                                                                              \
+#define NOUR_TEST_HOOK_(kind, suite, is_teardown)                   \
+	static void			NOUR_TEST_ID_(kind, suite, fn)(void);       \
+	static NourTestHook NOUR_TEST_ID_(kind, suite, hook) = {        \
+		#suite, NOUR_TEST_ID_(kind, suite, fn), is_teardown, NULL   \
+	};                                                              \
+	NOUR_REGISTER_ID_(NOUR_TEST_ID_(kind, suite, reg))              \
+	{                                                               \
+		nour_test_register_hook(&NOUR_TEST_ID_(kind, suite, hook)); \
+	}                                                               \
 	static void NOUR_TEST_ID_(kind, suite, fn)(void)
 
 // Runs before / after every case of `suite`; a teardown runs even when an ASSERT_* failed.
@@ -175,7 +187,7 @@ char *test_read_file(const char *name);
 /* ─── Runner ───
  * Compiled once per test binary by Nour, in a file that defines NOUR_TEST_MAIN.
  *
- * With NOUR_TEST_REPORT=<fd>, it writes one tab-separated event per line there
+ * With NOUR_TEST_REPORT=<fd or Windows path>, it writes one tab-separated event per line there
  * for `nour test` to read:
  *     start <case> | failure <case> <file:line> <message> | pass <case> <ms>
  *     fail <case> <ms> | skip <case> <reason>
@@ -184,8 +196,13 @@ char *test_read_file(const char *name);
 
 #ifdef NOUR_TEST_MAIN
 
+#ifdef _WIN32
+#include <wchar.h>
+#include <windows.h>
+#else
 #include <fcntl.h>
 #include <fnmatch.h>
+#endif
 #include <stdarg.h>
 #include <time.h>
 
@@ -237,7 +254,23 @@ const char *test_data_path(const char *name)
 
 char *test_read_file(const char *name)
 {
+#ifdef _WIN32
+	wchar_t path[4096];
+	const wchar_t *dir = _wgetenv(L"NOUR_TEST_DATA");
+	size_t n = 0;
+	if (dir && *dir && *name != '/' && *name != '\\' && !(name[0] && name[1] == ':')) {
+		n = wcslen(dir);
+		if (n + 1 >= 4096)
+			return NULL;
+		memcpy(path, dir, n * sizeof(*path));
+		path[n++] = L'/';
+	}
+	if (!MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, name, -1, path + n, (int)(4096 - n)))
+		return NULL;
+	FILE *f = _wfopen(path, L"rb");
+#else
 	FILE *f = fopen(test_data_path(name), "rb");
+#endif
 	if (!f) {
 		return NULL;
 	}
@@ -289,9 +322,16 @@ void nour_test_fail(const char *file, int line, bool fatal, const char *fmt, ...
 
 static double nour_now_ms_(void)
 {
+#ifdef _WIN32
+	LARGE_INTEGER freq, tick;
+	QueryPerformanceFrequency(&freq);
+	QueryPerformanceCounter(&tick);
+	return (double)tick.QuadPart * 1000.0 / (double)freq.QuadPart;
+#else
 	struct timespec ts;
 	clock_gettime(CLOCK_MONOTONIC, &ts);
 	return (double)ts.tv_sec * 1e3 + (double)ts.tv_nsec / 1e6;
+#endif
 }
 
 static void nour_run_hooks_(const char *suite, bool teardown)
@@ -318,7 +358,57 @@ static void nour_guarded_hooks_(const char *suite, bool teardown)
 	}
 }
 
-// `filter` is one or more globs separated by ':'; a case matches when any does.
+#ifdef _WIN32
+// Match one glob against an ASCII suite.case identifier. Only the most recent
+// star needs backtracking because it can absorb all earlier unmatched input.
+static bool nour_match_(const char *pat, const char *id)
+{
+	const char *star = NULL, *retry = NULL;
+	while (*id) {
+		if (*pat == '*') {
+			star = ++pat;
+			retry = id;
+			continue;
+		}
+		bool match = *pat == '?' || *pat == *id;
+		if (*pat == '[' && strchr(pat + 1, ']')) {
+			const char *p = pat + 1;
+			bool negate = *p == '!' || *p == '^';
+			p += negate;
+			bool found = false;
+			while (*p != ']') {
+				char first = *p++, last = first;
+				if (*p == '-' && p[1] != ']') {
+					last = p[1];
+					p += 2;
+				}
+				found |= first <= *id && *id <= last;
+			}
+			match = found != negate;
+			pat = p;
+		}
+		if (match) {
+			pat++;
+			id++;
+		} else if (star) {
+			pat = star;
+			id = ++retry;
+		} else {
+			return false;
+		}
+	}
+	while (*pat == '*')
+		pat++;
+	return !*pat;
+}
+#else
+static bool nour_match_(const char *pat, const char *id)
+{
+	return fnmatch(pat, id, 0) == 0;
+}
+#endif
+
+// A case matches when any of the colon-separated globs matches.
 static bool nour_filter_match_(const char *filter, const char *id)
 {
 	char pat[256];
@@ -328,7 +418,7 @@ static bool nour_filter_match_(const char *filter, const char *id)
 		if (len < sizeof(pat)) {
 			memcpy(pat, p, len);
 			pat[len] = '\0';
-			if (fnmatch(pat, id, 0) == 0) {
+			if (nour_match_(pat, id)) {
 				return true;
 			}
 		}
@@ -339,8 +429,13 @@ static bool nour_filter_match_(const char *filter, const char *id)
 
 int main(int argc, char **argv)
 {
-	// Line-buffered even into a file, so what a case printed survives its crash.
+	// Preserve output from a case even if it crashes before returning.
+#ifdef _WIN32
+	setvbuf(stdout, NULL, _IONBF, 0);
+	SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX);
+#else
 	setvbuf(stdout, NULL, _IOLBF, 0);
+#endif
 
 	const char *filter = NULL;
 	bool list = false;
@@ -360,8 +455,18 @@ int main(int argc, char **argv)
 	nour_argc_ = argc - i;
 	nour_argv_ = argv + i;
 
-	// Taken for this binary alone: a process the tests start, such as another
-	// test binary, must not write into this report.
+	// Keep this binary's report private from any nested test runs.
+#ifdef _WIN32
+	const wchar_t *path = _wgetenv(L"NOUR_TEST_REPORT");
+	if (path && path[0]) {
+		nour_report_ = _wfopen(path, L"wbN");
+		_wputenv_s(L"NOUR_TEST_REPORT", L"");
+		if (!nour_report_) {
+			fprintf(stderr, "cannot open test report\n");
+			return 2;
+		}
+	}
+#else
 	const char *fd = getenv("NOUR_TEST_REPORT");
 	if (fd && fd[0]) {
 		int report_fd = atoi(fd);
@@ -369,6 +474,7 @@ int main(int argc, char **argv)
 		nour_report_ = fdopen(report_fd, "w");
 		unsetenv("NOUR_TEST_REPORT");
 	}
+#endif
 
 	int passed = 0, failed = 0, skipped = 0;
 	for (NourTestCase *c = nour_cases_; c; c = c->next) {

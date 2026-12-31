@@ -127,8 +127,10 @@ typedef enum {
 static void put_value(Arena *a, const char *value, Quoting quoting)
 {
 	if (quoting == PUT_SH_WORD) {
-		arena_scratch(tmp, 1024);
-		strbuf_append(a, sh_quote(&tmp, value));
+		// An action body is interpreted by sh even on a Windows host.
+		strbuf_putc(a, '\'');
+		put_value(a, value, PUT_SH_SINGLE);
+		strbuf_putc(a, '\'');
 		return;
 	}
 	for (const char *p = value; *p; ++p) {
@@ -256,6 +258,9 @@ static Result put_exe_path(
 	char host_dir[PATH_MAX];
 	project_out_dir(host_dir, sizeof(host_dir), scope->proj, scope->profile);
 	const char *path = rnstr_path(&tmp, scope->project_dir, host_dir, exe, NULL);
+#ifdef _WIN32
+	path = rnstr_sprintf(&tmp, "%s.exe", path);
+#endif
 	put_value(a, path, quoting);
 	return Ok(NULL);
 }
@@ -601,7 +606,14 @@ action_argv(Arena *a, const Action *action, StrView line, const char *script, co
 	const char **argv = arena_alloc(a, (line.len / 2 + 4) * sizeof(*argv));
 	usize n = 0;
 	if (sv_empty(line)) {
+#ifdef _WIN32
+		const char *shell = fs_find_program(a, "sh");
+		if (!shell)
+			return Err(ERR_INTERPRETER_NOT_FOUND, action_label(action), "sh");
+		argv[n++] = shell;
+#else
 		argv[n++] = "/bin/sh";
+#endif
 		argv[n++] = "-eu";
 	}
 	for (StrView rest = line; !sv_empty(rest = sv_trim(rest));) {
@@ -755,7 +767,7 @@ Result action_run_named(
 		return Err(ERR_INVALID_PROFILE, profile);
 	}
 	char abs_dir[PATH_MAX];
-	if (!realpath(project_dir, abs_dir)) {
+	if (!fs_absolute(project_dir, abs_dir)) {
 		return Err(ERR_FILE_NOT_FOUND, project_dir);
 	}
 
