@@ -52,18 +52,49 @@ int main(int argc, char **argv) {
 }
 """
 CASES = """#include <nour/test.h>
+#include <nour/config.h>
 #include <stdlib.h>
+#include <string.h>
 #include "answer.h"
+#ifdef _WIN32
+#include <windows.h>
+#endif
 TEST(win, pass) { EXPECT_EQ(answer(), 42); }
 TEST(win, failure) { EXPECT_EQ(answer(), 1); }
-TEST(win, crash) { _Exit(99); }
+TEST(win, crash) {
+#ifdef _WIN32
+    SetErrorMode(SEM_NOGPFAULTERRORBOX);
+    RaiseException(EXCEPTION_ACCESS_VIOLATION, EXCEPTION_NONCONTINUABLE, 0, NULL);
+#else
+    _Exit(99);
+#endif
+}
+#ifdef _WIN32
+TEST(win, hold) {
+    FILE *started = fopen("test-started", "w");
+    ASSERT_NE(started, NULL);
+    fclose(started);
+    for (unsigned int i = 0; i < 3000; ++i) {
+        FILE *release = fopen("test-release", "r");
+        if (release) {
+            fclose(release);
+            EXPECT_EQ(strcmp(NOUR_PKG_VERSION, "1.0.0"), 0);
+            return;
+        }
+        Sleep(10);
+    }
+    TEST_FAIL("timed out waiting for the next manifest generation");
+}
+#endif
 """
 
 
-def check(root, *args, success=True, env=None):
+def check(root, *args, success=True, env=None, exit_code=None):
     result = subprocess.run([NOUR, *args], cwd=root, capture_output=True, timeout=120, env=env)
     output = (result.stdout + result.stderr).decode("utf-8", errors="replace")
-    if (result.returncode == 0) != success:
+    if (result.returncode == 0) != success or (
+        exit_code is not None and result.returncode != exit_code
+    ):
         raise AssertionError((args, result.returncode, output))
     return output
 
@@ -73,19 +104,34 @@ def write(path, text):
     path.write_text(text, encoding="utf-8")
 
 
+def wait_for_file(process, marker):
+    for _ in range(300):
+        if marker.exists() or process.poll() is not None:
+            break
+        time.sleep(0.1)
+    assert marker.exists(), marker
+
+
 def check_live_reload(root, manifest):
-    # Hold the original DLL open while the next invocation imports a different version.
+    # The test command retains its manifest while the test process waits.
+    with subprocess.Popen([NOUR, "test", "-f", "win.hold"], cwd=root,
+                          stdout=subprocess.PIPE, stderr=subprocess.STDOUT) as old:
+        try:
+            wait_for_file(old, root / "test-started")
+            write(manifest, MANIFEST.replace("1.0.0", "3.0.0"))
+            assert "3.0.0" in check(root, "build", "--release")
+        finally:
+            write(root / "test-release", "")
+            output, _ = old.communicate(timeout=30)
+        assert old.returncode == 0 and b"v1.0.0" in output and b"win.hold" in output, output
+    write(manifest, MANIFEST)
+
+
+def check_locked_output(root):
     with subprocess.Popen([NOUR, "run", "--", "hold"], cwd=root, stdin=subprocess.PIPE,
                           stdout=subprocess.PIPE, stderr=subprocess.STDOUT) as old:
         try:
-            for _ in range(300):
-                if (root / "started").exists() or old.poll() is not None:
-                    break
-                time.sleep(0.1)
-            assert (root / "started").exists()
-            write(manifest, MANIFEST.replace("1.0.0", "3.0.0"))
-            output = check(root, "build", "--release")
-            assert "3.0.0" in output, output
+            wait_for_file(old, root / "started")
             write(root / "main.c", MAIN.replace("return 41", "return 43"))
             output = check(root, "build", success=False)
             assert "locked" in output.lower() or "running" in output.lower(), output
@@ -93,7 +139,6 @@ def check_live_reload(root, manifest):
             output, _ = old.communicate(b"x", timeout=30)
         assert old.returncode == 0 and b"version=1.0.0" in output, output
     write(root / "main.c", MAIN)
-    write(manifest, MANIFEST)
     check(root, "build")
 
 
@@ -115,7 +160,8 @@ def exercise(root):
     assert "answer=42 version=1.0.0" in check(root, "run", "--", "hello")
     arg = 'space "quote" & tail\\'
     assert f"arg=[{arg}]" in check(root, "run", "--", arg)
-    assert "41" in check(root, "run", "--", "fail", success=False)
+    assert "41" in check(root, "run", "--", "fail", success=False,
+                         exit_code=41 if WINDOWS else None)
     database = json.loads((root / "compile_commands.json").read_text(encoding="utf-8"))
     assert any("main.c" in item["file"] for item in database)
     flags = " ".join(item["command"] for item in database)
@@ -123,6 +169,7 @@ def exercise(root):
     assert check(root, "build").count("cached") >= 2
     if WINDOWS:
         check_live_reload(root, manifest)
+        check_locked_output(root)
     write(root / "src/value.h", "#define BASE 41\n")
     output = check(root, "run")
     assert "answer=43" in output and "1 compiled" in output, output
@@ -161,5 +208,5 @@ def exercise(root):
 
 
 if __name__ == "__main__":
-    with tempfile.TemporaryDirectory(prefix="Nour café ") as directory:
+    with tempfile.TemporaryDirectory(prefix="Nour café β ") as directory:
         exercise(Path(directory))

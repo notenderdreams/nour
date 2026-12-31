@@ -77,13 +77,11 @@ static ProcSpec run_spec(Arena *a, const RunEnv *env, const TestBinary *bin, boo
 	vars[k] = NULL;
 
 	return (ProcSpec){
-		.argv	  = run_argv(a, env, bin, list),
-		.cwd	  = data ? data : env->dir,
-		.env	  = vars,
-		.out_path = run_file(a, env, bin, list ? "list" : "out"),
-#ifndef _WIN32
+		.argv		 = run_argv(a, env, bin, list),
+		.cwd		 = data ? data : env->dir,
+		.env		 = vars,
+		.out_path	 = run_file(a, env, bin, list ? "list" : "out"),
 		.report_path = report,
-#endif
 	};
 }
 

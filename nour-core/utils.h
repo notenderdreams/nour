@@ -67,7 +67,6 @@ const char *path_normalize(Arena *a, const char *path);
 f64 time_ms(void);
 
 // Shell-quoted paths, each preceded by a space, ready to follow a command.
-const char *quote_paths(Arena *a, const char **paths, usize count);
 
 const char *section_banner(const char *name);
 bool		is_valid_name(const char *name);

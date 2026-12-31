@@ -140,6 +140,10 @@ Result proc_run(const char *command, const char *log_path, i32 *status)
 	ProcExit exit;
 	Try(proc_spawn(&spec, &pid));
 	Try(proc_wait(pid, &pid, &exit));
+#ifdef _WIN32
+	*status = exit.code;
+#else
 	*status = exit.signaled ? 128 + exit.signal : exit.code;
+#endif
 	return Ok(NULL);
 }

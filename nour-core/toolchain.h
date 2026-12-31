@@ -10,12 +10,14 @@ typedef enum { OS_OTHER, OS_LINUX, OS_MACOS, OS_WINDOWS } TargetOs;
 
 #ifdef _WIN32
 // Capture both streams because Visual C++ writes the compiler banner to stderr.
-Result toolchain_probe(Arena *a, const char *cc, const char *args, char **text);
+Result		toolchain_probe(Arena *a, const char *cc, const char *args, char **text);
+const char *toolchain_program_path(Arena *a, const char *command);
 #endif
 
 // Whether this compiler command uses the Visual C++ command line.
-bool toolchain_is_msvc(const char *cc);
-bool toolchain_is_librarian(const char *ar);
+bool		toolchain_is_msvc(const char *cc);
+bool		toolchain_is_librarian(const char *ar);
+const char *toolchain_path(const char *project_dir, const char *path);
 
 /* The C compiler of this machine, which builds manifests and the user's code when
  * nothing names one: $NOUR_CC when set, else the first of cc, clang and gcc on

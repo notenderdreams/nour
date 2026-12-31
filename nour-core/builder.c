@@ -96,7 +96,8 @@ collect_module_includes(Arena *a, const Module *mod, const char *project_dir, us
 
 	if (mod->includes) {
 		for (const char **inc = mod->includes; *inc; ++inc) {
-			strbuf_printf(a, " -I%s", sh_quote(a, rnstr_path(a, project_dir, *inc, NULL)));
+			const char *path = rnstr_path(a, project_dir, *inc, NULL);
+			strbuf_printf(a, " -I%s", sh_quote(a, toolchain_path(project_dir, path)));
 		}
 	}
 
@@ -327,7 +328,8 @@ usize build_count_strings(const char **list)
 static void append_includes(Arena *a, const char *project_dir, const char **dirs, usize count)
 {
 	for (usize i = 0; i < count; ++i) {
-		strbuf_printf(a, " -I%s", sh_quote(a, rnstr_path(a, project_dir, dirs[i], NULL)));
+		const char *path = rnstr_path(a, project_dir, dirs[i], NULL);
+		strbuf_printf(a, " -I%s", sh_quote(a, toolchain_path(project_dir, path)));
 	}
 }
 
@@ -407,9 +409,8 @@ Result build_compile_flags(
 	}
 	append_toolchain_flags(a, env);
 	append_each(a, " %s", in->cflags);
-	strbuf_printf(
-		a, " -I%s", sh_quote(a, build_config_include_dir(a, project_dir, env->profile, target))
-	);
+	const char *config = build_config_include_dir(a, project_dir, env->profile, target);
+	strbuf_printf(a, " -I%s", sh_quote(a, toolchain_path(project_dir, config)));
 	append_includes(a, project_dir, in->includes, build_count_strings(in->includes));
 	append_includes(a, project_dir, in->public_includes, build_count_strings(in->public_includes));
 	for (usize i = 0; in->mods && in->mods[i]; ++i) {
@@ -627,7 +628,8 @@ static Result check_prebuilt(const BuildEnv *env, Target *const *targets, usize 
 			return Err(ERR_PREBUILT_WITH_SOURCES, lib->name);
 		}
 		LibLink link = deps_lib_link(lib);
-		if (link == LIB_LINK_NONE) {
+		if (link == LIB_LINK_NONE ||
+			(env->os != OS_WINDOWS && sv_ends(sv_fromc(lib->path), SV(".lib")))) {
 			return Err(ERR_PREBUILT_EXTENSION, lib->name, lib->path);
 		}
 		// STATIC is also what an unset .type reads as, so only SHARED can disagree.
@@ -684,7 +686,8 @@ static Result append_dep_linkargs(Arena *a, const BuildEnv *env, const DepTransi
 {
 	// Static archives: dependents before dependencies (trans order).
 	for (usize i = 0; i < trans->num_static_libs; ++i) {
-		strbuf_printf(a, " %s", sh_quote(a, static_lib_path(a, env, trans->static_libs[i])));
+		const char *path = static_lib_path(a, env, trans->static_libs[i]);
+		strbuf_printf(a, " %s", sh_quote(a, toolchain_path(env->project_dir, path)));
 	}
 
 	// Shared libraries: -L + -l, with $ORIGIN rpath for sibling runtime layout.

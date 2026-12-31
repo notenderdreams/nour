@@ -17,6 +17,13 @@ static StrView program_name(const char *command)
 	return sv_new(command, strcspn(command, " \t"));
 }
 
+#ifdef _WIN32
+const char *toolchain_program_path(Arena *a, const char *command)
+{
+	return fs_find_program(a, rnstr_sv_dup(a, program_name(command)));
+}
+#endif
+
 static bool driver_named(const char *cc, const char *name)
 {
 	if (!cc) {
@@ -49,6 +56,23 @@ bool toolchain_is_msvc(const char *cc)
 bool toolchain_is_librarian(const char *ar)
 {
 	return driver_named(ar, "lib") || driver_named(ar, "llvm-lib");
+}
+
+const char *toolchain_path(const char *project_dir, const char *path)
+{
+#ifdef _WIN32
+	// Children inherit the wide working directory even if their argv uses an ANSI code page.
+	usize len = strlen(project_dir);
+	while (len && project_dir[len - 1] == '/') {
+		len--;
+	}
+	if (len && strncmp(path, project_dir, len) == 0 && path[len] == '/') {
+		return path + len + 1;
+	}
+#else
+	(void)project_dir;
+#endif
+	return path;
 }
 
 // Whether the program a command starts with exists: the command may carry arguments.

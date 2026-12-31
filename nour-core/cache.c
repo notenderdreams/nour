@@ -40,7 +40,7 @@ Result cache_compiler_id(Arena *a, const char *cc, const char **out_id)
 	hasher_feed_str(&h, "cc", cc);
 #ifdef _WIN32
 	// Keep two installations of the same compiler version separate.
-	const char *program = fs_find_program(a, cc);
+	const char *program = toolchain_program_path(a, cc);
 	if (program) {
 		hasher_feed_str(&h, "path", program);
 	}
@@ -229,13 +229,15 @@ Result cache_compile_command(
 	const char *outputs = "";
 	if (object) {
 		outputs = rnstr_sprintf(
-			a, msvc ? " /Fo%s /sourceDependencies %s" : " -o %s -MMD -MF %s", sh_quote(a, object),
-			sh_quote(a, depfile)
+			a, msvc ? " /Fo%s /sourceDependencies %s" : " -o %s -MMD -MF %s",
+			sh_quote(a, toolchain_path(scope->project_dir, object)),
+			sh_quote(a, toolchain_path(scope->project_dir, depfile))
 		);
 	}
 	const char *mode = msvc ? "/nologo /utf-8 /c" : "-c";
 	return Ok(rnstr_sprintf(
-		a, "%s %s %s%s%s%s", scope->cc, mode, sh_quote(a, src), outputs, standard, flags
+		a, "%s %s %s%s%s%s", scope->cc, mode, sh_quote(a, toolchain_path(scope->project_dir, src)),
+		outputs, standard, flags
 	));
 }
 
@@ -560,6 +562,22 @@ typedef struct {
 	bool		joined_output; // /OUT: takes its value in the same argument
 } Publication;
 
+static void cache_remove_temp(const char *path)
+{
+	Result removed = fs_remove_file(path);
+	result_free(&removed);
+}
+
+static const char *
+cache_quote_paths(Arena *a, const CacheScope *scope, const char **paths, usize count)
+{
+	strbuf_open(a);
+	for (usize i = 0; i < count; ++i) {
+		strbuf_printf(a, " %s", sh_quote(a, toolchain_path(scope->project_dir, paths[i])));
+	}
+	return strbuf_finish(a);
+}
+
 /* Ensures <target dir>/<subdir>/<stem>.<key><ext> exists, built by `command
  * <temporary path> operands`, and points `out_path` at it. */
 static Result publish_artifact(
@@ -580,11 +598,11 @@ static Result publish_artifact(
 		const char *tmp = fs_temp_path(a, entry);
 		// `ar rcs` updates in place: a leftover would donate stale members.
 		Try(fs_remove_file(tmp));
-		defer(remove, tmp);
+		defer(cache_remove_temp, tmp);
 
 		const char *cmd = rnstr_sprintf(
-			a, "%s%s%s%s", pub->command, pub->joined_output ? "" : " ", sh_quote(a, tmp),
-			pub->operands
+			a, "%s%s%s%s", pub->command, pub->joined_output ? "" : " ",
+			sh_quote(a, toolchain_path(scope->project_dir, tmp)), pub->operands
 		);
 		i32 status;
 		Try(proc_run(cmd, NULL, &status));
@@ -650,7 +668,7 @@ Result cache_archive(
 		.key		   = hasher_hex(a, &h),
 		.command	   = rnstr_sprintf(a, "%s %s", archiver, librarian ? "/NOLOGO /OUT:" : "rcs"),
 		.joined_output = librarian,
-		.operands	   = quote_paths(a, members, objects->count),
+		.operands	   = cache_quote_paths(a, scope, members, objects->count),
 	};
 	return publish_artifact(a, scope, &pub, out_path, out);
 }
@@ -704,7 +722,8 @@ Result cache_link(
 							 rnstr_sprintf(a, "%s %s %s -o", scope->cc, job->driver_args, job->flags),
 		.joined_output = toolchain_is_msvc(scope->cc),
 		.operands	   = rnstr_sprintf(
-			 a, "%s%s", quote_paths(a, job->objects->objects, job->objects->count), job->args
+			 a, "%s%s", cache_quote_paths(a, scope, job->objects->objects, job->objects->count),
+			 job->args
 		 ),
 	};
 	return publish_artifact(a, scope, &pub, out_path, out);

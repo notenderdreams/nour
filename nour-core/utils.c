@@ -205,15 +205,6 @@ const char *sh_quote(Arena *a, const char *s)
 #endif
 }
 
-const char *quote_paths(Arena *a, const char **paths, usize count)
-{
-	strbuf_open(a);
-	for (usize i = 0; i < count; ++i) {
-		strbuf_printf(a, " %s", sh_quote(a, paths[i]));
-	}
-	return strbuf_finish(a);
-}
-
 f64 time_ms(void)
 {
 #ifdef _WIN32
