@@ -90,9 +90,14 @@ static Result compile_to(const char *cc, const char *src, const char *dest, cons
 	if (toolchain_is_msvc(cc)) {
 		const char *obj = rnstr_sprintf(&a, "%s.obj", dest);
 		defer(remove_intermediate, obj);
+		// LINK can write an export file even when it suppresses the import library.
+		const char *lib = rnstr_sprintf(&a, "%s.lib", dest);
+		defer(remove_intermediate, lib);
+		const char *exp = rnstr_sprintf(&a, "%s.exp", dest);
+		defer(remove_intermediate, exp);
 		const char *cmd = rnstr_sprintf(
-			&a, "%s /nologo /LD /std:c17 /utf-8 /TC %s /Fo%s /link /NOIMPLIB /OUT:%s", cc,
-			sh_quote(&a, src), sh_quote(&a, obj), sh_quote(&a, dest)
+			&a, "%s /nologo /LD /std:c17 /utf-8 /TC %s /Fo%s /link /NOIMPLIB /IMPLIB:%s /OUT:%s",
+			cc, sh_quote(&a, src), sh_quote(&a, obj), sh_quote(&a, lib), sh_quote(&a, dest)
 		);
 		Try(proc_run(cmd, sink, &ret));
 	} else {

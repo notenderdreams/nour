@@ -233,15 +233,19 @@ def exercise(root):
             assert "answer=42" in output, output
         assert output.count("cached") >= 2, output
         check_debug_symbols(root, root / "build/msvc/debug/hello.exe", "--toolchain", "msvc")
+        if VERBOSE:
+            print_tree(root, "Before cleaning the named MinGW toolchain")
         check(root, "clean", "--toolchain", "mingw")
         assert (root / "build/msvc/debug/hello.exe").exists()
         assert not (root / "build/mingw/debug/hello.exe").exists()
         write(manifest, MANIFEST.replace("c17", "gnu11"))
         assert "gnu11" in check(root, "build", "--toolchain", "msvc", success=False)
+    leftovers = list(root.rglob("*.exp"))
+    assert not leftovers, leftovers
 
 
-def print_tree(root):
-    print(f"\nGenerated project tree ({root.name})", flush=True)
+def print_tree(root, heading="Generated project tree"):
+    print(f"\n{heading} ({root.name})", flush=True)
     for path in sorted(root.rglob("*")):
         relative = path.relative_to(root)
         detail = "/" if path.is_dir() else f" ({path.stat().st_size:,} bytes)"

@@ -100,5 +100,6 @@ jobs:
             $tool = Get-Command $name -ErrorAction SilentlyContinue
             if ($tool) { Write-Host "$name $($tool.Source) $($tool.Version)" }
           }
+          if ($env:DRIVER -ne 'msvc') { gcc.exe --version }
           Get-ChildItem bin | Select-Object Name, Length | Format-Table
           & $python tests/windows_cli.py
