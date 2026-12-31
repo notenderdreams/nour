@@ -1,4 +1,5 @@
 #include "hash.h"
+#include "fs.h"
 #include "blake3.h"
 
 #include <errno.h>
@@ -45,7 +46,7 @@ void hasher_feed(Hasher *h, const char *label, const void *data, usize len)
 
 Result hasher_feed_path(Hasher *h, const char *label, const char *path)
 {
-	FILE *f = fopen(path, "rb");
+	FILE *f = fs_open(path, "rb");
 	if (!f) {
 		return Err(ERR_FILE_OPEN, path, strerror(errno));
 	}

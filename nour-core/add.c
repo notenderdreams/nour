@@ -255,7 +255,7 @@ Result add_dependency(
 	}
 
 	char abs_dir[PATH_MAX];
-	if (!realpath(project_dir, abs_dir)) {
+	if (!fs_absolute(project_dir, abs_dir)) {
 		return Err(ERR_FILE_NOT_FOUND, project_dir);
 	}
 	FsHome home = {0};

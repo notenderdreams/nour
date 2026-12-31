@@ -116,7 +116,7 @@ static void put_words(FILE *f, const char **words)
 static Result write_toolchain_file(Arena *a, const BuildEnv *env, const char *path)
 {
 	const Toolchain *t = env->tc;
-	FILE *f = fopen(path, "w");
+	FILE *f = fs_open(path, "w");
 	if (!f) {
 		return Err(ERR_FILE_OPEN, path, strerror(errno));
 	}

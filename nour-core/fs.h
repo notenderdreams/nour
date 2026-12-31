@@ -5,6 +5,11 @@
 
 #include <time.h>
 
+// Resolves an existing path into a PATH_MAX byte buffer.
+bool fs_absolute(const char *path, char *out);
+// Opens a UTF-8 file name. The caller closes it.
+FILE *fs_open(const char *path, const char *mode);
+
 // Where the process was before fs_enter_dir.
 typedef struct {
 	char path[4096];
