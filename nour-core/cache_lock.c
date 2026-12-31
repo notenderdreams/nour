@@ -16,13 +16,11 @@
 #include <unistd.h>
 #endif
 
-static Result lock_project(const char *project_dir, bool exclusive, CacheLock *out_lock)
+static Result
+lock_path(const char *dir, const char *name, bool exclusive, bool wait, CacheLock *out_lock)
 {
 	arena_scratch(a, 512);
-	const char *dot_nour = rnstr_path(&a, project_dir, ".nour", NULL);
-	Try(fs_create_dir(dot_nour));
-
-	const char *path = rnstr_path(&a, dot_nour, "lock", NULL);
+	const char *path = rnstr_path(&a, dir, name, NULL);
 #ifdef _WIN32
 	i32 fd = _wopen(win_wide(&a, path), _O_RDWR | _O_CREAT | _O_NOINHERIT, 0600);
 #else
@@ -33,17 +31,35 @@ static Result lock_project(const char *project_dir, bool exclusive, CacheLock *o
 	}
 #ifdef _WIN32
 	OVERLAPPED offset = {0};
-	DWORD flags = exclusive ? LOCKFILE_EXCLUSIVE_LOCK | LOCKFILE_FAIL_IMMEDIATELY : 0;
+	DWORD flags = exclusive ? LOCKFILE_EXCLUSIVE_LOCK : 0;
+	if (!wait) {
+		flags |= LOCKFILE_FAIL_IMMEDIATELY;
+	}
 	if (!LockFileEx((HANDLE)_get_osfhandle(fd), flags, 0, 1, 0, &offset)) {
 #else
-	if (flock(fd, exclusive ? LOCK_EX | LOCK_NB : LOCK_SH)) {
+	if (flock(fd, (exclusive ? LOCK_EX : LOCK_SH) | (wait ? 0 : LOCK_NB))) {
 #endif
 		close(fd);
-		return Err(ERR_BUILD_RUNNING, project_dir);
+		return Err(ERR_BUILD_RUNNING, dir);
 	}
 	out_lock->fd = fd;
 	return Ok(NULL);
 }
+
+static Result lock_project(const char *project_dir, bool exclusive, CacheLock *out_lock)
+{
+	arena_scratch(a, 512);
+	const char *dir = rnstr_path(&a, project_dir, ".nour", NULL);
+	Try(fs_create_dir(dir));
+	return lock_path(dir, "lock", exclusive, !exclusive, out_lock);
+}
+
+#ifdef _WIN32
+Result cache_lock_link(const char *dir, CacheLock *out_lock)
+{
+	return lock_path(dir, "publish.lock", true, true, out_lock);
+}
+#endif
 
 Result cache_lock_build(const char *project_dir, CacheLock *out_lock)
 {

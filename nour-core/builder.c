@@ -777,7 +777,9 @@ Result build_link(
 	}
 
 	LinkJob job = {
-		.kind			 = req->kind,
+		.kind = req->kind,
+		.debug_symbols =
+			!env->declared && strcmp(env->profile, "debug") == 0 && toolchain_is_msvc(env->cc),
 		.out_name		 = req->out_name,
 		.driver_args	 = req->driver_args,
 		.flags			 = req->flags,

@@ -72,6 +72,7 @@ Result cache_compile(Arena *a, CompilePool *pool);
 
 typedef struct {
 	const char *entry; // the stored file
+	const char *symbols; // optional MSVC symbol file or marker
 	bool		reused; // it existed, and the output link already pointed at it
 } CachedArtifact;
 
@@ -89,6 +90,7 @@ typedef enum {
 
 typedef struct {
 	LinkKind			 kind;
+	bool				 debug_symbols; // built-in MSVC debug profile
 	const char			*out_name; // file name of the output, e.g. "app" or "libx.so"
 	const char			*driver_args; // options for the compiler driver, e.g. "-shared"
 	const char			*flags; // compile flags, which the driver also sees when linking

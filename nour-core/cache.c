@@ -560,12 +560,15 @@ typedef struct {
 	const char *command; // runs up to the file being made
 	const char *operands; // follows it
 	bool		joined_output; // /OUT: takes its value in the same argument
+	bool		debug_symbols;
 } Publication;
 
 static void cache_remove_temp(const char *path)
 {
-	Result removed = fs_remove_file(path);
-	result_free(&removed);
+	if (path) {
+		Result removed = fs_remove_file(path);
+		result_free(&removed);
+	}
 }
 
 static const char *
@@ -593,16 +596,40 @@ static Result publish_artifact(
 		rnstr_sprintf(a, "%.*s", (int)(strlen(pub->out_name) - strlen(ext)), pub->out_name);
 	const char *entry = rnstr_path(a, dir, rnstr_sprintf(a, "%s.%s%s", stem, pub->key, ext), NULL);
 
-	bool existed = entry_is_intact(entry);
+	const char *symbols = NULL;
+	const char *symbol_name = NULL;
+#ifdef _WIN32
+	CacheLock lock = {.fd = -1};
+	defer(cache_unlock, &lock);
+	if (pub->debug_symbols) {
+		// The executable and its PDB must come from the same linker invocation.
+		Try(cache_lock_link(cache_target_dir(a, scope), &lock));
+		symbol_name = rnstr_sprintf(a, "%s.pdb", stem);
+		symbols = rnstr_path(a, dir, rnstr_sprintf(a, "%s.%s.pdb", stem, pub->key), NULL);
+	}
+#endif
+
+	bool existed = entry_is_intact(entry) && (!symbols || fs_file_exists(symbols));
 	if (!existed) {
 		const char *tmp = fs_temp_path(a, entry);
 		// `ar rcs` updates in place: a leftover would donate stale members.
 		Try(fs_remove_file(tmp));
 		defer(cache_remove_temp, tmp);
 
+		const char *tmp_symbols = symbols ? fs_temp_path(a, symbols) : NULL;
+		defer(cache_remove_temp, tmp_symbols);
+		const char *debug = "";
+		if (tmp_symbols) {
+			Try(fs_remove_file(tmp_symbols));
+			debug = rnstr_sprintf(
+				a, " /DEBUG:FULL /PDB:%s /PDBALTPATH:%s",
+				sh_quote(a, toolchain_path(scope->project_dir, tmp_symbols)),
+				sh_quote(a, symbol_name)
+			);
+		}
 		const char *cmd = rnstr_sprintf(
-			a, "%s%s%s%s", pub->command, pub->joined_output ? "" : " ",
-			sh_quote(a, toolchain_path(scope->project_dir, tmp)), pub->operands
+			a, "%s%s%s%s%s", pub->command, pub->joined_output ? "" : " ",
+			sh_quote(a, toolchain_path(scope->project_dir, tmp)), debug, pub->operands
 		);
 		i32 status;
 		Try(proc_run(cmd, NULL, &status));
@@ -616,6 +643,15 @@ static Result publish_artifact(
 			return Err(ERR_BUILD_FAILED, scope->target);
 #endif
 		}
+		if (tmp_symbols) {
+			// A raw linker flag may disable the PDB or send it to a user-chosen path.
+			if (!fs_file_exists(tmp_symbols)) {
+				Try(fs_write_file(tmp_symbols, ""));
+			}
+			// An interrupted rebuild must never pair the previous executable with a new PDB.
+			Try(fs_remove_file(entry));
+			Try(fs_rename(tmp_symbols, symbols));
+		}
 		Try(fs_rename(tmp, entry));
 	}
 
@@ -624,9 +660,18 @@ static Result publish_artifact(
 		fs_temp_path(a, rnstr_path(a, cache_target_dir(a, scope), path_basename(out_path), NULL));
 	bool link_changed = false;
 	Try(fs_swap_link(a, entry, out_path, tmp_link, &link_changed));
+	bool symbols_changed = false;
+	if (symbols && fs_file_nonempty(symbols)) {
+		const char *out_symbols = rnstr_path(a, path_dirname(a, out_path), symbol_name, NULL);
+		Try(fs_copy_file(a, symbols, out_symbols, &symbols_changed));
+	}
 
-	// A link that had to be repaired is a miss, though nothing was rebuilt.
-	*out = (CachedArtifact){.entry = entry, .reused = existed && !link_changed};
+	// An output that had to be repaired is a miss, though nothing was rebuilt.
+	*out = (CachedArtifact){
+		.entry	 = entry,
+		.symbols = symbols,
+		.reused	 = existed && !link_changed && !symbols_changed,
+	};
 	return Ok(NULL);
 }
 
@@ -684,6 +729,11 @@ Result cache_link(
 	hasher_feed_str(&h, "driver-args", job->driver_args);
 	hasher_feed_str(&h, "flags", job->flags);
 	hasher_feed_str(&h, "args", job->args);
+#ifdef _WIN32
+	if (job->debug_symbols) {
+		hasher_feed_str(&h, "debug-symbols", "msvc-pdb");
+	}
+#endif
 	for (usize i = 0; i < job->objects->count; ++i) {
 		hasher_feed_str(&h, "object", path_basename(job->objects->objects[i]));
 	}
@@ -721,6 +771,7 @@ Result cache_link(
 							 "link.exe /NOLOGO /INCREMENTAL:NO /OUT:" :
 							 rnstr_sprintf(a, "%s %s %s -o", scope->cc, job->driver_args, job->flags),
 		.joined_output = toolchain_is_msvc(scope->cc),
+		.debug_symbols = job->debug_symbols,
 		.operands	   = rnstr_sprintf(
 			 a, "%s%s", cache_quote_paths(a, scope, job->objects->objects, job->objects->count),
 			 job->args
