@@ -3,7 +3,12 @@
 #include "lsp.h"
 
 #include <ctype.h>
+#ifdef _WIN32
+#include <fcntl.h>
+#include <io.h>
+#else
 #include <poll.h>
+#endif
 #include <string.h>
 #include <strings.h>
 
@@ -101,14 +106,24 @@ static void write_replies(FILE *out, LspReplies replies)
 // Whether no input arrives within DEBOUNCE_MS. Needs `in` unbuffered, or poll would miss what stdio holds.
 static bool input_quiet(FILE *in)
 {
+#ifdef _WIN32
+	(void)in;
+	// Check eagerly until the Windows editor transport supports debounce.
+	return true;
+#else
 	struct pollfd p = {.fd = fileno(in), .events = POLLIN};
 	return poll(&p, 1, DEBOUNCE_MS) == 0;
+#endif
 }
 
 i32 lsp_run(FILE *in, FILE *out)
 {
 	LspSession s __attribute__((cleanup(lsp_session_free)));
 	lsp_session_init(&s);
+#ifdef _WIN32
+	_setmode(_fileno(in), _O_BINARY);
+	_setmode(_fileno(out), _O_BINARY);
+#endif
 	setvbuf(in, NULL, _IONBF, 0);
 
 	while (!s.exited) {

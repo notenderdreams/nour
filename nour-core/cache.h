@@ -25,9 +25,11 @@ typedef struct {
 	const char *target;
 } CacheScope;
 
-// The flag `src` is compiled with for the scope's standard, with its leading space, or "".
-// It goes before the other flags, so a -std= among them wins.
-const char *cache_standard_flag(Arena *a, const CacheScope *scope, const char *src);
+// Build the editor command when object and depfile are both NULL.
+Result cache_compile_command(
+	Arena *a, const CacheScope *scope, const char *src, const char *flags, const char *object,
+	const char *depfile
+);
 
 // Hash of the compiler command and its `--version` output.
 Result cache_compiler_id(Arena *a, const char *cc, const char **out_id);
@@ -70,6 +72,7 @@ Result cache_compile(Arena *a, CompilePool *pool);
 
 typedef struct {
 	const char *entry; // the stored file
+	const char *symbols; // optional MSVC symbol file or marker
 	bool		reused; // it existed, and the output link already pointed at it
 } CachedArtifact;
 
@@ -87,6 +90,7 @@ typedef enum {
 
 typedef struct {
 	LinkKind			 kind;
+	bool				 debug_symbols; // built-in MSVC debug profile
 	const char			*out_name; // file name of the output, e.g. "app" or "libx.so"
 	const char			*driver_args; // options for the compiler driver, e.g. "-shared"
 	const char			*flags; // compile flags, which the driver also sees when linking

@@ -15,6 +15,7 @@ choosing between a Library and a Module, see
 | `.version` | The project version. |
 | `.cc` | The compiler. |
 | `.std` | The C standard for every target that sets none: see [C standard](#c-standard). |
+| `.warnings` | Portable [warning level](#warning-levels) from 1 to 3. |
 | `.build_dir` | Where outputs go, under `<build_dir>/<profile>`. Defaults to `build`. |
 | `.targets` | Executables and Libraries to build by default, along with their dependencies. |
 | `.exports` | The Libraries others may [import](dependencies.md). Every Library in `.targets` when unset. |
@@ -52,6 +53,7 @@ test runner.
 | `.mods` | [Modules](#module) compiled in. |
 | `.deps` | [Libraries](#library) to link. |
 | `.std` | The C standard of its `.c` sources. Defaults to the Project's: [C standard](#c-standard). |
+| `.warnings` | Portable [warning level](#warning-levels) from 1 to 3. |
 | `.cflags` | Extra compiler flags. |
 | `.ldflags` | Extra linker flags. |
 | `.system` | pkg-config modules, such as `"zlib >= 1.2"`. |
@@ -79,6 +81,7 @@ dependency chain. Private includes and defines apply to the library alone.
 | `.mods` | [Modules](#module) compiled in. |
 | `.deps` | Libraries this one depends on. |
 | `.std` | The C standard of its `.c` sources. Defaults to the Project's: [C standard](#c-standard). |
+| `.warnings` | Portable [warning level](#warning-levels) from 1 to 3. |
 | `.cflags` | Extra compiler flags. |
 | `.ldflags` | Extra linker flags. |
 | `.system` | pkg-config modules, such as `"zlib >= 1.2"`. |
@@ -105,7 +108,7 @@ linked output.
 ## Test
 
 A Test builds one test binary per source matched by `.sources`. It accepts
-`.sources`, `.includes`, `.defines`, `.mods`, `.std`, `.cflags`, `.ldflags`,
+`.sources`, `.includes`, `.defines`, `.mods`, `.std`, `.warnings`, `.cflags`, `.ldflags`,
 `.system` and `.deps` as described under [Executable](#executable), plus
 `.data` for fixtures.
 
@@ -172,6 +175,21 @@ Toolchain arm = { .target = "aarch64-linux-gnu", .sysroot = "sysroots/arm64" };
 A Toolchain requires `.target` or `.cc`. It also accepts `.ar`, `.sysroot`,
 `.cflags` and `.ldflags`. See [Cross-compile](toolchains.md) for their defaults
 and examples.
+
+## Warning levels
+
+Set `.warnings` on a Project, Executable, Library or Test. A target inherits
+the Project level when set to zero or omitted. A Project with zero or no
+setting keeps the compiler default.
+
+| Level | GCC and Clang | MSVC |
+| --- | --- | --- |
+| 1 | `-Wall` | `/W2` |
+| 2 | `-Wall -Wextra` | `/W3` |
+| 3 | `-Wall -Wextra -Wpedantic` | `/W4` |
+
+The diagnostics differ across compilers. Put extra driver-specific flags
+in a Toolchain's `.cflags`.
 
 ## C standard
 

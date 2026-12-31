@@ -4,6 +4,9 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <time.h>
+#ifdef _WIN32
+#include <windows.h>
+#endif
 
 const char *section_banner(const char *name)
 {
@@ -29,10 +32,14 @@ bool is_valid_profile(const char *name)
 
 const char *path_dirname(Arena *a, const char *path)
 {
-	const char *slash = strrchr(path, '/');
-	if (!slash) {
+	const char *base = path_basename(path);
+	if (base == path)
 		return ".";
-	}
+	const char *slash = base - 1;
+#ifdef _WIN32
+	if (slash - path == 2 && path[1] == ':')
+		return rnstr_sv_dup(a, sv_new(path, 3));
+#endif
 	if (slash == path) {
 		return "/";
 	}
@@ -44,8 +51,21 @@ const char *path_normalize(Arena *a, const char *path)
 	usize len = strlen(path);
 	StrView *segs = arena_alloc(a, (len / 2 + 1) * sizeof(*segs));
 	usize n = 0;
-	bool absolute = path[0] == '/';
-	for (const char *p = path; *p;) {
+	const char *root = path;
+#ifdef _WIN32
+	char *normalized = rnstr_dup(a, path);
+	for (char *p = normalized; *p; ++p) {
+		if (*p == '\\')
+			*p = '/';
+	}
+	root = normalized;
+	if (isalpha((u8)root[0]) && root[1] == ':' && root[2] == '/')
+		root += 2;
+	else if (root[0] == '/' && root[1] == '/')
+		root++;
+#endif
+	bool absolute = root[0] == '/';
+	for (const char *p = root; *p;) {
 		const char *slash = strchr(p, '/');
 		usize seg_len = slash ? (usize)(slash - p) : strlen(p);
 		StrView seg = sv_new(p, seg_len);
@@ -63,6 +83,10 @@ const char *path_normalize(Arena *a, const char *path)
 
 	char *out = arena_alloc(a, len + 2);
 	usize o = 0;
+#ifdef _WIN32
+	o = (usize)(root - normalized);
+	memcpy(out, normalized, o);
+#endif
 	if (absolute) {
 		out[o++] = '/';
 	}
@@ -137,6 +161,29 @@ const char *sh_quote(Arena *a, const char *s)
 		s = "";
 	usize n = strlen(s);
 
+#ifdef _WIN32
+	// CRT argument decoding halves backslashes before a quote, including the closing one.
+	char *out = arena_alloc_align(a, n * 2 + 3, 1);
+	char *p = out;
+	*p++	  = '"';
+	for (usize i = 0; i < n;) {
+		usize start = i;
+		while (s[i] == '\\')
+			i++;
+		usize count = i - start;
+		if (!s[i] || s[i] == '"')
+			count *= 2;
+		memset(p, '\\', count);
+		p += count;
+		if (s[i] == '"')
+			*p++ = '\\';
+		if (s[i])
+			*p++ = s[i++];
+	}
+	*p++ = '"';
+	*p	 = '\0';
+	return out;
+#else
 	// Worst case: every byte is a quote, each expanded to '\'' (4 bytes).
 	char *out = arena_alloc_align(a, n * 4 + 4, 1);
 	if (!out)
@@ -155,20 +202,16 @@ const char *sh_quote(Arena *a, const char *s)
 	*p++ = '\'';
 	*p	 = '\0';
 	return out;
-}
-
-const char *quote_paths(Arena *a, const char **paths, usize count)
-{
-	strbuf_open(a);
-	for (usize i = 0; i < count; ++i) {
-		strbuf_printf(a, " %s", sh_quote(a, paths[i]));
-	}
-	return strbuf_finish(a);
+#endif
 }
 
 f64 time_ms(void)
 {
+#ifdef _WIN32
+	return (f64)GetTickCount64();
+#else
 	struct timespec ts;
 	clock_gettime(CLOCK_MONOTONIC, &ts);
 	return (f64)ts.tv_sec * 1000.0 + (f64)ts.tv_nsec / 1000000.0;
+#endif
 }

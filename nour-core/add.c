@@ -225,7 +225,7 @@ static Result write_lines(Arena *a, const char *lines)
 
 	// Beside the loaded manifest's files, which must not change under it.
 	Try(fs_create_dir(".nour"));
-	Result built = loader_build(a, "project.nour", ".nour/add.c", ".nour/add.so", NULL);
+	Result built = loader_build(a, "project.nour", ".nour/add.c", ".nour/add" MANIFEST_EXT, NULL);
 	if (built.ok) {
 		return Ok(NULL);
 	}
@@ -255,7 +255,7 @@ Result add_dependency(
 	}
 
 	char abs_dir[PATH_MAX];
-	if (!realpath(project_dir, abs_dir)) {
+	if (!fs_absolute(project_dir, abs_dir)) {
 		return Err(ERR_FILE_NOT_FOUND, project_dir);
 	}
 	FsHome home = {0};

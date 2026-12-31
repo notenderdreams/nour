@@ -1,6 +1,6 @@
 # Install Nour
 
-Build Nour from source on macOS arm64 or Linux x86_64/arm64. You need a C11
+On macOS arm64 or Linux x86_64/arm64, build Nour from source. You need a C11
 compiler, `make`, `xxd` and `git`.
 
 | Host | Prerequisites |
@@ -30,3 +30,18 @@ absolute `bin` path to your shell configuration. You will still need a compiler
 to build your own projects.
 
 Next, [build your first project](quick-start.md).
+
+## Windows x64
+
+Install x64 MinGW-w64 GCC and Python 3.10 or later. In PowerShell at the
+repository root, check that `gcc --version` finds the compiler, then run
+
+```powershell
+python scripts/bootstrap-windows.py
+.\bin\nour.exe --version
+```
+
+Put the full path to the repository's `bin` directory on PATH. The resulting
+executable builds projects with either MinGW-w64 or MSVC. For MSVC, install
+the Visual Studio C++ build tools and Windows SDK, then use an x64 Developer
+Prompt. See [Windows toolchains](toolchains.md#windows-x64) for a shared project.

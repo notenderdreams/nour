@@ -112,10 +112,12 @@ nour build --toolchain windows   →  build/windows/debug/app.exe
 ```
 
 Each Toolchain has its own outputs and cache, so switching back and forth
-recompiles nothing. Files under `build/` are links into `.nour/cache`: copy them
-to another machine with `cp -L` or `rsync -L`. Git dependencies are shared. Do not name a Toolchain after a
-profile: they share folders. `nour clean --toolchain` refuses a name that holds
-a profile's builds. A tracked action runs again when the Toolchain changes.
+recompiles nothing. Files under `build/` are regular copies on Windows and links
+into `.nour/cache` on macOS and Linux. Follow those links with `cp -L` or `rsync -L`
+when copying to another machine. Git dependencies are shared. Do not name a
+Toolchain after a profile, as they share folders. `nour clean --toolchain` refuses
+a name that holds a profile's builds. A tracked action runs again when the
+Toolchain changes.
 
 `compile_commands.json` describes the last build, so after a toolchain build an
 editor sees the target's flags and headers.
@@ -149,3 +151,61 @@ still searched, so unset it if it points at host libraries.
 
 `{exe:name}` builds its Executable for this machine, into `build/<profile>/`,
 because it runs during the build.
+
+## Windows x64
+
+Use the same project in a MinGW-w64 shell or an x64 Developer Prompt with
+the Visual Studio C tools and Windows SDK configured. Put compiler commands
+on PATH. A project with one configured compiler can use `nour build`, `nour run`
+and `nour test` directly. To keep builds from both compilers, declare them
+once and select one by name.
+
+```c
+Toolchain mingw = { .cc = "gcc", .ar = "ar" };
+Toolchain msvc = { .cc = "cl", .ar = "lib.exe" };
+
+Executable hello = { .root = "main.c" };
+Test unit = { .sources = { "tests/*.c" } };
+Project Hello = {
+    .std = "c17",
+    .warnings = 2,
+    .targets = { &hello },
+    .tests = { &unit },
+};
+```
+
+Save `int main(void) { return 0; }` in `main.c` and put this test in `tests/hello.c`.
+
+```c
+#include <nour/test.h>
+
+TEST(hello, arithmetic) { EXPECT_EQ(2 + 2, 4); }
+```
+
+In a Developer Prompt with MinGW-w64 on PATH, use PowerShell to run
+
+```powershell
+$env:NOUR_CC = "gcc"
+nour run --toolchain mingw
+nour run --toolchain msvc
+nour test --toolchain mingw
+nour test --toolchain msvc
+nour clean --toolchain mingw
+```
+
+`NOUR_CC` selects the compiler Nour uses to load the manifest as a host DLL.
+With no override, Nour tries `cc`, `clang`, `gcc` and `cl` in order. A named
+Toolchain takes precedence over `Project.cc` for the targets. A project that
+sets neither uses the host compiler. MSVC needs a recent Visual Studio 2022
+toolset with C17 and structured source dependencies. Use `cl` with `lib.exe`
+and `link.exe` from that environment. If a tool or Windows header is missing,
+check `where.exe cl`, `where.exe lib` and `where.exe link` in the prompt.
+
+Use `.std`, `.warnings`, includes and defines for common settings. Put GCC-only
+options such as `-fno-common` in the MinGW Toolchain's `.cflags`. Nour passes
+raw flags through. C11 and C17 work with both drivers. GNU dialects require
+GCC. The built-in MSVC debug profile places a `.pdb` next to each executable.
+Build executables and static libraries on Windows. Close running programs
+before replacing them. Project shared libraries and automatic Visual Studio
+discovery are outside the current Windows support. Script actions still
+require the shell and commands used by the script.

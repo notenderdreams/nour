@@ -6,6 +6,9 @@
 
 #include "proc.h"
 
+#ifdef _WIN32
+#include "proc_win.h"
+#else
 #include <errno.h>
 #include <fcntl.h>
 #include <stdlib.h>
@@ -59,7 +62,11 @@ static void exec_child(const ProcSpec *spec)
 			close(fd);
 		}
 	}
-	execv(spec->argv[0], (char *const *)spec->argv);
+	if (spec->command) {
+		execl("/bin/sh", "sh", "-c", spec->command, (char *)NULL);
+	} else {
+		execv(spec->argv[0], (char *const *)spec->argv);
+	}
 	_exit(127);
 }
 
@@ -67,7 +74,7 @@ Result proc_spawn(const ProcSpec *spec, i32 *out_pid)
 {
 	pid_t pid = fork();
 	if (pid < 0) {
-		return Err(ERR_PROC_SPAWN, spec->argv[0], strerror(errno));
+		return Err(ERR_PROC_SPAWN, spec->command ? spec->command : spec->argv[0], strerror(errno));
 	}
 	if (pid == 0) {
 		exec_child(spec);
@@ -122,4 +129,21 @@ u32 proc_cpu_count(void)
 {
 	long n = sysconf(_SC_NPROCESSORS_ONLN);
 	return n > 0 ? (u32)n : 1;
+}
+
+#endif
+
+Result proc_run(const char *command, const char *log_path, i32 *status)
+{
+	ProcSpec spec = {.command = command, .out_path = log_path};
+	i32 pid;
+	ProcExit exit;
+	Try(proc_spawn(&spec, &pid));
+	Try(proc_wait(pid, &pid, &exit));
+#ifdef _WIN32
+	*status = exit.code;
+#else
+	*status = exit.signaled ? 128 + exit.signal : exit.code;
+#endif
+	return Ok(NULL);
 }

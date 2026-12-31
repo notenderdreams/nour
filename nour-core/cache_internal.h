@@ -13,3 +13,7 @@
 
 const char *cache_target_dir(Arena *a, const CacheScope *scope);
 Result		cache_lock_exclusive(const char *project_dir, CacheLock *out_lock);
+
+#ifdef _WIN32
+Result cache_lock_link(const char *dir, CacheLock *out_lock);
+#endif

@@ -48,6 +48,11 @@ static inline i32 hex_value(char ch)
 static inline const char *path_basename(const char *path)
 {
 	const char *slash = strrchr(path, '/');
+#ifdef _WIN32
+	const char *back = strrchr(path, '\\');
+	if (back && (!slash || back > slash))
+		slash = back;
+#endif
 	return slash ? slash + 1 : path;
 }
 
@@ -62,7 +67,6 @@ const char *path_normalize(Arena *a, const char *path);
 f64 time_ms(void);
 
 // Shell-quoted paths, each preceded by a space, ready to follow a command.
-const char *quote_paths(Arena *a, const char **paths, usize count);
 
 const char *section_banner(const char *name);
 bool		is_valid_name(const char *name);

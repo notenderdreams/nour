@@ -34,6 +34,9 @@ Result cache_commit(
 	strbuf_open(a);
 	for (usize i = 0; i < num_artifacts; ++i) {
 		append_live(a, dir, artifacts[i].entry);
+		if (artifacts[i].symbols) {
+			append_live(a, dir, artifacts[i].symbols);
+		}
 	}
 	for (usize i = 0; i < objects->count; ++i) {
 		append_live(a, dir, objects->objects[i]);

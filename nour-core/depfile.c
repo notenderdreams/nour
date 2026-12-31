@@ -1,5 +1,6 @@
 #include "depfile.h"
 #include "fs.h"
+#include "json.h"
 
 #include <string.h>
 
@@ -48,13 +49,48 @@ static const char *next_prerequisite(char **cursor)
 	return start;
 }
 
+// /sourceDependencies records the source separately from the headers it opened.
+static Result read_msvc_dependencies(
+	Arena *a, const char *path, const char *text, const char ***out_deps, usize *out_count
+) {
+	const JsonValue *root = Unwrap(json_parse(a, sv_fromc(text)));
+	const char *source = json_path_str(root, "Data.Source");
+	const JsonValue *includes = json_path(root, "Data.Includes");
+	if (!source || !source[0] || !json_is(includes, JSON_ARRAY)) {
+		return Err(ERR_FILE_READ, path, "missing MSVC source dependencies");
+	}
+	const char **deps = arena_alloc(a, (includes->arr.len + 1) * sizeof(*deps));
+	deps[0] = source;
+	for (usize i = 0; i < includes->arr.len; ++i) {
+		const JsonValue *header = includes->arr.items[i];
+		if (!json_is(header, JSON_STRING) || !header->str.len) {
+			return Err(ERR_FILE_READ, path, "invalid header in MSVC source dependencies");
+		}
+		deps[i + 1] = header->str.data;
+	}
+	*out_deps  = deps;
+	*out_count = includes->arr.len + 1;
+	return Ok(NULL);
+}
+
 Result depfile_read(Arena *a, const char *path, const char ***out_deps, usize *out_count)
 {
 	char *text = NULL;
 	Try(fs_read_file(a, path, &text));
+	if (strncmp(text, "\xef\xbb\xbf", 3) == 0) {
+		text += 3;
+	}
+	text += strspn(text, " \t\r\n");
+	if (text[0] == '{') {
+		return read_msvc_dependencies(a, path, text, out_deps, out_count);
+	}
 
 	// The rule's target ends at the first ':' followed by a separator.
 	char *cursor = text;
+	// A Windows drive prefix may be followed by a backslash too.
+	if (text[0] && text[1] == ':' && (text[2] == '\\' || text[2] == '/')) {
+		cursor += 2;
+	}
 	while (*cursor && !(*cursor == ':' && (cursor[1] == '\0' || strchr(" \t\r\n\\", cursor[1])))) {
 		cursor++;
 	}

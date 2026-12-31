@@ -140,8 +140,8 @@ static bool is_pending(const Library *lib)
 static Result check_no_fields(const Library *lib)
 {
 	if (lib->type != STATIC || lib->path || lib->sources || lib->includes || lib->mods ||
-		lib->public_includes || lib->defines || lib->public_defines || lib->std || lib->cflags ||
-		lib->ldflags || lib->system || lib->deps || lib->before || lib->after) {
+		lib->public_includes || lib->defines || lib->public_defines || lib->std || lib->warnings ||
+		lib->cflags || lib->ldflags || lib->system || lib->deps || lib->before || lib->after) {
 		return Err(ERR_IMPORT_FIELDS, lib->name, lib->name);
 	}
 	return Ok(NULL);
@@ -328,10 +328,12 @@ static Result load_repo(Repo *r)
 	const char *dir = rnstr_path(a, base, path_basename(r->dir), NULL);
 	Try(fs_create_dir(base));
 	Try(fs_create_dir(dir));
-	const char *so = rnstr_path(a, dir, "manifest.so", NULL);
+	const char *so = rnstr_path(a, dir, "manifest" MANIFEST_EXT, NULL);
 	// What its compiler says goes through the caller, which may be drawing.
 	const char *log = rnstr_path(a, dir, "manifest.log", NULL);
-	Result built = loader_build(a, source, rnstr_path(a, dir, "manifest.c", NULL), so, log);
+	Result built = loader_build_open(
+		 a, source, rnstr_path(a, dir, "manifest.c", NULL), so, log, &r->handle, &r->proj
+	 );
 	char *said = NULL;
 	Result read = fs_read_file(a, log, &said);
 	result_free(&read); // nothing was compiled
@@ -345,7 +347,6 @@ static Result load_repo(Repo *r)
 		}
 	}
 	Try(built);
-	Try(loader_open(so, &r->handle, &r->proj));
 	imports_list_targets(a, r->proj);
 	Try(imports_check_exports(r->proj));
 	Try(gits_prune(a, state.root, state.project_dir, r->name, r->proj->gits));
@@ -460,6 +461,7 @@ static Result fill(Repo *r, const Library *theirs, Library **out)
 	lib.path = theirs->path ? gits_rebase(a, base, theirs->path) : NULL;
 	lib.mods = copy_modules(base, theirs->mods, 0);
 	// "" asks for the compiler's default, not the user's Project.std.
+	lib.warnings = theirs->warnings ? theirs->warnings : r->proj->warnings;
 	lib.std = theirs->std ? theirs->std : r->proj->std ? r->proj->std : "";
 	lib.package = r->proj;
 	lib.package_target = theirs->name;

@@ -99,6 +99,10 @@ static inline bool test_tmpdir_make(char *buf, usize cap)
 	const char *dir = NULL;
 	Result r = fs_make_temp_dir(&a, "nour_test_", &dir);
 	if (!r.ok || strlen(dir) >= cap) {
+		if (r.ok) {
+			Result cleanup = fs_remove_dir(dir);
+			result_free(&cleanup);
+		}
 		result_free(&r);
 		buf[0] = '\0';
 		return false;
@@ -111,13 +115,16 @@ static inline void test_tmpdir_cleanup(const char *path)
 {
 	if (!path || !path[0])
 		return;
-	char cmd[1024];
-	snprintf(cmd, sizeof(cmd), "rm -rf \"%s\"", path);
-	system(cmd);
+	Result r = fs_remove_dir(path);
+	result_free(&r);
 }
 
 typedef struct {
+#ifdef _WIN32
+	char path[4096];
+#else
 	char path[256];
+#endif
 } TmpDir;
 
 static inline void tmpdir_drop(TmpDir *t)

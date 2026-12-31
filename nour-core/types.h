@@ -7,6 +7,12 @@
 #include <stdbool.h>
 #include <stdlib.h>
 
+#ifdef _WIN32
+#include <limits.h>
+#undef PATH_MAX
+#define PATH_MAX 4096
+#endif
+
 typedef int8_t	 i8;
 typedef uint8_t	 u8;
 typedef int32_t	 i32;

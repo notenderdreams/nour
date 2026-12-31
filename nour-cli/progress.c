@@ -12,7 +12,9 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#ifndef _WIN32
 #include <sys/ioctl.h>
+#endif
 #include <unistd.h>
 
 static ProgressTotals totals;
@@ -47,9 +49,13 @@ static void target_begin(void)
 // The live area must fit on screen, or the cursor cannot get back to its top.
 static usize max_lines(void)
 {
+#ifdef _WIN32
+	return 20;
+#else
 	struct winsize w;
 	usize rows = (ioctl(STDOUT_FILENO, TIOCGWINSZ, &w) == 0 && w.ws_row) ? w.ws_row : 24;
 	return rows > 8 ? rows - 4 : 4;
+#endif
 }
 
 static i32 by_target_then_path(const void *a, const void *b)

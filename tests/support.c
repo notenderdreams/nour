@@ -1,39 +1,36 @@
-#include "progress.h"
-#include "theme.h"
 #include "support.h"
-#include "builder.h"
 #include "arena.h"
 #include "utils.h"
+#include "proc.h"
 
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#ifndef _WIN32
+#include "progress.h"
+#include "theme.h"
+#include "builder.h"
 #include <sys/stat.h>
 #include <limits.h>
 #include <sys/wait.h>
 #include <unistd.h>
+#endif
 
 void write_test_file(const char *dir, const char *relpath, const char *content)
 {
-	char full[512];
-	snprintf(full, sizeof(full), "%s/%s", dir, relpath);
-
-	char *slash = strrchr(full, '/');
-	if (slash) {
-		*slash = '\0';
-		char mkdir_cmd[600];
-		snprintf(mkdir_cmd, sizeof(mkdir_cmd), "mkdir -p \"%s\"", full);
-		(void)system(mkdir_cmd);
-		*slash = '/';
-	}
-
-	FILE *f = fopen(full, "w");
-	if (!f)
+	arena_scratch(a);
+	const char *path = rnstr_path(&a, dir, relpath, NULL);
+	Result r = fs_create_dir(path_dirname(&a, path));
+	if (r.ok)
+		r = fs_write_file(path, content);
+	if (!r.ok) {
+		fprintf(stderr, "%s\n", r.error);
+		result_free(&r);
 		abort();
-	defer(fclose, f);
-	fputs(content, f);
+	}
 }
 
+#ifndef _WIN32
 void write_test_script(const char *dir, const char *relpath, const char *content)
 {
 	write_test_file(dir, relpath, content);
@@ -485,101 +482,90 @@ const char *build_output(const Project *proj, const char *dir, char *buf, usize 
 	return buf;
 }
 
-// bin/nour, looked up from the repo root or from tests/fixtures, where `nour test` runs.
-static bool get_nour_bin(char *buf)
+#endif
+
+// Resolve the CLI before entering the temporary project.
+static const char *get_nour_bin(Arena *a)
 {
-	if (realpath("bin/nour", buf))
-		return true;
-	if (realpath("./nour", buf))
-		return true;
-	if (realpath("../bin/nour", buf))
-		return true;
-	if (realpath("../../bin/nour", buf))
-		return true;
-	return false;
+#ifdef _WIN32
+	const char *name = "nour.exe";
+#else
+	const char *name = "nour";
+#endif
+	const char *dirs[] = {"bin", ".", "../bin", "../../bin"};
+	for (usize i = 0; i < sizeof(dirs) / sizeof(*dirs); ++i) {
+		const char *path = rnstr_path(a, dirs[i], name, NULL);
+		if (fs_is_executable(path))
+			return fs_real_path(a, path);
+	}
+	return NULL;
 }
 
-bool run_cli(const char *cwd, const char *args, CliOutput *out)
+// Keep the bytes as written, including protocol framing in the LSP tests.
+static bool read_capture(const char *path, char *dst, usize cap)
 {
-	char nour_bin[PATH_MAX];
-	if (!get_nour_bin(nour_bin)) {
+	FILE *f = fs_open(path, "rb");
+	if (!f)
 		return false;
-	}
-
-	char out_file[PATH_MAX], err_file[PATH_MAX];
-	snprintf(out_file, sizeof(out_file), "/tmp/nour_out_%d.txt", getpid());
-	snprintf(err_file, sizeof(err_file), "/tmp/nour_err_%d.txt", getpid());
-
-	char cmd[4096];
-	if (cwd && cwd[0]) {
-		snprintf(
-			cmd, sizeof(cmd), "cd \"%s\" && \"%s\" %s > \"%s\" 2> \"%s\"", cwd, nour_bin,
-			args ? args : "", out_file, err_file
-		);
-	} else {
-		snprintf(
-			cmd, sizeof(cmd), "\"%s\" %s > \"%s\" 2> \"%s\"", nour_bin, args ? args : "", out_file,
-			err_file
-		);
-	}
-
-	i32 status = system(cmd);
-	if (WIFEXITED(status)) {
-		out->exit_code = WEXITSTATUS(status);
-	} else {
-		out->exit_code = -1;
-	}
-
-	out->stdout_str[0] = '\0';
-	out->stderr_str[0] = '\0';
-
-	FILE *f = fopen(out_file, "r");
-	if (f) {
-		defer(fclose, f);
-		usize n = fread(out->stdout_str, 1, sizeof(out->stdout_str) - 1, f);
-		out->stdout_str[n] = '\0';
-	}
-	unlink(out_file);
-
-	f = fopen(err_file, "r");
-	if (f) {
-		defer(fclose, f);
-		usize n = fread(out->stderr_str, 1, sizeof(out->stderr_str) - 1, f);
-		out->stderr_str[n] = '\0';
-	}
-	unlink(err_file);
-
-	return true;
+	defer(fclose, f);
+	usize n = fread(dst, 1, cap - 1, f);
+	dst[n] = '\0';
+	return !ferror(f);
 }
 
-bool run_cli_pkg(const char *cwd, const char *pkg_config, const char *args, CliOutput *out)
+static Result capture_cli(Arena *a, const ProcSpec *spec, CliOutput *out)
 {
-	setenv("PKG_CONFIG", pkg_config, 1);
-	bool ran = run_cli(cwd, args, out);
-	unsetenv("PKG_CONFIG");
-	return ran;
+	const char *dir;
+	Try(fs_make_temp_dir(a, "nour_capture_", &dir));
+	defer(test_tmpdir_cleanup, dir);
+
+	ProcSpec child = *spec;
+	child.out_path = rnstr_path(a, dir, "stdout", NULL);
+	child.err_path = rnstr_path(a, dir, "stderr", NULL);
+	i32 pid;
+	ProcExit status;
+	Try(proc_spawn(&child, &pid));
+	Try(proc_wait(pid, &pid, &status));
+	out->exit_code = status.signaled ? -1 : status.code;
+	if (!read_capture(child.out_path, out->stdout_str, sizeof(out->stdout_str)) ||
+		!read_capture(child.err_path, out->stderr_str, sizeof(out->stderr_str)))
+		return Err("cannot read captured CLI output");
+	return Ok(NULL);
 }
 
 bool run_cli_env(
 	const char *cwd, const char *name, const char *value, const char *args, CliOutput *out
 ) {
 	arena_scratch(a, 8192);
-	const char *old = getenv(name);
-	old = old ? rnstr_dup(&a, old) : NULL;
-	if (value) {
-		setenv(name, value, 1);
-	} else {
-		unsetenv(name);
-	}
-	bool ran = run_cli(cwd, args, out);
-	if (old) {
-		setenv(name, old, 1);
-	} else {
-		unsetenv(name);
-	}
+	const char *bin = get_nour_bin(&a);
+	if (!bin)
+		return false;
+
+	const char *set[] = {name && value ? rnstr_sprintf(&a, "%s=%s", name, value) : NULL, NULL};
+	const char *unset[] = {value ? NULL : name, NULL};
+	ProcSpec	spec = {
+			  .command = rnstr_sprintf(&a, "%s %s", sh_quote(&a, bin), args ? args : ""),
+			  .cwd	   = cwd && cwd[0] ? cwd : NULL,
+			  .env	   = set[0] ? set : NULL,
+			  .unset   = unset[0] ? unset : NULL,
+	  };
+	Result r = capture_cli(&a, &spec, out);
+	bool ran = r.ok;
+	result_free(&r);
 	return ran;
 }
 
+bool run_cli(const char *cwd, const char *args, CliOutput *out)
+{
+	return run_cli_env(cwd, NULL, NULL, args, out);
+}
+
+bool run_cli_pkg(const char *cwd, const char *pkg_config, const char *args, CliOutput *out)
+{
+	return run_cli_env(cwd, "PKG_CONFIG", pkg_config, args, out);
+}
+
+#ifndef _WIN32
 void tool_dir(const char *dir, const char *const *tools)
 {
 	arena_scratch(a, 8192);
@@ -647,3 +633,4 @@ usize fake_vcpkg_calls(const FakeVcpkg *v)
 	}
 	return n;
 }
+#endif
