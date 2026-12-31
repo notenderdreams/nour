@@ -423,8 +423,7 @@ static void apply_toolchain(Context *ctx)
 static Result run_target_path(
 	Arena *a, const Project *proj, const char *project_dir, const char *profile,
 	const Target *named, const char **out_bin
-)
-{
+) {
 	*out_bin		   = NULL;
 	const char *target = named ? named->name : NULL;
 	if (!target) {
@@ -455,8 +454,7 @@ static Result run_target_path(
 static Result execute_project_build(
 	Arena *a, const CLI *cli, const char *project_dir, const char *target_name, const char *profile,
 	const char **out_bin
-)
-{
+) {
 	f64 total_start = time_ms();
 
 	Project *proj = Unwrap(prepare_manifest(a, project_dir));
@@ -711,7 +709,7 @@ Result cmd_test(Context *ctx)
 
 	// Until the tests run, any failure is a build or manifest error.
 	ctx->exit_code = 2;
-	Project *proj  = Unwrap(prepare_manifest(&a, project_dir));
+	Project *proj = Unwrap(prepare_manifest(&a, project_dir));
 	defer(unload_manifest);
 	Try(check_actions(ctx->cli, proj));
 	Try(build_check_runnable(proj));

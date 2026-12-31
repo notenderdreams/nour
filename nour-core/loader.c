@@ -161,8 +161,7 @@ Result compile_manifest(const char *src, const char *dest)
 static Result build_manifest(
 	Arena *a, const char *source, const char *c_path, const char *so_path, const char *log,
 	void **out_handle, Project **out_project
-)
-{
+) {
 	/* First, so a machine without a compiler stops every command here, even one
 	 * whose manifest is already compiled: the build after it needs one too. */
 	const char *cc = NULL;
@@ -180,7 +179,7 @@ static Result build_manifest(
 	hasher_init(&hash);
 	hasher_feed_str(&hash, "compiler", compiler_id);
 	hasher_feed_str(&hash, "manifest", generated);
-	const char *key	  = hasher_hex(a, &hash);
+	const char *key = hasher_hex(a, &hash);
 	const char *stamp = rnstr_sprintf(a, "%s.key", so_path);
 	HANDLE lock;
 	Try(lock_manifest(a, so_path, &lock));
@@ -229,8 +228,7 @@ loader_build(Arena *a, const char *source, const char *c_path, const char *so_pa
 Result loader_build_open(
 	Arena *a, const char *source, const char *c_path, const char *so_path, const char *log,
 	void **out_handle, Project **out_project
-)
-{
+) {
 	return build_manifest(a, source, c_path, so_path, log, out_handle, out_project);
 }
 
@@ -351,8 +349,7 @@ static void add_default_test(Project *proj, const char *project_dir)
 
 Result load_project(
 	Arena *a, const char *source, const char *c_path, const char *so_path, const char *project_dir
-)
-{
+) {
 	unload_manifest();
 	Project *proj = NULL;
 	Try(loader_build_open(a, source, c_path, so_path, NULL, &g_loader_handle, &proj));
