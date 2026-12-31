@@ -92,7 +92,7 @@ jobs:
           path: dist
           merge-multiple: true
 
-      - name: Publish GitHub prerelease
+      - name: Publish GitHub release
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
@@ -101,5 +101,4 @@ jobs:
             --repo "$GITHUB_REPOSITORY" \
             --verify-tag \
             --title "Nour $GITHUB_REF_NAME" \
-            --prerelease \
             --notes 'Extract the archive for your platform and run `sh install.sh` from its directory. The default installation directory is `~/.local/bin`.'
