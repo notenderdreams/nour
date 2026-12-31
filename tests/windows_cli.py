@@ -1,0 +1,165 @@
+"""Black-box CLI checks using a real compiler and one temporary project."""
+import json
+import os
+from pathlib import Path
+import subprocess
+import tempfile
+import time
+
+WINDOWS = os.name == "nt"
+NOUR = Path("bin/nour.exe" if WINDOWS else "bin/nour").resolve()
+EXE = "hello.exe" if WINDOWS else "hello"
+MANIFEST = """#include "tools.nour"
+Library mathlib = {
+    .type = STATIC,
+    .sources = { "src/*.c" },
+    .public_includes = { "src" },
+    .defines = { "OFFSET=2" },
+};
+Executable hello = {
+    .root = "main.c",
+    .deps = { &mathlib },
+};
+Test unit = {
+    .sources = { "tests/*.c" },
+    .deps = { &mathlib },
+};
+Project Hello = {
+    .version = "1.0.0",
+    .std = "c17",
+    .warnings = 2,
+    .targets = { &hello },
+};
+"""
+TOOLS = """Toolchain mingw = { .cc = "gcc", .ar = "ar" };
+Toolchain msvc = { .cc = "cl", .ar = "lib.exe" };
+"""
+MAIN = r"""#include <stdio.h>
+#include <string.h>
+#include <nour/config.h>
+#include "answer.h"
+int main(int argc, char **argv) {
+    printf("answer=%d version=%s\n", answer(), NOUR_PKG_VERSION);
+    if (argc == 2 && !strcmp(argv[1], "fail")) return 41;
+    if (argc == 2 && !strcmp(argv[1], "hold")) {
+        FILE *started = fopen("started", "w");
+        if (!started) return 3;
+        fclose(started);
+        return getchar() == 'x' ? 0 : 4;
+    }
+    if (argc > 1) printf("arg=[%s]\n", argv[1]);
+    return 0;
+}
+"""
+CASES = """#include <nour/test.h>
+#include <stdlib.h>
+#include "answer.h"
+TEST(win, pass) { EXPECT_EQ(answer(), 42); }
+TEST(win, failure) { EXPECT_EQ(answer(), 1); }
+TEST(win, crash) { _Exit(99); }
+"""
+
+
+def check(root, *args, success=True, env=None):
+    result = subprocess.run([NOUR, *args], cwd=root, capture_output=True, timeout=120, env=env)
+    output = (result.stdout + result.stderr).decode("utf-8", errors="replace")
+    if (result.returncode == 0) != success:
+        raise AssertionError((args, result.returncode, output))
+    return output
+
+
+def write(path, text):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text, encoding="utf-8")
+
+
+def check_live_reload(root, manifest):
+    # Hold the original DLL open while the next invocation imports a different version.
+    with subprocess.Popen([NOUR, "run", "--", "hold"], cwd=root, stdin=subprocess.PIPE,
+                          stdout=subprocess.PIPE, stderr=subprocess.STDOUT) as old:
+        try:
+            for _ in range(300):
+                if (root / "started").exists() or old.poll() is not None:
+                    break
+                time.sleep(0.1)
+            assert (root / "started").exists()
+            write(manifest, MANIFEST.replace("1.0.0", "3.0.0"))
+            output = check(root, "build", "--release")
+            assert "3.0.0" in output, output
+            write(root / "main.c", MAIN.replace("return 41", "return 43"))
+            output = check(root, "build", success=False)
+            assert "locked" in output.lower() or "running" in output.lower(), output
+        finally:
+            output, _ = old.communicate(b"x", timeout=30)
+        assert old.returncode == 0 and b"version=1.0.0" in output, output
+    write(root / "main.c", MAIN)
+    write(manifest, MANIFEST)
+    check(root, "build")
+
+
+def exercise(root):
+    manifest = root / "project.nour"
+    tools = root / "tools.nour"
+    header = root / "src/answer.h"
+    write(manifest, MANIFEST)
+    write(tools, TOOLS)
+    write(header, "int answer(void);\n")
+    write(root / "src/value.h", "#define BASE 40\n")
+    write(root / "src/answer.c", '#include "value.h"\nint answer(void) { return BASE + OFFSET; }\n')
+    write(root / "main.c", MAIN)
+    write(root / "tests/test_math.c", CASES)
+
+    check(root, "build")
+    app = root / "build/debug" / EXE
+    assert app.is_file(), app
+    assert "answer=42 version=1.0.0" in check(root, "run", "--", "hello")
+    arg = 'space "quote" & tail\\'
+    assert f"arg=[{arg}]" in check(root, "run", "--", arg)
+    assert "41" in check(root, "run", "--", "fail", success=False)
+    database = json.loads((root / "compile_commands.json").read_text(encoding="utf-8"))
+    assert any("main.c" in item["file"] for item in database)
+    flags = " ".join(item["command"] for item in database)
+    assert ("-Wextra" in flags or "/W3" in flags) and "c17" in flags, flags
+    assert check(root, "build").count("cached") >= 2
+    if WINDOWS:
+        check_live_reload(root, manifest)
+    write(root / "src/value.h", "#define BASE 41\n")
+    output = check(root, "run")
+    assert "answer=43" in output and "1 compiled" in output, output
+    write(root / "src/value.h", "#define BASE 40\n")
+    check(root, "build")
+    write(manifest, MANIFEST.replace("1.0.0", "2.0.0"))
+    output = check(root, "run")
+    assert "version=2.0.0" in output and "cached" in output, output
+    check(root, "build", "--release")
+    assert (root / "build/release" / EXE).is_file()
+    write(tools, "bad C declaration;\n")
+    check(root, "build", success=False)
+    write(tools, TOOLS)
+    check(root, "test", "-f", "win.pass")
+    for case in ("failure", "crash"):
+        output = check(root, "test", "-f", "win." + case, success=False)
+        assert "win." + case in output, output
+    write(root / "main.c", "#error deliberate_failure\n")
+    assert "deliberate_failure" in check(root, "build", success=False)
+    write(root / "main.c", MAIN)
+    check(root, "build")
+    write(manifest, MANIFEST.replace(".warnings = 2", ".warnings = 4"))
+    assert "warnings" in check(root, "build", success=False)
+    write(manifest, MANIFEST)
+    check(root, "build", success=False, env={**os.environ, "NOUR_CC": "missing-nour-cc"})
+    if os.getenv("NOUR_WINDOWS_BOTH"):
+        for name in ("mingw", "msvc", "mingw"):
+            output = check(root, "run", "--toolchain", name)
+            assert "answer=42" in output, output
+        assert output.count("cached") >= 2, output
+        check(root, "clean", "--toolchain", "mingw")
+        assert (root / "build/msvc/debug/hello.exe").exists()
+        assert not (root / "build/mingw/debug/hello.exe").exists()
+        write(manifest, MANIFEST.replace("c17", "gnu11"))
+        assert "gnu11" in check(root, "build", "--toolchain", "msvc", success=False)
+
+
+if __name__ == "__main__":
+    with tempfile.TemporaryDirectory(prefix="Nour café ") as directory:
+        exercise(Path(directory))

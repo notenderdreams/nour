@@ -53,3 +53,45 @@ jobs:
         run: |
           make fmt
           git diff --exit-code || { echo "::error::Run 'make fmt' and commit the result."; exit 1; }
+
+  windows:
+    name: Windows x64 (${{ matrix.driver }})
+    runs-on: windows-2025
+    strategy:
+      fail-fast: false
+      matrix:
+        driver: [mingw, msvc, both]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Bootstrap with MinGW-w64
+        run: python scripts/bootstrap-windows.py
+      - name: Run the CLI capture helper smoke test
+        run: |
+          gcc -std=c11 -Wall -Wextra -Iinclude -Itests -Inour-core tests/windows/cli.c tests/support.c nour-core/arena.c nour-core/str.c nour-core/utils.c nour-core/proc.c nour-core/fs.c nour-core/fs_win.c -o bin/windows-cli.exe
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          .\bin\windows-cli.exe
+      - name: Configure the Visual Studio toolchain
+        if: matrix.driver != 'mingw'
+        uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+      - name: Exercise the CLI with the selected tools on PATH
+        shell: pwsh
+        env:
+          DRIVER: ${{ matrix.driver }}
+        run: |
+          $python = (Get-Command python.exe).Source
+          $paths = @("$env:SystemRoot\System32", $env:SystemRoot)
+          if ($env:DRIVER -ne 'msvc') {
+            $paths += Split-Path (Get-Command gcc.exe).Source
+          }
+          if ($env:DRIVER -ne 'mingw') {
+            $paths += Split-Path (Get-Command cl.exe).Source
+            $paths += "$env:WindowsSdkDir\bin\$env:WindowsSDKVersion\x64"
+          }
+          if ($env:DRIVER -eq 'both') {
+            $env:NOUR_CC = 'gcc'
+            $env:NOUR_WINDOWS_BOTH = '1'
+          }
+          $env:PATH = $paths -join ';'
+          & $python tests/windows_cli.py

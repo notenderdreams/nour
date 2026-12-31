@@ -5,6 +5,7 @@
 #endif
 
 #include "testview.h"
+#include "fs.h"
 #include "testfmt.h"
 #include "theme.h"
 #include "utils.h"
@@ -15,7 +16,9 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#ifndef _WIN32
 #include <sys/ioctl.h>
+#endif
 #include <unistd.h>
 
 #define SLOW_MS			3000.0
@@ -128,13 +131,21 @@ static struct {
 	f64 began, last_draw;
 	ActiveCase active[MAX_ACTIVE];
 	usize num_active;
+#ifdef _WIN32
+	void (*old_int)(int);
+#else
 	struct sigaction old_int;
+#endif
 } view;
 
 static usize term_width(void)
 {
+#ifdef _WIN32
+	return 79;
+#else
 	struct winsize w;
 	return (ioctl(STDOUT_FILENO, TIOCGWINSZ, &w) == 0 && w.ws_col > 1) ? w.ws_col - 1u : 79u;
+#endif
 }
 
 static void clear_line(void)
@@ -317,14 +328,18 @@ const TestEvents *testview_start(const char *dir)
 	};
 	testview_finish();
 	memset(&view, 0, sizeof(view));
-	if (!realpath(dir, view.dir)) {
+	if (!fs_absolute(dir, view.dir)) {
 		snprintf(view.dir, sizeof(view.dir), "%s", dir);
 	}
 	const char *term = getenv("TERM");
 	view.live = isatty(STDOUT_FILENO) && !(term && strcmp(term, "dumb") == 0);
 	view.running = true;
 	if (view.live) {
+#ifdef _WIN32
+		view.old_int = signal(SIGINT, on_sigint);
+#else
 		sigaction(SIGINT, &(struct sigaction){.sa_handler = on_sigint}, &view.old_int);
+#endif
 	}
 	return &events;
 }
@@ -339,6 +354,10 @@ void testview_finish(void)
 		clear_line();
 		fputs(ESC_CLEAR_LINE ESC_SHOW_CURSOR, stdout);
 		fflush(stdout);
+#ifdef _WIN32
+		signal(SIGINT, view.old_int);
+#else
 		sigaction(SIGINT, &view.old_int, NULL);
+#endif
 	}
 }

@@ -4,6 +4,12 @@
 #include "nour.h"
 #include "types.h"
 
+#ifdef _WIN32
+#define MANIFEST_EXT ".dll"
+#else
+#define MANIFEST_EXT ".so"
+#endif
+
 // Compiled with host_cc; `nour lsp` checks manifests with the same compiler.
 Result compile_manifest(const char *src, const char *dest);
 

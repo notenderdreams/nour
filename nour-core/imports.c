@@ -328,7 +328,7 @@ static Result load_repo(Repo *r)
 	const char *dir = rnstr_path(a, base, path_basename(r->dir), NULL);
 	Try(fs_create_dir(base));
 	Try(fs_create_dir(dir));
-	const char *so = rnstr_path(a, dir, "manifest.so", NULL);
+	const char *so = rnstr_path(a, dir, "manifest" MANIFEST_EXT, NULL);
 	// What its compiler says goes through the caller, which may be drawing.
 	const char *log = rnstr_path(a, dir, "manifest.log", NULL);
 	Result built = loader_build(a, source, rnstr_path(a, dir, "manifest.c", NULL), so, log);

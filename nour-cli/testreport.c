@@ -16,14 +16,18 @@ static const char *signal_name(Arena *a, i32 sig)
 		return "SIGSEGV";
 	case SIGABRT:
 		return "SIGABRT";
+#ifdef SIGBUS
 	case SIGBUS:
 		return "SIGBUS";
+#endif
 	case SIGFPE:
 		return "SIGFPE";
 	case SIGILL:
 		return "SIGILL";
+#ifdef SIGKILL
 	case SIGKILL:
 		return "SIGKILL";
+#endif
 	case SIGTERM:
 		return "SIGTERM";
 	default:

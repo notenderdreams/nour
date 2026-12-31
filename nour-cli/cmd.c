@@ -1,4 +1,3 @@
-#define _DEFAULT_SOURCE 1 // realpath on glibc, hidden by _POSIX_C_SOURCE
 #include "cmd.h"
 #include "actions.h"
 #include "add.h"
@@ -28,7 +27,12 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#ifdef _WIN32
+#include "proc.h"
+#include "win_utf.h"
+#else
 #include <sys/wait.h>
+#endif
 #include <time.h>
 #include <unistd.h>
 
@@ -256,7 +260,7 @@ Result cmd_new(Context *ctx)
 Result cmd_init(Context *ctx)
 {
 	char cwd[PATH_MAX];
-	if (!getcwd(cwd, sizeof(cwd)))
+	if (!fs_absolute(".", cwd))
 		return Err(ERR_GETCWD);
 
 	char *project_name = strrchr(cwd, '/');
@@ -291,7 +295,7 @@ static const char *resolve_profile(Context *ctx)
 	return is_release ? "release" : "debug";
 }
 
-/* Builds .nour/libnour.so from project.nour. */
+/* Builds the project's host module. */
 static Result prepare_manifest(Arena *a, const char *project_dir, const char **out_so)
 {
 	const char *nour_path = rnstr_path(a, project_dir, "project.nour", NULL);
@@ -300,7 +304,7 @@ static Result prepare_manifest(Arena *a, const char *project_dir, const char **o
 	}
 	const char *dot_nour = rnstr_path(a, project_dir, ".nour", NULL);
 	Try(fs_create_dir(dot_nour));
-	*out_so = rnstr_path(a, dot_nour, "libnour.so", NULL);
+	*out_so = rnstr_path(a, dot_nour, "libnour" MANIFEST_EXT, NULL);
 	return loader_build(
 		a, nour_path, rnstr_path(a, dot_nour, "project.nour.c", NULL), *out_so, NULL
 	);
@@ -348,6 +352,11 @@ static bool is_safe_rel_path(const char *rel)
 {
 	if (!rel || !rel[0] || rel[0] == '/')
 		return false;
+#ifdef _WIN32
+	if (strpbrk(rel, "\\:")) {
+		return false;
+	}
+#endif
 	if (strcmp(rel, ".") == 0)
 		return false;
 
@@ -355,6 +364,11 @@ static bool is_safe_rel_path(const char *rel)
 	while (*p) {
 		const char *e = strchr(p, '/');
 		usize clen = e ? (usize)(e - p) : strlen(p);
+#ifdef _WIN32
+		if (clen && (p[clen - 1] == ' ' || p[clen - 1] == '.')) {
+			return false;
+		}
+#endif
 		if (clen == 0 && e)
 			return false; // '//' — suspicious
 		if (clen == 2 && p[0] == '.' && p[1] == '.')
@@ -427,6 +441,9 @@ static Result run_target_path(
 	if (target) {
 		char out_dir[PATH_MAX];
 		selected_out_dir(out_dir, sizeof(out_dir), proj, profile);
+#ifdef _WIN32
+		target = rnstr_sprintf(a, "%s.exe", target);
+#endif
 		*out_bin = rnstr_path(a, project_dir, out_dir, target, NULL);
 	}
 	return Ok(NULL);
@@ -544,13 +561,23 @@ Result cmd_run(Context *ctx)
 
 	// So the program can find files relative to the project, whatever its cwd.
 	char abs_dir[PATH_MAX];
-	if (realpath(project_dir, abs_dir)) {
+#ifdef _WIN32
+	if (fs_absolute(project_dir, abs_dir)) {
+		_wputenv_s(L"NOUR_MANIFEST_DIR", win_wide(&a, abs_dir));
+	}
+	i32 code = 0;
+	Try(proc_run(cmd_line, NULL, &code));
+	if (code != 0) {
+		ctx->exit_code = code;
+#else
+	if (fs_absolute(project_dir, abs_dir)) {
 		setenv("NOUR_MANIFEST_DIR", abs_dir, 1);
 	}
 	i32 ret = system(cmd_line);
 
 	if (ret != 0) {
 		i32 code = WIFEXITED(ret) ? WEXITSTATUS(ret) : WIFSIGNALED(ret) ? 128 + WTERMSIG(ret) : ret;
+#endif
 		return Err(ERR_TARGET_EXIT, bin_path, code);
 	}
 
@@ -663,7 +690,7 @@ Result cmd_test(Context *ctx)
 	arena_scratch(a, 64 * 1024);
 
 	char abs_dir[PATH_MAX];
-	const char *dir = realpath(project_dir, abs_dir) ? abs_dir : project_dir;
+	const char *dir = fs_absolute(project_dir, abs_dir) ? abs_dir : project_dir;
 	const char *failed_path = last_failed_path(&a, dir, profile_name(opts.profile));
 	if (flag(ctx, "failed", false)) {
 		if (opts.filter[0]) {
@@ -865,7 +892,7 @@ Result cmd_action(Context *ctx)
 // Removes `path` and reports it. A failure is counted, not fatal: one locked
 // file must not stop the rest of the clean.
 typedef struct {
-	u64	  bytes; // freed, dependencies included
+	u64 bytes; // freed, dependencies included
 	usize removed;
 	usize failures;
 } Cleaned;

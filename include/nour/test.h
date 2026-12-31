@@ -54,8 +54,8 @@ char *test_read_file(const char *name);
 #if defined(_MSC_VER) && !defined(__clang__)
 // The CRT calls pointers from this section before main.
 #pragma section(".CRT$XCU", read)
-#define NOUR_REGISTER_(id)                                                                  \
-	static void __cdecl id(void);                                                           \
+#define NOUR_REGISTER_(id)                                                           \
+	static void __cdecl id(void);                                                    \
 	__declspec(allocate(".CRT$XCU")) void(__cdecl *const nour_init_##id)(void) = id; \
 	static void __cdecl id(void)
 #else

@@ -12,7 +12,9 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#ifndef _WIN32
 #include <sys/ioctl.h>
+#endif
 #include <unistd.h>
 
 #define SHOW_AFTER_MS  300 // a quicker fetch only flickers
@@ -69,10 +71,15 @@ static Item *item(const char *name, const char *rev)
 
 static void terminal_size(usize *columns, usize *rows)
 {
+#ifdef _WIN32
+	*columns = 80;
+	*rows	 = 24;
+#else
 	struct winsize w;
 	bool known = ioctl(STDOUT_FILENO, TIOCGWINSZ, &w) == 0;
 	*columns			 = known && w.ws_col ? w.ws_col : 80;
 	*rows				 = known && w.ws_row ? w.ws_row : 24;
+#endif
 }
 
 /* What follows the symbol. Live and finished lines share it, so the columns stay

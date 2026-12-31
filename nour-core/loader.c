@@ -7,11 +7,48 @@
 #include "toolchain.h"
 #include "utils.h"
 
+#ifdef _WIN32
+#include "proc.h"
+#include "win_utf.h"
+#include "hash.h"
+#else
 #include <dlfcn.h>
+#endif
 #include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+
+#ifdef _WIN32
+static void remove_intermediate(const char *path)
+{
+	Result removed = fs_remove_file(path);
+	result_free(&removed);
+}
+
+// Serialize the cache key and binary as a pair. The loaded module is independent.
+static void unlock_manifest(void *lock)
+{
+	CloseHandle(lock);
+}
+
+static Result lock_manifest(Arena *a, const char *path, HANDLE *out)
+{
+	const wchar_t *name = win_wide(a, rnstr_sprintf(a, "%s.lock", path));
+	for (usize retry = 0; retry < 600; ++retry) {
+		*out =
+			CreateFileW(name, GENERIC_WRITE, 0, NULL, OPEN_ALWAYS, FILE_FLAG_DELETE_ON_CLOSE, NULL);
+		if (*out != INVALID_HANDLE_VALUE) {
+			return Ok(NULL);
+		}
+		if (GetLastError() != ERROR_SHARING_VIOLATION && GetLastError() != ERROR_ACCESS_DENIED) {
+			break;
+		}
+		Sleep(25);
+	}
+	return Err("cannot lock manifest '%s' (Windows error %lu)", path, GetLastError());
+}
+#endif
 
 static void *g_loader_handle = NULL;
 static Arena g_loader_arena; // what loading added to the manifest, while g_loader_handle is set
@@ -32,6 +69,23 @@ static Result compile_to(const char *cc, const char *src, const char *dest, cons
 	const char *sink = log;
 #endif
 
+#ifdef _WIN32
+	i32 ret = 0;
+	if (toolchain_is_msvc(cc)) {
+		const char *obj = rnstr_sprintf(&a, "%s.obj", dest);
+		defer(remove_intermediate, obj);
+		const char *cmd = rnstr_sprintf(
+			&a, "%s /nologo /LD /std:c17 /utf-8 /TC %s /Fo%s /link /NOIMPLIB /OUT:%s", cc,
+			sh_quote(&a, src), sh_quote(&a, obj), sh_quote(&a, dest)
+		);
+		Try(proc_run(cmd, sink, &ret));
+	} else {
+		const char *cmd = rnstr_sprintf(
+			&a, "%s -shared -x c %s -o %s", cc, sh_quote(&a, src), sh_quote(&a, dest)
+		);
+		Try(proc_run(cmd, sink, &ret));
+	}
+#else
 	// Not sh_quote'd: NOUR_CC may carry arguments, such as `zig cc`. It is the user's own
 	// environment, so there is nothing to defend against.
 	const char *cmd =
@@ -42,6 +96,7 @@ static Result compile_to(const char *cc, const char *src, const char *dest, cons
 	}
 
 	i32 ret = system(cmd);
+#endif
 #ifdef __APPLE__
 	if (held) {
 		char *said = NULL;
@@ -53,6 +108,15 @@ static Result compile_to(const char *cc, const char *src, const char *dest, cons
 	}
 #endif
 	if (ret) {
+#ifdef _WIN32
+		if (!log) {
+			fprintf(
+				stderr,
+				"Manifest compiler %s failed. Check your MinGW installation or open an x64 Developer Prompt with the Windows SDK.\n",
+				cc
+			);
+		}
+#endif
 #ifdef __APPLE__
 		if (system("xcode-select -p >/dev/null 2>&1") != 0) {
 			if (log) {
@@ -90,6 +154,37 @@ loader_build(Arena *a, const char *source, const char *c_path, const char *so_pa
 	Try(preprocess_file(source, &generated));
 	defer(free, generated);
 
+#ifdef _WIN32
+	// The embedded manifest header is part of generated, including its ABI.
+	HANDLE lock;
+	Try(lock_manifest(a, so_path, &lock));
+	defer(unlock_manifest, lock);
+	Hasher hash;
+	hasher_init(&hash);
+	hasher_feed_str(&hash, "compiler", cc);
+	hasher_feed_str(&hash, "manifest", generated);
+	const char *key = hasher_hex(a, &hash);
+	const char *stamp = rnstr_sprintf(a, "%s.key", so_path);
+	char *last = NULL;
+	Result read = fs_read_file(a, stamp, &last);
+	result_free(&read);
+	if (last && strcmp(key, last) == 0 && fs_file_exists(so_path)) {
+		return Ok(NULL);
+	}
+
+	// Compile from a private snapshot, since another invocation can edit the manifest.
+	const char *src = fs_temp_path(a, c_path);
+	const char *dll = fs_temp_path(a, so_path);
+	Try(fs_write_file(src, generated));
+	defer(remove_intermediate, src);
+	defer(remove_intermediate, dll);
+	Try(compile_to(cc, src, dll, log));
+	// A failed publication must never mark different bytes as a cache hit.
+	Try(fs_remove_file(stamp));
+	Try(fs_rename(dll, so_path));
+	Try(fs_write_file_atomic(a, c_path, generated));
+	return fs_write_file_atomic(a, stamp, key);
+#else
 	char *existing = NULL;
 	Result read = fs_read_file(a, c_path, &existing);
 	result_free(&read); // a missing file is simply written
@@ -101,10 +196,37 @@ loader_build(Arena *a, const char *source, const char *c_path, const char *so_pa
 		Try(compile_to(cc, c_path, so_path, log));
 	}
 	return Ok(NULL);
+#endif
 }
 
 Result loader_open(const char *path, void **out_handle, Project **out_project)
 {
+#ifdef _WIN32
+	// A mapped DLL cannot be replaced. Only map a private copy, including for imports.
+	arena_scratch(a, 1024);
+	const char *copy = rnstr_sprintf(
+		&a, "%s.%llu.dll", fs_temp_path(&a, path), (unsigned long long)GetTickCount64()
+	);
+	wchar_t *wide = win_wide(&a, copy);
+	HANDLE lock;
+	Try(lock_manifest(&a, path, &lock));
+	defer(unlock_manifest, lock);
+	if (!CopyFileW(win_wide(&a, path), wide, TRUE)) {
+		return Err("cannot copy manifest '%s' (Windows error %lu)", path, GetLastError());
+	}
+	HMODULE handle = LoadLibraryW(wide);
+	if (!handle) {
+		DWORD code = GetLastError();
+		DeleteFileW(wide);
+		return Err("cannot load manifest '%s' (Windows error %lu)", path, code);
+	}
+	NourGetProjectFn get_project =
+		(NourGetProjectFn)(void *)GetProcAddress(handle, "nour_get_project");
+	if (!get_project) {
+		loader_close(handle);
+		return Err(ERR_DLSYM, "missing nour_get_project");
+	}
+#else
 	// Local: manifests declare the same names, and none may see another's.
 	void *handle = dlopen(path, RTLD_NOW | RTLD_LOCAL);
 	if (!handle) {
@@ -118,9 +240,10 @@ Result loader_open(const char *path, void **out_handle, Project **out_project)
 		return r;
 	}
 
+#endif
 	Project *project = get_project();
 	if (!project) {
-		dlclose(handle);
+		loader_close(handle);
 		return Err(ERR_NULL_PROJECT);
 	}
 
@@ -132,7 +255,15 @@ Result loader_open(const char *path, void **out_handle, Project **out_project)
 void loader_close(void *handle)
 {
 	if (handle) {
+#ifdef _WIN32
+		wchar_t path[32768];
+		DWORD	length = GetModuleFileNameW(handle, path, 32768);
+		if (FreeLibrary(handle) && length && length < 32768) {
+			DeleteFileW(path);
+		}
+#else
 		dlclose(handle);
+#endif
 	}
 }
 
