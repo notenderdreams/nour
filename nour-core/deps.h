@@ -44,6 +44,9 @@ typedef enum {
  * are shared; anything else is NONE. */
 LibLink deps_lib_link(const Library *lib);
 
+// Project targets and libraries reached through them or the supplied Tests, NULL-terminated.
+void **deps_targets(Arena *a, const Project *proj, void **tests);
+
 Result deps_resolve(const Project *proj, const char *target_name, Arena *a, DepPlan *out_plan);
 // The targets a Test depends on, dependencies first. The Test itself is not in the plan.
 Result deps_resolve_test(const Project *proj, const Test *test, Arena *a, DepPlan *out_plan);

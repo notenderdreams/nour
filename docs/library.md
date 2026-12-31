@@ -17,11 +17,12 @@ Executable app = {
 	.deps = { &mathlib },
 };
 
-Project p = { .targets = { &mathlib, &app } };
+Project p = { .targets = { &app } };
 ```
 
-List a Library in the Project's `.targets` to build it on its own. A `cmake()` or `vcpkg()`
-Library must be listed there: only the targets' installs run.
+Nour follows `.deps` through the entire chain and builds each shared dependency once.
+List a library in `Project.targets` when you want to build it on its own or
+export it for other projects to import.
 
 ## Kinds
 

@@ -21,7 +21,7 @@ Executable app = {
 	.deps = { &png, &greet, &core },
 };
 
-Project P = { .targets = { &png, &greet, &app } };
+Project P = { .targets = { &app } };
 ```
 
 `public_includes` and `public_defines` reach every target that depends on the Library.
@@ -214,13 +214,12 @@ Executable app = {
 	.deps = { &greet },
 };
 
-Project P = { .targets = { &greet, &app } };
+Project P = { .targets = { &app } };
 ```
 
 The second argument is the library's name in the install: `"greet"` stands for
 `libgreet.a`, or for `libgreet.so` / `libgreet.dylib` when the Library is `SHARED`.
-List the Library in `.targets`: only the targets are built, and so only their
-CMake builds run.
+Add the library to the consumer's `.deps`.
 
 ### What you need
 
@@ -283,7 +282,7 @@ Executable app = {
 	.deps = { &png },
 };
 
-Project P = { .targets = { &png, &app } };
+Project P = { .targets = { &app } };
 ```
 
 ### What you need

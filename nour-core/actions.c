@@ -29,7 +29,8 @@ const Action *actions_find(const Project *proj, const char *name)
 
 Result actions_check(const Project *proj)
 {
-	for (void **it = proj->targets; it && *it; ++it) {
+	arena_scratch(a, 1024);
+	for (void **it = deps_targets(&a, proj, proj->tests); it && *it; ++it) {
 		const Library *lib = *it;
 		if (lib->kind != T_LIBRARY || !lib->after || !lib->after[0]) {
 			continue;
@@ -565,7 +566,7 @@ Result actions_outputs(Arena *a, const Project *proj, const char ***out_paths)
 {
 	PathList made = {0};
 	Try(push_outputs(a, proj->actions, &made));
-	for (void **it = proj->targets; it && *it; ++it) {
+	for (void **it = deps_targets(a, proj, proj->tests); it && *it; ++it) {
 		const Target *t = *it;
 		if (t->kind == T_EXECUTABLE) {
 			Try(push_outputs(a, ((const Executable *)t)->before, &made));

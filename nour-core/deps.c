@@ -58,13 +58,63 @@ static DepNode *find_node(const DepGraph *graph, const Target *target)
 	return NULL;
 }
 
-static Result build_graph(const Project *proj, Arena *a, DepGraph *out_graph)
+typedef struct {
+	void **items;
+	usize  count;
+	usize  cap;
+} TargetList;
+
+static void append_target(Arena *a, TargetList *list, void *target)
 {
-	usize total_targets = 0;
-	if (proj->targets) {
-		while (proj->targets[total_targets])
-			total_targets++;
+	if (list->count + 1 >= list->cap) {
+		list->cap = list->cap ? list->cap * 2 : 16;
+		void **items = arena_alloc(a, list->cap * sizeof(*items));
+		if (list->count) {
+			memcpy(items, list->items, list->count * sizeof(*items));
+		}
+		list->items = items;
 	}
+	list->items[list->count++] = target;
+	list->items[list->count] = NULL;
+}
+
+static void add_libraries(Arena *a, TargetList *list, void **deps)
+{
+	for (; deps && *deps; ++deps) {
+		if (((Target *)*deps)->kind != T_LIBRARY)
+			continue;
+		usize i = 0;
+		while (i < list->count && list->items[i] != *deps)
+			++i;
+		if (i == list->count)
+			append_target(a, list, *deps);
+	}
+}
+
+void **deps_targets(Arena *a, const Project *proj, void **tests)
+{
+	TargetList list = {0};
+	// Keep explicit duplicates for validation. Only dependency edges are deduplicated.
+	for (void **t = proj->targets; t && *t; ++t)
+		append_target(a, &list, *t);
+	for (; tests && *tests; ++tests) {
+		const Test *test = *tests;
+		if (test->kind == T_TEST)
+			add_libraries(a, &list, test->deps);
+	}
+
+	// Walk the growing list iteratively so cycles reach dfs_sort for diagnostics.
+	for (usize i = 0; i < list.count; ++i)
+		add_libraries(a, &list, get_target_deps(list.items[i]));
+	return list.items;
+}
+
+static Result build_graph(const Project *proj, const Test *test, Arena *a, DepGraph *out_graph)
+{
+	void **targets = deps_targets(a, proj, (void *[]){(void *)test, NULL});
+	usize total_targets = 0;
+	while (targets && targets[total_targets])
+		total_targets++;
 
 	out_graph->count = total_targets;
 	out_graph->nodes = arena_alloc(a, total_targets * sizeof(DepNode *));
@@ -72,7 +122,7 @@ static Result build_graph(const Project *proj, Arena *a, DepGraph *out_graph)
 	// First pass: create all DepNode entries
 	for (usize i = 0; i < total_targets; ++i) {
 		DepNode *node = arena_alloc(a, sizeof(DepNode));
-		node->target = (Target *)proj->targets[i];
+		node->target = targets[i];
 		node->deps = NULL;
 		node->dep_count = 0;
 		node->state = DEP_STATE_UNVISITED;
@@ -196,7 +246,7 @@ bool deps_header_only(const Library *lib)
 Result deps_resolve(const Project *proj, const char *target_name, Arena *a, DepPlan *out_plan)
 {
 	DepGraph graph = {0};
-	Try(build_graph(proj, a, &graph));
+	Try(build_graph(proj, NULL, a, &graph));
 
 	Target **order = arena_alloc(a, graph.count * sizeof(Target *));
 	usize order_len = 0;
@@ -242,7 +292,7 @@ Result deps_resolve_test(const Project *proj, const Test *test, Arena *a, DepPla
 	}
 
 	DepGraph graph = {0};
-	Try(build_graph(proj, a, &graph));
+	Try(build_graph(proj, test, a, &graph));
 
 	// Names pick output and generated-header directories, so a Test shares a
 	// name with no target and no other Test.
@@ -405,6 +455,10 @@ Result deps_collect_transitive(
 	DepPlan sub_plan = {0};
 	if (target->kind == T_TEST) {
 		Try(deps_resolve_test(proj, (const Test *)target, a, &sub_plan));
+	} else if (target->kind == T_LIBRARY) {
+		// A library may be reachable only through a Test.
+		Project sub = {.name = proj->name, .targets = (void *[]){(void *)target, NULL}};
+		Try(deps_resolve(&sub, NULL, a, &sub_plan));
 	} else {
 		Try(deps_resolve(proj, target->name, a, &sub_plan));
 	}

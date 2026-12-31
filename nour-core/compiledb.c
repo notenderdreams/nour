@@ -37,7 +37,7 @@ compile_entries_path(Arena *a, const char *project_dir, const char *profile, con
 static Result write_compile_database(Arena *a, const Project *proj, const BuildEnv *env)
 {
 	StrList names = {0};
-	void **lists[] = {proj->targets, proj->tests};
+	void **lists[] = {deps_targets(a, proj, proj->tests), proj->tests};
 	for (usize l = 0; l < 2; ++l) {
 		for (void **t = lists[l]; t && *t; ++t) {
 			Try(build_strlist_push(a, &names, ((const Target *)*t)->name));

@@ -828,7 +828,7 @@ TEST(Builder, build_executable_transitive_static_deps)
 	Project proj = {
 		.name	   = "ChainProject",
 		.build_dir = "build",
-		.targets   = (void *[]){&app, &alpha, &beta, NULL},
+		.targets   = (void *[]){&app, NULL},
 	};
 
 	Result res = build_project(&proj, td.path);

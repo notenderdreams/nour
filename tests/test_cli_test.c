@@ -365,7 +365,7 @@ TEST(CLITest, library_of_two_tests_is_built_once_and_a_second_run_compiles_nothi
 		"Library one = {\n    .sources = { \"one/*.c\" },\n};\n"
 		"Test ta = {\n    .sources = { \"ta/*.c\" },\n    .deps = { &one },\n};\n"
 		"Test tb = {\n    .sources = { \"tb/*.c\" },\n    .deps = { &one },\n};\n"
-		"Project P = {\n    .cc = \"%s\",\n    .targets = { &one },\n    .tests = { &ta, &tb },\n};\n",
+		"Project P = {\n    .cc = \"%s\",\n    .tests = { &ta, &tb },\n};\n",
 		w.cc
 	);
 	write_test_file(td.path, "project.nour", manifest);

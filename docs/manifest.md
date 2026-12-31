@@ -12,7 +12,7 @@ A manifest is a list of C declarations. Refer to another declaration with `&name
 | `.cc` | The compiler. |
 | `.std` | The C standard for every target that sets none: see [C standard](c-standard.md). |
 | `.build_dir` | Where outputs go, under `<build_dir>/<profile>`. Defaults to `build`. |
-| `.targets` | Executables and Libraries to build. |
+| `.targets` | Executables and Libraries to build by default, along with their dependencies. |
 | `.exports` | The Libraries others may [import](dependencies.md). Every Library in `.targets` when unset. |
 | `.tests` | Tests run by `nour test`. Set by Nour to every Test declared. |
 

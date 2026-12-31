@@ -651,7 +651,8 @@ TEST(CLI, shared_library_edit_relinks_dependent_and_gc)
 		td.path, "project.nour",
 		"Library val = {\n    .type = SHARED,\n    .sources = { \"lib/*.c\" },\n};\n"
 		"Executable app = {\n    .root = \"src/main.c\",\n    .deps = { &val },\n};\n"
-		"Project Chain = {\n    .targets = { &val, &app },\n};\n"
+		"Library unused = { .sources = { \"missing.c\" } };\n"
+		"Project Chain = {\n    .targets = { &app },\n};\n"
 	);
 	write_test_file(td.path, "lib/val.c", "int val(void) { return 1; }\n");
 	write_test_file(

@@ -90,7 +90,7 @@ TEST(Deps, diamond_dependency_graph)
 	};
 	Project proj = {
 		.name	 = "DiamondProj",
-		.targets = (void *[]){&app, &lib_b, &lib_c, &lib_d, NULL},
+		.targets = (void *[]){&app, NULL},
 	};
 
 	DepPlan plan = {0};
@@ -131,7 +131,7 @@ TEST(Deps, circular_dependency_cycle)
 
 	Project proj = {
 		.name	 = "CycleProj",
-		.targets = (void *[]){&lib_a, &lib_b, NULL},
+		.targets = (void *[]){&lib_a, NULL},
 	};
 
 	DepPlan plan = {0};
@@ -229,12 +229,12 @@ TEST(Deps, target_not_found)
 	result_free(&r);
 }
 
-TEST(Deps, invalid_dependency_pointer)
+TEST(Deps, unlisted_executable_dependency_rejected)
 {
 	arena_scratch(a, 4096);
 
-	Target unknown = {
-		.kind = T_LIBRARY,
+	Executable unknown = {
+		.kind = T_EXECUTABLE,
 		.name = "ghost",
 	};
 	Executable app = {
@@ -509,12 +509,12 @@ TEST(Deps, executable_depending_on_executable_keeps_its_includes_private)
 	ASSERT_EQ(trans.num_tested_exes, 0);
 }
 
-TEST(Deps, test_with_unknown_dependency_rejected)
+TEST(Deps, test_with_unlisted_executable_rejected)
 {
 	arena_scratch(a, 4096);
 
-	Library stray = {.kind = T_LIBRARY, .name = "stray", .type = STATIC};
-	Test	unit = {.kind = T_TEST, .name = "unit", .deps = (void *[]){&stray, NULL}};
+	Executable stray = {.kind = T_EXECUTABLE, .name = "stray"};
+	Test unit = {.kind = T_TEST, .name = "unit", .deps = (void *[]){&stray, NULL}};
 	Project proj = {.name = "P", .tests = (void *[]){&unit, NULL}};
 
 	DepPlan plan = {0};
