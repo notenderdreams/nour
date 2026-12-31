@@ -397,7 +397,7 @@ LibLink deps_lib_link(const Library *lib)
 	}
 
 	StrView name = sv_fromc(path_basename(lib->path));
-	if (sv_ends(name, SV(".a"))) {
+	if (sv_ends(name, SV(".a")) || sv_ends(name, SV(".lib"))) {
 		return LIB_LINK_STATIC;
 	}
 	if (sv_ends(name, SV(".so")) || sv_ends(name, SV(".dylib"))) {

@@ -4,17 +4,63 @@
 #include "proc.h"
 #include "utils.h"
 
+#include <ctype.h>
 #include <limits.h>
 #include <stdio.h>
 #include <string.h>
 
+static StrView program_name(const char *command)
+{
+	if (command[0] == '"') {
+		return sv_new(command + 1, strcspn(command + 1, "\""));
+	}
+	return sv_new(command, strcspn(command, " \t"));
+}
+
+static bool driver_named(const char *cc, const char *name)
+{
+	if (!cc) {
+		return false;
+	}
+	StrView program = program_name(cc);
+	usize	offset = program.len;
+	while (offset && program.data[offset - 1] != '/' && program.data[offset - 1] != '\\') {
+		offset--;
+	}
+	usize len = program.len - offset;
+	usize n = strlen(name);
+	if (len != n && len != n + 4) {
+		return false;
+	}
+	for (usize i = 0; i < len; ++i) {
+		char expected = i < n ? name[i] : ".exe"[i - n];
+		if (tolower((unsigned char)program.data[offset + i]) != expected) {
+			return false;
+		}
+	}
+	return true;
+}
+
+bool toolchain_is_msvc(const char *cc)
+{
+	return driver_named(cc, "cl");
+}
+
+bool toolchain_is_librarian(const char *ar)
+{
+	return driver_named(ar, "lib") || driver_named(ar, "llvm-lib");
+}
+
 // Whether the program a command starts with exists: the command may carry arguments.
 static bool tool_exists(Arena *a, const char *command, const char **program)
 {
-	*program = rnstr_sv_dup(a, sv_new(command, strcspn(command, " \t")));
-	// A path is taken as given; fs_find_program does not check that it is there.
+	*program = rnstr_sv_dup(a, program_name(command));
+#ifdef _WIN32
+	return fs_find_program(a, *program) != NULL;
+#else
 	return strchr(*program, '/') ? fs_is_executable(*program) :
 								   fs_find_program(a, *program) != NULL;
+#endif
 }
 
 static char host_cc_found[PATH_MAX];
@@ -32,7 +78,14 @@ static Result find_host_cc(Arena *a, const char **out)
 		return Ok(NULL);
 	}
 	// $CC is not read: shells and CI often set it to a cross compiler.
-	static const char *const names[] = {"cc", "clang", "gcc"};
+	static const char *const names[] = {
+		"cc",
+		"clang",
+		"gcc",
+#ifdef _WIN32
+		"cl",
+#endif
+	};
 	for (usize i = 0; i < sizeof(names) / sizeof(names[0]); ++i) {
 		if (fs_find_program(a, names[i])) {
 			*out = names[i];
@@ -110,7 +163,10 @@ const char *host_cc_hint_from(Arena *a, const char *os_release_path)
 
 const char *host_cc_hint(Arena *a)
 {
-#ifdef __APPLE__
+#ifdef _WIN32
+	(void)a;
+	return "MinGW-w64 GCC on PATH or the Visual Studio x64 Developer Prompt with the Windows SDK";
+#elif defined(__APPLE__)
 	(void)a;
 	return "xcode-select --install";
 #else
@@ -165,9 +221,48 @@ static TargetOs triple_os(const char *triple)
 	return OS_OTHER; // bare metal, wasm: nothing here runs it
 }
 
+#ifdef _WIN32
+static void remove_probe(const char *dir)
+{
+	Result removed = fs_remove_dir(dir);
+	result_free(&removed);
+}
+
+Result toolchain_probe(Arena *a, const char *cc, const char *args, char **text)
+{
+	const char *dir;
+	Try(fs_make_temp_dir(a, "nour-cc-", &dir));
+	defer(remove_probe, dir);
+	const char *log = rnstr_path(a, dir, "version.log", NULL);
+	i32 status;
+	Try(proc_run(rnstr_sprintf(a, "%s %s", cc, args), log, &status));
+	Try(fs_read_file(a, log, text));
+	if (status) {
+		return Err(ERR_COMPILER_ID, cc, *text[0] ? *text : args);
+	}
+	return Ok(NULL);
+}
+#endif
+
 // The machine a compiler builds for, by asking it; false when it cannot say.
 static bool compiler_triple(Arena *a, const char *cc, const char **out)
 {
+	if (toolchain_is_msvc(cc)) {
+		*out = "x86_64-pc-windows-msvc";
+		return true;
+	}
+#ifdef _WIN32
+	char *output = NULL;
+	Result probe = toolchain_probe(a, cc, "-dumpmachine", &output);
+	bool found = probe.ok;
+	result_free(&probe);
+	if (!found) {
+		*out = NULL;
+		return false;
+	}
+	*out = rnstr_sv_dup(a, sv_new(output, strcspn(output, "\r\n")));
+	return (*out)[0] != 0;
+#else
 	FILE *p = popen(rnstr_sprintf(a, "%s -dumpmachine 2>/dev/null", cc), "r");
 	char line[128] = "";
 	if (p) {
@@ -176,9 +271,10 @@ static bool compiler_triple(Arena *a, const char *cc, const char **out)
 		}
 		pclose(p);
 	}
-	line[strcspn(line, "\n")] = '\0';
-	*out					  = line[0] ? rnstr_dup(a, line) : NULL;
+	line[strcspn(line, "\r\n")] = '\0';
+	*out						= line[0] ? rnstr_dup(a, line) : NULL;
 	return *out != NULL;
+#endif
 }
 
 // The CPU of a triple, by one name each.
@@ -222,7 +318,9 @@ static bool other_machine(Arena *a, const char *x, const char *y)
 
 static TargetOs host_os(void)
 {
-#if defined(__APPLE__)
+#if defined(_WIN32)
+	return OS_WINDOWS;
+#elif defined(__APPLE__)
 	return OS_MACOS;
 #elif defined(__linux__)
 	return OS_LINUX;
@@ -249,10 +347,20 @@ TargetOs toolchain_os(const Toolchain *tc)
 // clang, which may go by another name, such as `cc` on macOS or `zig cc`.
 bool toolchain_takes_target_flag(const Toolchain *tc)
 {
+	if (toolchain_is_msvc(tc->cc)) {
+		return false;
+	}
 	if (!tc->cc || strstr(path_basename(tc->cc), "clang")) {
 		return true;
 	}
 	arena_scratch(a, 512);
+#ifdef _WIN32
+	char *output = NULL;
+	Result probe = toolchain_probe(&a, tc->cc, "--version", &output);
+	bool clang = probe.ok && strstr(output, "clang");
+	result_free(&probe);
+	return clang;
+#else
 	FILE *p = popen(rnstr_sprintf(&a, "%s --version 2>/dev/null", tc->cc), "r");
 	if (!p) {
 		return false;
@@ -264,6 +372,7 @@ bool toolchain_takes_target_flag(const Toolchain *tc)
 	}
 	pclose(p);
 	return clang;
+#endif
 }
 
 const char *toolchain_foreign_triple(Arena *a, const Project *proj, const Toolchain *tc)
@@ -298,6 +407,15 @@ const char *toolchain_foreign_triple(Arena *a, const Project *proj, const Toolch
  * --version, gcc complains and still succeeds. */
 static bool rejects_target_flag(Arena *a, const char *cc, const char *target)
 {
+#ifdef _WIN32
+	char *output = NULL;
+	Result probe = toolchain_probe(
+		 a, cc, rnstr_sprintf(a, "--version --target=%s", sh_quote(a, target)), &output
+	 );
+	bool rejected = !probe.ok || (output && strstr(output, "--target"));
+	result_free(&probe);
+	return rejected;
+#else
 	const char *command =
 		rnstr_sprintf(a, "%s --version --target=%s 2>&1 >/dev/null", cc, sh_quote(a, target));
 	FILE *p = popen(command, "r");
@@ -311,11 +429,25 @@ static bool rejects_target_flag(Arena *a, const char *cc, const char *target)
 	}
 	pclose(p);
 	return rejected;
+#endif
 }
 
 Result toolchain_check(
 	Arena *a, const Project *proj, const char *name, const Toolchain *tc, const char *cc
 ) {
+#ifdef _WIN32
+	if (!name && !fs_find_program(a, rnstr_sv_dup(a, program_name(cc)))) {
+		return Err("compiler '%s' was not found. Check PATH: %s", cc, host_cc_hint(a));
+	}
+	if (toolchain_is_msvc(cc)) {
+		if (!fs_find_program(a, "link.exe") || !getenv("INCLUDE") || !getenv("LIB")) {
+			return Err(
+				"%s needs link.exe, INCLUDE and LIB. Open the Visual Studio x64 Developer Prompt with the Windows SDK",
+				cc
+			);
+		}
+	}
+#endif
 	if (!name) {
 		return Ok(NULL);
 	}
@@ -329,6 +461,12 @@ Result toolchain_check(
 	if (!tc->target && !tc->cc) {
 		return Err(ERR_TOOLCHAIN_INCOMPLETE, name);
 	}
+	if (toolchain_is_msvc(cc) && tc->sysroot) {
+		return Err(
+			"Toolchain '%s': cl uses the Developer Prompt SDK environment and cannot take .sysroot",
+			name
+		);
+	}
 	const char *program = NULL;
 	if (tc->ar && !tool_exists(a, tc->ar, &program)) {
 		return Err(ERR_TOOLCHAIN_AR_NOT_FOUND, name, program);
@@ -338,12 +476,12 @@ Result toolchain_check(
 	}
 	// A compiler not handed --target builds for its own machine, whatever .target says.
 	const char *machine = NULL;
-	if (tc->target && tc->cc && !toolchain_takes_target_flag(tc) &&
+	if (tc->target && (tc->cc || toolchain_is_msvc(cc)) && !toolchain_takes_target_flag(tc) &&
 		compiler_triple(a, cc, &machine) && other_machine(a, machine, tc->target)) {
 		return Err(ERR_TOOLCHAIN_CC_WRONG_MACHINE, name, tc->target, cc, machine);
 	}
 	// With no .cc of its own, the Project's compiler is handed --target.
-	if (tc->target && !tc->cc && rejects_target_flag(a, cc, tc->target)) {
+	if (tc->target && !tc->cc && !toolchain_is_msvc(cc) && rejects_target_flag(a, cc, tc->target)) {
 		return Err(ERR_TOOLCHAIN_CC_NO_TARGET, name, cc);
 	}
 	return Ok(NULL);

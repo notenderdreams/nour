@@ -4,6 +4,7 @@
 #include "fs.h"
 #include "hash.h"
 #include "proc.h"
+#include "toolchain.h"
 #include "utils.h"
 
 #include <errno.h>
@@ -14,6 +15,11 @@
 
 Result cache_compiler_id(Arena *a, const char *cc, const char **out_id)
 {
+#ifdef _WIN32
+	char *version;
+	Try(toolchain_probe(a, cc, toolchain_is_msvc(cc) ? "/?" : "--version", &version));
+	usize len = strlen(version);
+#else
 	// The command may carry arguments, so it is not quoted.
 	FILE *p = popen(rnstr_sprintf(a, "%s --version", cc), "r");
 	if (!p) {
@@ -28,10 +34,27 @@ Result cache_compiler_id(Arena *a, const char *cc, const char **out_id)
 	if (pclose(p)) {
 		return Err(ERR_COMPILER_ID, cc, "'--version' failed");
 	}
-
+#endif
 	Hasher h;
 	hasher_init(&h);
 	hasher_feed_str(&h, "cc", cc);
+#ifdef _WIN32
+	// Keep two installations of the same compiler version separate.
+	const char *program = fs_find_program(a, cc);
+	if (program) {
+		hasher_feed_str(&h, "path", program);
+	}
+	// The Developer Prompt selects the target and system headers via the environment.
+	static const char *const vars[] = {
+		"INCLUDE", "LIB", "CL", "_CL_", "VSCMD_ARG_TGT_ARCH", "WindowsSDKVersion"
+	};
+	for (usize i = 0; i < sizeof(vars) / sizeof(vars[0]); ++i) {
+		const char *value = getenv(vars[i]);
+		if (value) {
+			hasher_feed_str(&h, vars[i], value);
+		}
+	}
+#endif
 	hasher_feed(&h, "cc-version", version, len);
 	*out_id = hasher_hex(a, &h);
 	return Ok(NULL);
@@ -99,7 +122,7 @@ static Result dependency_keys(
 
 	if (compile_start) {
 		struct timespec end;
-		clock_gettime(CLOCK_REALTIME, &end);
+		timespec_get(&end, TIME_UTC);
 		for (usize i = 0; i < count; ++i) {
 			struct timespec modified;
 			// A timestamp beyond `end` is a skewed clock, not an edit we raced with.
@@ -137,6 +160,7 @@ static const char *project_relative(const CacheScope *scope, const char *path)
 }
 
 typedef struct {
+	const char	*object_ext;
 	const char	*objects; // directories of the target's store
 	const char	*deps;
 	const char **dep_names; // what `deps` held when the build started
@@ -151,7 +175,9 @@ typedef struct {
 
 static const char *object_path(Arena *a, const StoreDirs *store, const char *stem, const char *key)
 {
-	return rnstr_path(a, store->objects, rnstr_sprintf(a, "%s.%s.o", stem, key), NULL);
+	return rnstr_path(
+		a, store->objects, rnstr_sprintf(a, "%s.%s%s", stem, key, store->object_ext), NULL
+	);
 }
 
 // A source whose object is not stored yet: everything needed to compile it, and
@@ -175,18 +201,46 @@ struct CompileJob {
 	i32				  pid;
 };
 
-/* Finds the stored object for `src`. On a miss `job->cmd` is set and the caller
- * compiles it; `out` is filled only on a hit. */
-// ` -std=...` when `scope` sets a standard and `src` is a C source, else nothing.
-const char *cache_standard_flag(Arena *a, const CacheScope *scope, const char *src)
+// A standard applies to C sources only. Explicit flags follow it, so they win.
+static const char *cache_standard_flag(Arena *a, const CacheScope *scope, const char *src)
 {
 	const char *ext = strrchr(src, '.');
 	if (!scope->std || !scope->std[0] || !ext || strcmp(ext, ".c") != 0) {
 		return "";
 	}
+	if (toolchain_is_msvc(scope->cc)) {
+		return rnstr_sprintf(a, " /std:%s", sh_quote(a, scope->std));
+	}
 	return rnstr_sprintf(a, " -std=%s", sh_quote(a, scope->std));
 }
 
+// The compilation database omits only the temporary outputs and dependency reports.
+Result cache_compile_command(
+	Arena *a, const CacheScope *scope, const char *src, const char *flags, const char *object,
+	const char *depfile
+) {
+	bool msvc = toolchain_is_msvc(scope->cc);
+	const char *standard = cache_standard_flag(a, scope, src);
+	if (msvc && standard[0] && strcmp(scope->std, "c11") && strcmp(scope->std, "c17")) {
+		return Err(
+			"target '%s': cl supports .std values c11 and c17, got '%s'", scope->target, scope->std
+		);
+	}
+	const char *outputs = "";
+	if (object) {
+		outputs = rnstr_sprintf(
+			a, msvc ? " /Fo%s /sourceDependencies %s" : " -o %s -MMD -MF %s", sh_quote(a, object),
+			sh_quote(a, depfile)
+		);
+	}
+	const char *mode = msvc ? "/nologo /utf-8 /c" : "-c";
+	return Ok(rnstr_sprintf(
+		a, "%s %s %s%s%s%s", scope->cc, mode, sh_quote(a, src), outputs, standard, flags
+	));
+}
+
+/* Finds the stored object for src. On a miss job->cmd is set and the caller
+ * compiles it; out is filled only on a hit. */
 static Result find_object(
 	Arena *a, const CacheScope *scope, const StoreDirs *store, const char *flags, const char *src,
 	usize slot, ObjectEntry *out, CompileJob *job
@@ -235,8 +289,11 @@ static Result find_object(
 
 	// Named by slot too: two sources can share a stem, and compile together.
 	const char *unique = rnstr_sprintf(a, "%s.%zu", stem, slot);
-	const char *tmp_object = fs_temp_path(a, rnstr_path(a, store->objects, unique, NULL));
-	const char *tmp_depfile = fs_temp_path(a, rnstr_path(a, store->deps, unique, NULL));
+	bool msvc = toolchain_is_msvc(scope->cc);
+	const char *object_name = msvc ? rnstr_sprintf(a, "%s.obj", unique) : unique;
+	const char *tmp_object = fs_temp_path(a, rnstr_path(a, store->objects, object_name, NULL));
+	const char *dep_name = msvc ? rnstr_sprintf(a, "%s.json", unique) : unique;
+	const char *tmp_depfile = fs_temp_path(a, rnstr_path(a, store->deps, dep_name, NULL));
 	const char *tmp_output =
 		fs_temp_path(a, rnstr_path(a, store->deps, rnstr_sprintf(a, "%s.log", unique), NULL));
 
@@ -248,10 +305,7 @@ static Result find_object(
 		.tmp_object		= tmp_object,
 		.tmp_depfile	= tmp_depfile,
 		.tmp_output		= tmp_output,
-		.cmd			= rnstr_sprintf(
-			   a, "%s -c %s -o %s -MMD -MF %s%s %s", scope->cc, sh_quote(a, src),
-			   sh_quote(a, tmp_object), sh_quote(a, tmp_depfile), standard, flags
-		   ),
+		.cmd   = Unwrap(cache_compile_command(a, scope, src, flags, tmp_object, tmp_depfile)),
 		.scope = scope,
 		.store = store,
 		.base  = base,
@@ -332,7 +386,7 @@ static Result wait_compile(
 			pool->events->compiling(done, pool->sources, active, n);
 			redraw_at = time_ms() + 80;
 		}
-		nanosleep(&(struct timespec){.tv_nsec = 2 * 1000 * 1000}, NULL);
+		proc_sleep_ms(2);
 	}
 }
 
@@ -360,11 +414,10 @@ static Result run_jobs(Arena *a, CompilePool *pool)
 	while (next < count || running) {
 		while (next < count && running < limit && (failure.ok || pool->keep_going)) {
 			CompileJob *job = &jobs[next++];
-			clock_gettime(CLOCK_REALTIME, &job->start);
+			timespec_get(&job->start, TIME_UTC);
 			job->started = time_ms();
 			job->finished = false;
-			const char *argv[] = {"/bin/sh", "-c", job->cmd, NULL};
-			ProcSpec	spec = {.argv = argv, .out_path = job->tmp_output};
+			ProcSpec spec = {.command = job->cmd, .out_path = job->tmp_output};
 			Result started = proc_spawn(&spec, &job->pid);
 			if (!started.ok) {
 				// It never ran: neither listed as running nor counted as done.
@@ -463,8 +516,9 @@ Result cache_find_objects(
 	const char *dir = cache_target_dir(a, scope);
 	StoreDirs *store = arena_alloc(a, sizeof(*store));
 	*store			  = (StoreDirs){
-				   .objects = rnstr_path(a, dir, "objects", NULL),
-				   .deps	= rnstr_path(a, dir, "deps", NULL),
+				   .object_ext = toolchain_is_msvc(scope->cc) ? ".obj" : ".o",
+				   .objects	   = rnstr_path(a, dir, "objects", NULL),
+				   .deps	   = rnstr_path(a, dir, "deps", NULL),
 	   };
 	Try(fs_create_dir(store->objects));
 	Try(fs_create_dir(store->deps));
@@ -503,6 +557,7 @@ typedef struct {
 	const char *key;
 	const char *command; // runs up to the file being made
 	const char *operands; // follows it
+	bool		joined_output; // /OUT: takes its value in the same argument
 } Publication;
 
 /* Ensures <target dir>/<subdir>/<stem>.<key><ext> exists, built by `command
@@ -527,10 +582,21 @@ static Result publish_artifact(
 		Try(fs_remove_file(tmp));
 		defer(remove, tmp);
 
-		const char *cmd =
-			rnstr_sprintf(a, "%s %s%s", pub->command, sh_quote(a, tmp), pub->operands);
-		if (system(cmd)) {
+		const char *cmd = rnstr_sprintf(
+			a, "%s%s%s%s", pub->command, pub->joined_output ? "" : " ", sh_quote(a, tmp),
+			pub->operands
+		);
+		i32 status;
+		Try(proc_run(cmd, NULL, &status));
+		if (status) {
+#ifdef _WIN32
+			return Err(
+				"target '%s': %s failed. Check PATH and the toolchain environment: %s",
+				scope->target, pub->command, host_cc_hint(a)
+			);
+#else
 			return Err(ERR_BUILD_FAILED, scope->target);
+#endif
 		}
 		Try(fs_rename(tmp, entry));
 	}
@@ -563,18 +629,28 @@ Result cache_archive(
 	Hasher h;
 	hasher_init(&h);
 	hasher_feed_str(&h, "kind", "static");
-	hasher_feed_str(&h, "ar", scope->ar ? scope->ar : "ar");
+	const char *archiver = scope->ar ? scope->ar : "ar";
+#ifdef _WIN32
+	if ((!scope->ar || strcmp(archiver, "lib.exe") == 0) && !fs_find_program(a, archiver)) {
+		return Err(
+			"cannot archive '%s': put '%s' on PATH (%s)", scope->target, archiver, host_cc_hint(a)
+		);
+	}
+#endif
+	bool librarian = toolchain_is_librarian(archiver);
+	hasher_feed_str(&h, "ar", archiver);
 	hasher_feed_str(&h, "name", scope->target);
 	for (usize i = 0; i < objects->count; ++i) {
 		hasher_feed_str(&h, "member", path_basename(members[i]));
 	}
 
 	Publication pub = {
-		.subdir	  = "archives",
-		.out_name = archive_name,
-		.key	  = hasher_hex(a, &h),
-		.command  = rnstr_sprintf(a, "%s rcs", scope->ar ? scope->ar : "ar"),
-		.operands = quote_paths(a, members, objects->count),
+		.subdir		   = "archives",
+		.out_name	   = archive_name,
+		.key		   = hasher_hex(a, &h),
+		.command	   = rnstr_sprintf(a, "%s %s", archiver, librarian ? "/NOLOGO /OUT:" : "rcs"),
+		.joined_output = librarian,
+		.operands	   = quote_paths(a, members, objects->count),
 	};
 	return publish_artifact(a, scope, &pub, out_path, out);
 }
@@ -596,9 +672,14 @@ Result cache_link(
 
 	// A dependency's output links to a name carrying its key.
 	for (usize i = 0; i < job->num_dep_outputs; ++i) {
+#ifdef _WIN32
+		// Windows publishes copies without symlink privileges.
+		Try(hasher_feed_path(&h, "dependency", job->dep_outputs[i]));
+#else
 		const char *artifact = NULL;
 		Try(fs_read_link(a, job->dep_outputs[i], &artifact));
 		hasher_feed_str(&h, "dependency", path_basename(artifact));
+#endif
 	}
 
 	// A prebuilt file has no key of its own: replacing it in place must relink.
@@ -615,13 +696,16 @@ Result cache_link(
 
 	// The command may carry arguments, so `cc` is not quoted.
 	Publication pub = {
-		.subdir	  = (job->kind == LINK_SHARED) ? "shared" : "links",
-		.out_name = job->out_name,
-		.key	  = hasher_hex(a, &h),
-		.command  = rnstr_sprintf(a, "%s %s %s -o", scope->cc, job->driver_args, job->flags),
-		.operands = rnstr_sprintf(
-			a, "%s%s", quote_paths(a, job->objects->objects, job->objects->count), job->args
-		),
+		.subdir		   = (job->kind == LINK_SHARED) ? "shared" : "links",
+		.out_name	   = job->out_name,
+		.key		   = hasher_hex(a, &h),
+		.command	   = toolchain_is_msvc(scope->cc) ?
+							 "link.exe /NOLOGO /INCREMENTAL:NO /OUT:" :
+							 rnstr_sprintf(a, "%s %s %s -o", scope->cc, job->driver_args, job->flags),
+		.joined_output = toolchain_is_msvc(scope->cc),
+		.operands	   = rnstr_sprintf(
+			 a, "%s%s", quote_paths(a, job->objects->objects, job->objects->count), job->args
+		 ),
 	};
 	return publish_artifact(a, scope, &pub, out_path, out);
 }
