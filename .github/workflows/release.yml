@@ -103,4 +103,4 @@ jobs:
             --repo "$GITHUB_REPOSITORY" \
             --verify-tag \
             --title "Nour $GITHUB_REF_NAME" \
-            --notes 'Extract the archive for your platform and run `sh install.sh` from its directory. The default installation directory is `~/.local/bin`.'
+            --notes 'Extract the archive for your platform and run `sh install.sh` from its directory. The default installation directory is `~/.nour/bin`.'

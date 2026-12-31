@@ -4,7 +4,7 @@ set -eu
 nour_add_to_path() {
     user_shell=${SHELL-}
     case :${PATH-}: in
-        *:"$HOME/.local/bin":*) return ;;
+        *:"$HOME/.nour/bin":*) return ;;
     esac
 
     case ${user_shell##*/} in
@@ -26,12 +26,12 @@ nour_add_to_path() {
             mkdir -p "$(dirname "$config")"
             ;;
         sh|dash|ksh|'') config=$HOME/.profile ;;
-        *) printf 'Add %s/.local/bin to your shell PATH.\n' "$HOME"; return ;;
+        *) printf 'Add %s/.nour/bin to your shell PATH.\n' "$HOME"; return ;;
     esac
 
     case ${user_shell##*/} in
-        fish) path_line='fish_add_path "$HOME/.local/bin"' ;;
-        *) path_line='export PATH="$HOME/.local/bin:$PATH"' ;;
+        fish) path_line='fish_add_path "$HOME/.nour/bin"' ;;
+        *) path_line='export PATH="$HOME/.nour/bin:$PATH"' ;;
     esac
     if ! grep -Fxqs "$path_line" "$config"; then
         printf '\n%s\n' "$path_line" >> "$config"
@@ -61,9 +61,11 @@ nour_install() {
     trap 'exit 1' HUP INT TERM
     curl -fsSL --proto '=https' -o "$temp/$package.tar.gz" "$releases/download/$tag/$package.tar.gz"
     tar -xzf "$temp/$package.tar.gz" -C "$temp"
-    sh "$temp/$package/install.sh" "$@"
     if [ "$#" -eq 0 ]; then
+        sh "$temp/$package/install.sh" "$HOME/.nour"
         nour_add_to_path
+    else
+        sh "$temp/$package/install.sh" "$@"
     fi
 }
 

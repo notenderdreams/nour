@@ -8,11 +8,11 @@ Nour runs on macOS arm64 and Linux x86_64 or arm64.
 curl -fsSL https://nour.enderdreams.me/install.sh | sh
 ```
 
-The installer puts Nour in `~/.local/bin` and configures PATH for common shells.
+The installer puts Nour in `~/.nour/bin` and configures PATH for common shells.
 Open a new terminal afterward. You still need a C compiler to build your projects.
 
 You can also download the archive for your platform from [GitHub Releases](https://github.com/notenderdreams/nour/releases/latest).
-Extract it and run `sh install.sh` from the extracted directory.
+Extract it and run `sh install.sh "$HOME/.nour"` from the extracted directory.
 
 ## Build from source
 

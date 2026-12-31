@@ -3,7 +3,7 @@ set -eu
 
 usage() {
     printf 'Usage: sh install.sh [PREFIX]\n'
-    printf 'Installs the bundled nour binary into PREFIX/bin (default: ~/.local/bin).\n'
+    printf 'Installs the bundled nour binary into PREFIX/bin (default: ~/.nour/bin).\n'
 }
 
 case ${1-} in
@@ -14,7 +14,7 @@ if [ "$#" -gt 1 ] || { [ "$#" -eq 1 ] && [ -z "$1" ]; }; then
     exit 2
 fi
 
-prefix=${1:-"$HOME/.local"}
+prefix=${1:-"$HOME/.nour"}
 case $prefix in
     /*) ;;
     *) prefix=$PWD/$prefix ;;
