@@ -62,20 +62,28 @@ static ProcSpec run_spec(Arena *a, const RunEnv *env, const TestBinary *bin, boo
 	const char	*data = bin->test->data ? rnstr_path(a, env->dir, bin->test->data, NULL) : NULL;
 	const char **vars = arena_alloc(a, 4 * sizeof(*vars));
 	usize k = 0;
+	const char	*report = list ? NULL : run_file(a, env, bin, "report");
+#ifdef _WIN32
+	// The runner opens its own report, independent of the choice of Windows CRT.
+	vars[k++] = rnstr_sprintf(a, "NOUR_TEST_REPORT=%s", report ? report : "");
+#else
 	if (!list) {
 		vars[k++] = rnstr_sprintf(a, "NOUR_TEST_REPORT=%d", PROC_REPORT_FD);
 	}
+#endif
 	// Set even without `.data`: an empty value hides one inherited from an outer run.
 	vars[k++] = rnstr_sprintf(a, "NOUR_TEST_DATA=%s", data ? data : "");
 	vars[k++] = rnstr_sprintf(a, "NOUR_MANIFEST_DIR=%s", env->dir);
 	vars[k] = NULL;
 
 	return (ProcSpec){
-		.argv		 = run_argv(a, env, bin, list),
-		.cwd		 = data ? data : env->dir,
-		.env		 = vars,
-		.out_path	 = run_file(a, env, bin, list ? "list" : "out"),
-		.report_path = list ? NULL : run_file(a, env, bin, "report"),
+		.argv	  = run_argv(a, env, bin, list),
+		.cwd	  = data ? data : env->dir,
+		.env	  = vars,
+		.out_path = run_file(a, env, bin, list ? "list" : "out"),
+#ifndef _WIN32
+		.report_path = report,
+#endif
 	};
 }
 
@@ -115,6 +123,8 @@ static Result list_cases(Arena *a, const RunEnv *env, FileResult *file)
 	file->cases = arena_alloc(a, (count_lines(text) + 1) * sizeof(*file->cases));
 	for (char *line = text, *end; (end = strchr(line, '\n')); line = end + 1) {
 		*end = '\0';
+		if (end > line && end[-1] == '\r')
+			end[-1] = '\0';
 		if (line[0]) {
 			file->cases[file->num_cases++] = (CaseResult){.id = line, .status = CASE_NOT_RUN};
 		}
@@ -395,7 +405,7 @@ Result testrun(
 	Try(build_tests(proj, project_dir, opts->test_name, opts->profile, a, &bins));
 
 	char abs_dir[PATH_MAX];
-	if (!realpath(project_dir, abs_dir)) {
+	if (!fs_absolute(project_dir, abs_dir)) {
 		return Err(ERR_FILE_NOT_FOUND, project_dir);
 	}
 	RunEnv env = {
