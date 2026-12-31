@@ -1,6 +1,44 @@
 #!/bin/sh
 set -eu
 
+nour_add_to_path() {
+    user_shell=${SHELL-}
+    case :${PATH-}: in
+        *:"$HOME/.local/bin":*) return ;;
+    esac
+
+    case ${user_shell##*/} in
+        zsh) config=${ZDOTDIR:-"$HOME"}/.zshrc ;;
+        bash)
+            config=$HOME/.bashrc
+            if [ "$(uname -s)" = Darwin ]; then
+                config=$HOME/.bash_profile
+                for profile in .bash_profile .bash_login .profile; do
+                    if [ -f "$HOME/$profile" ]; then
+                        config=$HOME/$profile
+                        break
+                    fi
+                done
+            fi
+            ;;
+        fish)
+            config=${XDG_CONFIG_HOME:-"$HOME/.config"}/fish/conf.d/nour.fish
+            mkdir -p "$(dirname "$config")"
+            ;;
+        sh|dash|ksh|'') config=$HOME/.profile ;;
+        *) printf 'Add %s/.local/bin to your shell PATH.\n' "$HOME"; return ;;
+    esac
+
+    case ${user_shell##*/} in
+        fish) path_line='fish_add_path "$HOME/.local/bin"' ;;
+        *) path_line='export PATH="$HOME/.local/bin:$PATH"' ;;
+    esac
+    if ! grep -Fxqs "$path_line" "$config"; then
+        printf '\n%s\n' "$path_line" >> "$config"
+    fi
+    printf 'Open a new terminal to run nour.\n'
+}
+
 nour_install() {
     case "$(uname -s):$(uname -m)" in
         Darwin:arm64) platform=macos-arm64 ;;
@@ -24,6 +62,9 @@ nour_install() {
     curl -fsSL --proto '=https' -o "$temp/$package.tar.gz" "$releases/download/$tag/$package.tar.gz"
     tar -xzf "$temp/$package.tar.gz" -C "$temp"
     sh "$temp/$package/install.sh" "$@"
+    if [ "$#" -eq 0 ]; then
+        nour_add_to_path
+    fi
 }
 
 nour_install "$@"
