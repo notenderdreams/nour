@@ -36,7 +36,8 @@ nour_add_to_path() {
     if ! grep -Fxqs "$path_line" "$config"; then
         printf '\n%s\n' "$path_line" >> "$config"
     fi
-    printf 'Open a new terminal to run nour.\n'
+    printf '  %-11s Added ~/.nour/bin to PATH\n' Shell
+    printf '\nOpen a new terminal to run nour.\n'
 }
 
 nour_install() {
@@ -59,10 +60,25 @@ nour_install() {
     temp=$(mktemp -d "${TMPDIR:-/tmp}/nour-download.XXXXXX")
     trap 'rm -rf "$temp"' EXIT
     trap 'exit 1' HUP INT TERM
-    curl -fsSL --proto '=https' -o "$temp/$package.tar.gz" "$releases/download/$tag/$package.tar.gz"
-    tar -xzf "$temp/$package.tar.gz" -C "$temp"
+    printf 'Installing Nour %s\n\n' "$tag"
+    printf '  %-11s %s\n' Platform "$platform"
+    if [ -t 2 ]; then
+        printf '  %-11s %s\n' Download "$package.tar.gz"
+        progress=--progress-bar
+    else
+        progress=--silent
+    fi
+    archive=$temp/$package.tar.gz
+    curl --fail --show-error --location "$progress" --proto '=https' \
+        -o "$archive" "$releases/download/$tag/$package.tar.gz"
+    if [ "$progress" = --silent ]; then
+        bytes=$(wc -c < "$archive" | tr -d '[:space:]')
+        printf '  %-11s %s bytes\n' Download "$bytes"
+    fi
+    tar -xzf "$archive" -C "$temp"
     if [ "$#" -eq 0 ]; then
-        sh "$temp/$package/install.sh" "$HOME/.nour"
+        sh "$temp/$package/install.sh" "$HOME/.nour" >/dev/null
+        printf '  %-11s %s\n' Install "$HOME/.nour/bin/nour"
         nour_add_to_path
     else
         sh "$temp/$package/install.sh" "$@"
