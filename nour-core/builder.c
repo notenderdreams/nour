@@ -1,4 +1,3 @@
-#define _DEFAULT_SOURCE 1 // realpath on glibc, hidden by _POSIX_C_SOURCE
 #include "proc.h"
 #include "builder.h"
 #include "actions.h"
@@ -14,13 +13,11 @@
 #include "templates.h"
 #include "utils.h"
 
-#include <glob.h>
 #include <limits.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <unistd.h>
 
 static const char *build_toolchain; // --toolchain of later builds, or NULL
 
@@ -142,16 +139,17 @@ static Result collect_glob(
 	Arena *a, const char *project_dir, const char *src, ErrorCode no_match, const char *owner,
 	StrList *src_list
 ) {
-	glob_t g;
-	if (glob(rnstr_path(a, fs_glob_escape(a, project_dir), src, NULL), 0, NULL, &g)) {
+	const char **paths;
+	usize count;
+	Try(fs_glob(a, rnstr_path(a, fs_glob_escape(a, project_dir), src, NULL), &paths, &count));
+	if (!count) {
 		return Err(no_match, owner, src);
 	}
-	defer(globfree, &g);
 
 	// A module reached through two others, or overlapping globs, still compile each file once.
-	for (usize k = 0; k < (usize)g.gl_pathc; ++k) {
-		if (!build_strlist_contains(src_list, g.gl_pathv[k])) {
-			Try(build_strlist_push(a, src_list, g.gl_pathv[k]));
+	for (usize k = 0; k < count; ++k) {
+		if (!build_strlist_contains(src_list, paths[k])) {
+			Try(build_strlist_push(a, src_list, paths[k]));
 		}
 	}
 	return Ok(NULL);
@@ -267,6 +265,9 @@ static Result build_env_init(
 		Try(host_cc(a, &env->cc));
 	}
 	env->ar = env->tc ? env->tc->ar : NULL;
+	if (!env->ar && toolchain_is_msvc(env->cc)) {
+		env->ar = "lib.exe";
+	}
 	env->os = toolchain_os(env->tc);
 	env->compiler_id = compiler_id;
 	env->project_dir = project_dir;
@@ -344,9 +345,9 @@ static void append_profile_flags(Arena *a, const BuildEnv *env)
 		append_each(a, " %s", env->declared->cflags);
 		append_defines(a, env->declared->defines, build_count_strings(env->declared->defines));
 	} else if (strcmp(env->profile, "debug") == 0) {
-		strbuf_printf(a, " -g");
+		strbuf_printf(a, "%s", toolchain_is_msvc(env->cc) ? " /Z7 /Od" : " -g");
 	} else if (strcmp(env->profile, "release") == 0) {
-		strbuf_printf(a, " -O2 -DNDEBUG");
+		strbuf_printf(a, "%s", toolchain_is_msvc(env->cc) ? " /O2 /DNDEBUG" : " -O2 -DNDEBUG");
 	}
 	// Undeclared custom profiles carry no flags; they surface only through the
 	// NOUR_PROFILE_<NAME> macro in <nour/config.h>.
@@ -358,7 +359,7 @@ static const char *toolchain_sysroot(Arena *a, const BuildEnv *env)
 	if (!env->tc || !env->tc->sysroot) {
 		return NULL;
 	}
-	if (env->tc->sysroot[0] == '/') {
+	if (env->tc->sysroot[0] == '/' || (env->tc->sysroot[0] && env->tc->sysroot[1] == ':')) {
 		return env->tc->sysroot;
 	}
 	return rnstr_path(a, env->project_dir, env->tc->sysroot, NULL);
@@ -371,7 +372,7 @@ static void append_toolchain_flags(Arena *a, const BuildEnv *env)
 	if (!tc) {
 		return;
 	}
-	if (tc->target && toolchain_takes_target_flag(tc)) {
+	if (tc->target && !toolchain_is_msvc(env->cc) && toolchain_takes_target_flag(tc)) {
 		strbuf_printf(a, " --target=%s", sh_quote(a, tc->target));
 	}
 	const char *root = toolchain_sysroot(a, env);
@@ -381,13 +382,29 @@ static void append_toolchain_flags(Arena *a, const BuildEnv *env)
 	append_each(a, " %s", tc->cflags);
 }
 
-const char *build_compile_flags(
+Result build_compile_flags(
 	Arena *a, const BuildEnv *env, const char *target, const CompileInputs *in,
-	const DepTransitive *trans, bool position_independent
+	const DepTransitive *trans, bool position_independent, const char **out
 ) {
 	const char *project_dir = env->project_dir;
 
+	bool msvc = toolchain_is_msvc(env->cc);
+	i32 warnings = in->warnings ? in->warnings : env->proj->warnings;
+	if (env->proj->warnings < 0 || env->proj->warnings > 3) {
+		return Err("Project '%s': .warnings must be between 0 and 3", env->proj->name);
+	}
+	if (warnings < 0 || warnings > 3) {
+		return Err("target '%s': .warnings must be between 0 and 3", target);
+	}
 	strbuf_open(a);
+	if (msvc && warnings) {
+		strbuf_printf(a, " /W%d", warnings + 1);
+	} else if (warnings) {
+		static const char *const levels[] = {
+			"", " -Wall", " -Wall -Wextra", " -Wall -Wextra -Wpedantic"
+		};
+		strbuf_append(a, levels[warnings]);
+	}
 	append_toolchain_flags(a, env);
 	append_each(a, " %s", in->cflags);
 	strbuf_printf(
@@ -412,10 +429,11 @@ const char *build_compile_flags(
 		strbuf_printf(a, " %s", sh_quote(a, *f));
 	}
 	append_profile_flags(a, env);
-	if (position_independent) {
+	if (position_independent && env->os != OS_WINDOWS) {
 		strbuf_printf(a, " -fPIC");
 	}
-	return strbuf_finish(a);
+	*out = strbuf_finish(a);
+	return Ok(NULL);
 }
 
 /* ─── System libraries ─── */
@@ -511,7 +529,9 @@ static Result resolve_system(const BuildEnv *env, Target *const *targets, usize 
 // A prebuilt library's file: an absolute .path as it is, a relative one under the project.
 static const char *prebuilt_file(Arena *a, const BuildEnv *env, const Library *l)
 {
-	return l->path[0] == '/' ? l->path : rnstr_path(a, env->project_dir, l->path, NULL);
+	return (l->path[0] == '/' || (l->path[0] && l->path[1] == ':')) ?
+			   l->path :
+			   rnstr_path(a, env->project_dir, l->path, NULL);
 }
 
 static const char *lib_file_name(Arena *a, const BuildEnv *env, const Library *l);
@@ -579,10 +599,12 @@ static Result check_output_names(const BuildEnv *env, Target *const *targets, us
 // Windows toolchains build executables and static libraries, not .dll files.
 static Result check_target_os(const BuildEnv *env, Target *const *targets, usize count)
 {
-	for (usize i = 0; env->toolchain && env->os == OS_WINDOWS && i < count; ++i) {
+	for (usize i = 0; env->os == OS_WINDOWS && i < count; ++i) {
 		const Library *lib = (const Library *)targets[i];
 		if (targets[i]->kind == T_LIBRARY && lib->type == SHARED && !lib->path) {
-			return Err(ERR_TOOLCHAIN_WINDOWS_SHARED, lib->name, env->toolchain);
+			return Err(
+				ERR_TOOLCHAIN_WINDOWS_SHARED, lib->name, env->toolchain ? env->toolchain : "native"
+			);
 		}
 	}
 	return Ok(NULL);
@@ -631,6 +653,9 @@ static bool has_lib_prefix(const char *name)
  * target OS does. */
 static const char *lib_file_name(Arena *a, const BuildEnv *env, const Library *l)
 {
+	if (toolchain_is_msvc(env->cc)) {
+		return rnstr_sprintf(a, "%s.lib", l->name);
+	}
 	const char *ext = ".a";
 	if (l->type != STATIC) {
 		ext = (env->toolchain && env->os == OS_MACOS) ? ".dylib" : ".so";
@@ -641,7 +666,7 @@ static const char *lib_file_name(Arena *a, const BuildEnv *env, const Library *l
 // An executable's file name: Windows programs end in .exe.
 static const char *exe_file_name(Arena *a, const BuildEnv *env, const char *name)
 {
-	return (env->toolchain && env->os == OS_WINDOWS) ? rnstr_sprintf(a, "%s.exe", name) : name;
+	return (env->os == OS_WINDOWS) ? rnstr_sprintf(a, "%s.exe", name) : name;
 }
 
 static const char *lib_out_path(Arena *a, const BuildEnv *env, const Library *l)
@@ -824,6 +849,7 @@ static Result plan_library(
 
 	Try(build_system_flags(a, env, lib->name, lib->system, &pt->trans, &pt->sys));
 	CompileInputs inputs = {
+		.warnings		 = lib->warnings,
 		.cflags			 = lib->cflags,
 		.includes		 = lib->includes,
 		.public_includes = lib->public_includes,
@@ -833,7 +859,7 @@ static Result plan_library(
 		.system_cflags	 = pt->sys.cflags,
 	};
 	// -fPIC for static libraries too: they may be linked into a shared one.
-	pt->flags = build_compile_flags(a, env, lib->name, &inputs, &pt->trans, true);
+	Try(build_compile_flags(a, env, lib->name, &inputs, &pt->trans, true, &pt->flags));
 	pt->scope = build_cache_scope(env, CACHE_LIBRARY, lib->name);
 	pt->scope.std = target_standard(proj, lib->std);
 	Try(compiledb_record(proj, env, &pt->scope, pt->flags, &srcs));
@@ -917,13 +943,14 @@ static Result plan_executable(
 
 	Try(build_system_flags(a, env, exe->name, exe->system, &pt->trans, &pt->sys));
 	CompileInputs inputs = {
+		.warnings	   = exe->warnings,
 		.cflags		   = exe->cflags,
 		.includes	   = exe->includes,
 		.defines	   = exe->defines,
 		.mods		   = exe->mods,
 		.system_cflags = pt->sys.cflags,
 	};
-	pt->flags = build_compile_flags(a, env, exe->name, &inputs, &pt->trans, false);
+	Try(build_compile_flags(a, env, exe->name, &inputs, &pt->trans, false, &pt->flags));
 	pt->scope = build_cache_scope(env, CACHE_EXECUTABLE, exe->name);
 	pt->scope.std = target_standard(proj, exe->std);
 	Try(compiledb_record(proj, env, &pt->scope, pt->flags, &srcs));
@@ -1121,7 +1148,7 @@ begin_build(Arena *a, const Project *proj, const char *project_dir, const char *
 
 	// Normalize to an absolute path so source, object and output paths do not
 	// depend on the working directory. Keep the original if it vanished mid-run.
-	if (!realpath(project_dir, b->abs_dir)) {
+	if (!fs_absolute(project_dir, b->abs_dir)) {
 		snprintf(b->abs_dir, PATH_MAX, "%s", project_dir);
 	}
 	// A relative path in a flag or a compiler's name means one in the project,

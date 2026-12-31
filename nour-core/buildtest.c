@@ -22,6 +22,20 @@ static const char *test_standard(const Project *proj, const Test *test, const De
 	return proj->std;
 }
 
+// As for the C dialect, a Test inherits the settings of the code it tests.
+static i32 test_warnings(const Test *test, const DepTransitive *trans)
+{
+	if (test->warnings) {
+		return test->warnings;
+	}
+	for (usize i = 0; i < trans->num_tested_exes; ++i) {
+		if (trans->tested_exes[i]->warnings) {
+			return trans->tested_exes[i]->warnings;
+		}
+	}
+	return 0;
+}
+
 static const char *source_stem(Arena *a, const char *path)
 {
 	const char *base = path_basename(path);
@@ -148,13 +162,14 @@ test_inputs(Arena *a, const Project *proj, const BuildEnv *env, PlannedTarget *p
 
 	Try(build_system_flags(a, env, test->name, test->system, &pt->trans, &pt->sys));
 	CompileInputs inputs = {
+		.warnings	   = test_warnings(test, &pt->trans),
 		.cflags		   = test->cflags,
 		.includes	   = test->includes,
 		.defines	   = test->defines,
 		.mods		   = test_mods(a, test, &pt->trans),
 		.system_cflags = pt->sys.cflags,
 	};
-	pt->flags = build_compile_flags(a, env, test->name, &inputs, &pt->trans, false);
+	Try(build_compile_flags(a, env, test->name, &inputs, &pt->trans, false, &pt->flags));
 	pt->scope = build_cache_scope(env, CACHE_TEST, test->name);
 	pt->scope.std = test_standard(proj, test, &pt->trans);
 	return compiledb_record(proj, env, &pt->scope, pt->flags, srcs);
@@ -205,10 +220,12 @@ Result build_finish_test(
 		deps[num_shared] = pt->objects.depfiles[num_shared + i];
 		CachedObjects one = {.objects = objs, .depfiles = deps, .count = num_shared + 1};
 
-		const char *path = rnstr_path(out_arena, bin_dir, pt->stems[i], NULL);
+		const char *name =
+			env->os == OS_WINDOWS ? rnstr_sprintf(out_arena, "%s.exe", pt->stems[i]) : pt->stems[i];
+		const char *path = rnstr_path(out_arena, bin_dir, name, NULL);
 		LinkRequest req = {
 			 .kind		  = LINK_EXECUTABLE,
-			 .out_name	  = pt->stems[i],
+			 .out_name	  = name,
 			 .out_path	  = path,
 			 .driver_args = "",
 			 .flags		  = pt->flags,

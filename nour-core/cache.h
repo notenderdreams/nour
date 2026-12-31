@@ -25,9 +25,11 @@ typedef struct {
 	const char *target;
 } CacheScope;
 
-// The flag `src` is compiled with for the scope's standard, with its leading space, or "".
-// It goes before the other flags, so a -std= among them wins.
-const char *cache_standard_flag(Arena *a, const CacheScope *scope, const char *src);
+// Build the editor command when object and depfile are both NULL.
+Result cache_compile_command(
+	Arena *a, const CacheScope *scope, const char *src, const char *flags, const char *object,
+	const char *depfile
+);
 
 // Hash of the compiler command and its `--version` output.
 Result cache_compiler_id(Arena *a, const char *cc, const char **out_id);

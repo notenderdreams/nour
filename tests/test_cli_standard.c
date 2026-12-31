@@ -142,3 +142,39 @@ TEST(CliStandard, a_tests_own_standard_wins)
 	ASSERT_TRUE(run_cli(td.path, "test", &out));
 	ASSERT_EQ(out.exit_code, 0);
 }
+
+TEST(CliStandard, targets_inherit_or_override_the_projects_warning_level)
+{
+	TMPDIR_AUTO(td);
+	write_test_file(td.path, "main.c", "int main(void) { return 0; }\n");
+	write_test_file(td.path, "lib.c", "int f(void) { return 0; }\n");
+	write_test_file(
+		td.path, "project.nour",
+		"Library l = { .sources = { \"lib.c\" }, .warnings = 3 };\n"
+		"Executable app = { .root = \"main.c\", .deps = { &l } };\n"
+		"Project P = { .warnings = 1, .targets = { &l, &app } };\n"
+	);
+	CliOutput out;
+	ASSERT_TRUE(run_cli(td.path, "build", &out));
+	ASSERT_EQ(out.exit_code, 0);
+	arena_scratch(a, 4096);
+	char *db = NULL;
+	ASSERT_RESULT_OK(fs_read_file(&a, rnstr_path(&a, td.path, "compile_commands.json", NULL), &db));
+	ASSERT_STR_CONTAINS(db, "-Wall -Wextra -Wpedantic");
+	ASSERT_STR_CONTAINS(db, "-Wall -I");
+}
+
+TEST(CliStandard, an_invalid_warning_level_is_rejected)
+{
+	TMPDIR_AUTO(td);
+	write_test_file(td.path, "main.c", "int main(void) { return 0; }\n");
+	write_test_file(
+		td.path, "project.nour",
+		"Executable app = { .root = \"main.c\", .warnings = 4 };\n"
+		"Project P = { .targets = { &app } };\n"
+	);
+	CliOutput out;
+	ASSERT_TRUE(run_cli(td.path, "build", &out));
+	ASSERT_NE(out.exit_code, 0);
+	ASSERT_STR_CONTAINS(out.stderr_str, ".warnings");
+}

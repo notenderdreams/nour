@@ -96,14 +96,11 @@ Result compiledb_record(
 	const char	*dir = json_escape(&a, env->project_dir);
 	for (usize i = 0; i < srcs->count; ++i) {
 		const char *src = srcs->items[i];
-		const char *command = rnstr_sprintf(
-			&a, "%s -c %s%s%s", env->cc, sh_quote(&a, src), cache_standard_flag(&a, scope, src),
-			flags
-		);
+		const char *command = Unwrap(cache_compile_command(&a, scope, src, flags, NULL, NULL));
 		entries[i] = rnstr_sprintf(
-			&a, "  {\"directory\": \"%s\", \"file\": \"%s\", \"command\": \"%s\"}", dir,
-			json_escape(&a, src), json_escape(&a, command)
-		);
+			 &a, "  {\"directory\": \"%s\", \"file\": \"%s\", \"command\": \"%s\"}", dir,
+			 json_escape(&a, src), json_escape(&a, command)
+		 );
 	}
 
 	strbuf_open(&a);

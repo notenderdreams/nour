@@ -31,6 +31,7 @@ typedef struct {
 
 // What a target contributes to its compile command. Executables have no public parts.
 typedef struct {
+	i32			 warnings;
 	const char **cflags;
 	const char **includes;
 	const char **public_includes;
@@ -84,10 +85,10 @@ Result build_collect_sources(
 );
 const char *build_executable_root(const Executable *exe, const char *project_dir);
 usize		build_count_strings(const char **list);
-const char *build_compile_flags(
-	Arena *a, const BuildEnv *env, const char *target, const CompileInputs *in,
-	const DepTransitive *trans, bool position_independent
-);
+Result		build_compile_flags(
+		 Arena *a, const BuildEnv *env, const char *target, const CompileInputs *in,
+		 const DepTransitive *trans, bool position_independent, const char **out
+	 );
 Result build_system_flags(
 	Arena *a, const BuildEnv *env, const char *target, const char **modules,
 	const DepTransitive *trans, SystemFlags *out

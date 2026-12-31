@@ -2,6 +2,7 @@
 #include "support.h"
 #include "builder.h"
 #include "cache.h"
+#include "depfile.h"
 #include "nour.h"
 #include "types.h"
 
@@ -665,4 +666,25 @@ TEST(Cache, a_repaired_output_link_is_reported_as_a_miss)
 	ASSERT_TRUE(strstr(out, "cached    nums") == NULL);
 	ASSERT_TRUE(strstr(out, "nums             0 compiled, 1 reused, archived") != NULL);
 	ASSERT_TRUE(strstr(build_output(&proj, td.path, out, sizeof(out)), "cached    nums") != NULL);
+}
+
+TEST(Cache, msvc_and_gcc_track_windows_headers_in_directories_with_spaces)
+{
+	TMPDIR_AUTO(td);
+	arena_scratch(a, 4096);
+	const char *path = rnstr_path(&a, td.path, "headers.d", NULL);
+	const char *reports[] = {
+		"\xef\xbb\xbf{\r\n\"Data\":{\"Source\":\"C:\\\\src\\\\app.c\","
+		"\"Includes\":[\"C:\\\\SDK 11\\\\test.h\"]}}",
+		"C:\\obj\\app.o: C:\\src\\app.c C:\\SDK\\ 11\\test.h\r\n"
+	};
+	for (usize i = 0; i < 2; ++i) {
+		ASSERT_RESULT_OK(fs_write_file(path, reports[i]));
+		const char **deps;
+		usize count;
+		ASSERT_RESULT_OK(depfile_read(&a, path, &deps, &count));
+		ASSERT_EQ(count, 2);
+		ASSERT_STR_EQ(deps[0], "C:\\src\\app.c");
+		ASSERT_STR_EQ(deps[1], "C:\\SDK 11\\test.h");
+	}
 }
