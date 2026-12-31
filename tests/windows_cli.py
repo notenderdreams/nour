@@ -9,6 +9,7 @@ import time
 WINDOWS = os.name == "nt"
 NOUR = Path("bin/nour.exe" if WINDOWS else "bin/nour").resolve()
 EXE = "hello.exe" if WINDOWS else "hello"
+VERBOSE = os.getenv("NOUR_WINDOWS_REPORT") == "1"
 MANIFEST = """#include "tools.nour"
 Library mathlib = {
     .type = STATIC,
@@ -103,6 +104,9 @@ TEST(win, hold) {
 def check(root, *args, success=True, env=None, exit_code=None):
     result = subprocess.run([NOUR, *args], cwd=root, capture_output=True, timeout=120, env=env)
     output = (result.stdout + result.stderr).decode("utf-8", errors="replace")
+    if VERBOSE:
+        print(f"\n$ nour {args!r} [exit {result.returncode}]", flush=True)
+        print(output, end="" if output.endswith("\n") else "\n", flush=True)
     if (result.returncode == 0) != success or (
         exit_code is not None and result.returncode != exit_code
     ):
@@ -236,6 +240,19 @@ def exercise(root):
         assert "gnu11" in check(root, "build", "--toolchain", "msvc", success=False)
 
 
+def print_tree(root):
+    print(f"\nGenerated project tree ({root.name})", flush=True)
+    for path in sorted(root.rglob("*")):
+        relative = path.relative_to(root)
+        detail = "/" if path.is_dir() else f" ({path.stat().st_size:,} bytes)"
+        print(f"{'  ' * (len(relative.parts) - 1)}{path.name}{detail}")
+
+
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory(prefix="Nour café β ") as directory:
-        exercise(Path(directory))
+        root = Path(directory)
+        try:
+            exercise(root)
+        finally:
+            if VERBOSE:
+                print_tree(root)

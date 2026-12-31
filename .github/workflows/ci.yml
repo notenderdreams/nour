@@ -79,6 +79,8 @@ jobs:
         shell: pwsh
         env:
           DRIVER: ${{ matrix.driver }}
+          NOUR_WINDOWS_REPORT: '1'
+          PYTHONUTF8: '1'
         run: |
           $python = (Get-Command python.exe).Source
           $paths = @("$env:SystemRoot\System32", $env:SystemRoot)
@@ -94,4 +96,9 @@ jobs:
             $env:NOUR_WINDOWS_BOTH = '1'
           }
           $env:PATH = $paths -join ';'
+          foreach ($name in @('gcc.exe', 'ar.exe', 'cl.exe', 'lib.exe', 'link.exe')) {
+            $tool = Get-Command $name -ErrorAction SilentlyContinue
+            if ($tool) { Write-Host "$name $($tool.Source) $($tool.Version)" }
+          }
+          Get-ChildItem bin | Select-Object Name, Length | Format-Table
           & $python tests/windows_cli.py
