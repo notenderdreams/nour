@@ -11,6 +11,7 @@
 #include <sys/types.h>
 
 void write_test_file(const char *dir, const char *relpath, const char *content);
+#ifndef _WIN32
 // As write_test_file, then made executable.
 void write_test_script(const char *dir, const char *relpath, const char *content);
 
@@ -156,8 +157,10 @@ usize cache_files(const char *dir);
 /* Runs a build and returns what it printed to stdout. */
 const char *build_output(const Project *proj, const char *dir, char *buf, usize cap);
 
-/* The built bin/nour, run with `args` (a shell fragment) inside `cwd`, or here
- * when cwd is NULL. False when bin/nour cannot be found. */
+#endif
+
+/* Run the built CLI in cwd (NULL keeps ours). Args is a Windows command tail
+ * or a POSIX shell fragment. False when lookup, launch or capture fails. */
 typedef struct {
 	i32	 exit_code;
 	char stdout_str[16384];
@@ -172,15 +175,16 @@ bool run_cli_env(
 	const char *cwd, const char *name, const char *value, const char *args, CliOutput *out
 );
 
+/* run_cli with PKG_CONFIG set to `pkg_config` for that run only, so a failing
+ * ASSERT afterwards cannot leak it into later tests. */
+bool run_cli_pkg(const char *cwd, const char *pkg_config, const char *args, CliOutput *out);
+
+#ifndef _WIN32
 /* Makes `dir` a directory to stand as the whole of PATH: a symlink for each of
  * `tools`, NULL-terminated, to the program of that name on the current PATH. An
  * entry "clang=cc" links the name clang to the program cc. Never a system directory
  * such as /bin: on merged-/usr Linux that is /usr/bin, which holds a compiler. */
 void tool_dir(const char *dir, const char *const *tools);
-
-/* run_cli with PKG_CONFIG set to `pkg_config` for that run only, so a failing
- * ASSERT afterwards cannot leak it into later tests. */
-bool run_cli_pkg(const char *cwd, const char *pkg_config, const char *args, CliOutput *out);
 
 /* A vcpkg stand-in on PATH: logs each call (its arguments, then VCPKG_ROOT) and writes the
  * install vcpkg writes, for a package whose module is `greet`: `<root>/arm64-osx/` with
@@ -196,3 +200,4 @@ typedef struct {
 FakeVcpkg fake_vcpkg(const char *dir);
 // The number of times the stand-in was run.
 usize fake_vcpkg_calls(const FakeVcpkg *v);
+#endif
