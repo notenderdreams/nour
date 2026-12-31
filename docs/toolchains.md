@@ -1,9 +1,10 @@
-# Toolchains
+# Cross-compile
 
-A `Toolchain` names a machine to build for. `nour build --toolchain <name>`
-builds the project for it. Without `--toolchain`, nothing changes.
+Declare a `Toolchain` and select it with `nour build --toolchain <name>`.
+You need a compiler and linker that can target the other machine. Some
+targets also require a sysroot with their headers and libraries.
 
-## Declaring one
+## Declare and select a toolchain
 
 ```c
 Toolchain pi = {
@@ -24,6 +25,10 @@ Toolchain stm32 = {
 	.cflags  = { "-mcpu=cortex-m4", "-mthumb", "-ffreestanding" },
 	.ldflags = { "-T", "board/stm32.ld", "-nostartfiles" },
 };
+```
+
+```sh
+nour build --toolchain pi
 ```
 
 A Toolchain needs a `.target` or a `.cc`. It is not listed in the Project, and

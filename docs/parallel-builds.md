@@ -47,4 +47,4 @@ does not run in parallel (linking, and the slowest single file) is what is left.
 a build with few sources, `-j` changes little.
 
 A build that finds everything in `.nour/cache` compiles nothing, so `-j` does
-not matter for it. See `incremental-rebuilds.md`.
+not matter for it. See [Incremental rebuilds and caching](incremental-rebuilds.md).

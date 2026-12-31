@@ -6,10 +6,10 @@ instead sets `CARGO_PKG_*` environment variables, but Rust reads those at
 compile time with `env!()`; C has no equivalent, so the alternative here was
 passing the values as `-D` flags. We kept the header because the object cache
 keys on compile flags: a `-D` value would rebuild every object on a version
-bump, while the header rebuilds only the sources that include it. It is also
-opt-in, so the macros never reach code that does not ask for them, and editors
-resolve it without a `compile_commands.json`.
+bump, while the header rebuilds only the sources that include it. The macros
+are available through an explicit include, and the generated compilation
+database records the header's include directory for editors.
 
-The header holds only what Cargo exposes. Debug and release are told apart by
-`NDEBUG`, not Nour macros. `NOUR_PROFILE_<NAME>` stays because a custom profile
-carries no compiler flags, so the macro is the only way code can see it.
+The built-in release profile sets `NDEBUG` to disable assertions. A declared
+profile supplies its own flags and defines. `NOUR_PROFILE_<NAME>` gives code
+the selected profile even when the profile supplies no flags.

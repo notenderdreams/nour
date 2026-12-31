@@ -1,37 +1,32 @@
-# Installation
+# Install Nour
 
-Build Nour from source with your system C compiler.
+Build Nour from source on macOS arm64 or Linux x86_64/arm64. You need a C11
+compiler, `make`, `xxd` and `git`.
 
-You need a C11 compiler, `make`, `xxd` and `git`.
+| Host | Prerequisites |
+| --- | --- |
+| macOS | Install the Command Line Tools with `xcode-select --install`. Run `command -v xxd` and install `xxd` if it is missing. |
+| Ubuntu | Run `sudo apt-get install build-essential git xxd`. |
 
-<div class="steps">
-
-### Clone the repository
+## Build from source
 
 ```sh
-git clone https://github.com/notenderdreams/nour.git
+git clone --depth 1 https://github.com/notenderdreams/nour.git
 cd nour
-```
-
-### Bootstrap
-
-`make` builds `bin/nour`.
-
-```sh
 make
 ```
 
-### Put it on your PATH
+## Run Nour
+
+Add the directory containing `bin/nour` to your PATH. From the checkout, run:
 
 ```sh
 export PATH="$PWD/bin:$PATH"
 nour --version
 ```
 
-### Optional: let Nour build itself
+This prints the installed Nour version. To use Nour in future terminals, add the same
+absolute `bin` path to your shell configuration. You will still need a compiler
+to build your own projects.
 
-```sh
-make self
-```
-
-</div>
+Next, [build your first project](quick-start.md).

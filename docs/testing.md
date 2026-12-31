@@ -1,50 +1,96 @@
-# Testing with `nour test`
+# Testing
 
-A project declares its tests in `project.nour`, writes cases against the
-`<nour/test.h>` header that Nour ships, and runs them with `nour test`. Nour's
-own suite runs this way (the `unit` Test in this repo's `project.nour`).
+Write C cases with `<nour/test.h>` and run them with `nour test`. This page
+covers setup, editor completion, test declarations and the C testing API.
 
-## Your first test
+## Set up testing
 
-1. Write `tests/example.c` (`nour new` writes this one for you):
+### New projects
 
-   ```c
-   #include <nour/test.h>
-
-   TEST(example, adds)
-   {
-   	EXPECT_EQ(1 + 1, 2);
-   }
-   ```
-
-2. Run `nour test`.
-
-No manifest change is needed. A project that declares no `Test` gets one for the `.c`
-files in `tests/`, as if it had written:
-
-```c
-Test tests = {
-	.sources = { "tests/*.c" },
-	.deps    = { /* every target in the Project's .targets */ },
-};
+```sh
+nour new calc
+cd calc
+nour test
 ```
 
-So a test can call the app's and the libraries' code; an Executable gives its sources
-without its `.root`, so its `main` does not clash. Declaring any `Test` turns this off.
-With several Executables that define the same function, declare a Test with the `.deps`
-it needs.
+`nour new` creates `tests/example.c` automatically. There is no extra testing
+flag to pass. The example includes `<nour/test.h>` and has a passing test.
 
-### In the editor
+To initialize a directory that does not yet have `project.nour`, run
+`nour init` from that directory. It also creates the example when there is
+no `tests/` directory; an existing `tests/` directory is left as it is.
+`nour init` refuses to replace an existing `project.nour`.
 
-clangd finds `<nour/test.h>` through `compile_commands.json`. Every `nour build`,
-`nour run` and `nour test` lists the test files there, with the folder holding the
-header, without compiling them. So after a fresh clone, or a first test written by
-hand, run any of them once. A `nour build` leaves out a Test whose libraries it did not
-build itself, such as a `vcpkg()` Library only the tests use; `nour test` adds it.
+### Existing Nour projects
+
+If you already have `project.nour`, add a test file yourself. There is no
+`nour add test` command: `nour add` imports library dependencies, not tests.
+
+Create the directory:
+
+```sh
+mkdir -p tests
+```
+
+Save this as `tests/example.c`:
+
+```c
+#include <nour/test.h>
+
+TEST(example, adds)
+{
+	EXPECT_EQ(1 + 1, 2);
+}
+```
+
+Then run:
+
+```sh
+nour test
+```
+
+A test file needs no `main` function and no separately installed test
+framework. Nour provides the header and links its runner into each test
+binary.
+
+## Find test headers in your editor
+
+On a fresh project, completion for `TEST`, `EXPECT_*` and `ASSERT_*` may not
+work yet, and the editor may mark `<nour/test.h>` as missing. The generated
+header and compiler include paths are not available until Nour prepares
+the build.
+
+After adding your first test, run `nour test` once. This generates the
+header and `compile_commands.json` entries clangd needs, as well as building
+and running the test. If diagnostics remain stale, reload the file or
+restart clangd.
+
+You can also run `nour build` or `nour run` to generate the test compilation
+entries without running tests. A `nour build` leaves out a Test whose
+libraries it did not build itself, such as a `vcpkg()` Library only the
+tests use; use `nour test` for those.
+
+Run Nour again after adding more test files to refresh the compilation
+database. See [Set up your editor](editors.md) for editor configuration.
+
+## Automatic test discovery
+
+No manifest change is needed for the default layout. A project that
+declares no `Test` gets one for `tests/*.c`, with every target in
+`Project.targets` available as a dependency.
+
+Tests can call both app and library code. An Executable contributes its
+sources without its `.root`, so its `main` does not clash with the runner.
+Keep the app's entry point in `.root`.
+
+Declaring any `Test` turns off this automatic declaration. Use an explicit
+Test for a different file pattern, selected dependencies, fixtures or
+sanitizers. With several Executables that define the same function, give
+each Test only the dependencies it needs.
 
 ## Declaring tests
 
-```c
+```nour
 Library vec = {
 	.type            = STATIC,
 	.sources         = { "lib/*.c" },
@@ -59,7 +105,6 @@ Executable calc = {
 
 Test unit = {
 	.sources = { "tests/test_*.c" },   // one binary per matched file
-	.mods    = { &helpers },           // compiled into every binary of this Test
 	.deps    = { &calc },              // libraries, or executables to test
 	.data    = "tests/fixtures",       // working directory, and NOUR_TEST_DATA
 	.cflags  = { "-fsanitize=address,undefined" },
@@ -67,12 +112,14 @@ Test unit = {
 };
 
 Project Calc = {
-	.targets = { &vec, &calc },
+	.targets = { &calc },
 };
 ```
 
 `Test` takes the same `sources`, `includes`, `defines`, `mods`, `cflags`,
-`ldflags` and `deps` as `Executable`, plus `data`. Nour finds every `Test`, so there is
+`ldflags`, `std`, `system` and `deps` as `Executable`, plus `data`.
+Use `.mods` to compile a shared helper Module into the tests.
+Nour finds every `Test`, so there is
 no list to keep. Never put one in `.targets`: `nour build` does not compile Tests.
 Set `.tests` only to run a subset.
 
@@ -87,113 +134,182 @@ Set `.tests` only to run a subset.
   per Test, through the same cache as `nour build`. Two test files with the
   same stem are rejected.
 
-## Writing tests
+## Run tests
+
+The [starter project](quick-start.md) includes the case `example.adds`.
+Use `nour test unit` with the explicit `Test unit` declaration above.
+
+```sh
+nour test                       # build and run every Test
+nour test unit                  # run the Test declaration named unit
+nour test -f 'example.*'        # run matching cases
+nour test -f 'example.*:vec.*'  # match either suite
+nour test --failed              # rerun cases that failed or crashed last time
+nour test --list                # list cases without running them
+nour test --fail-fast           # stop starting files after one fails
+nour test -v                    # show passing cases too
+```
+
+Filters match `suite.name`. Separate multiple patterns with `:`.
+
+| Option | Meaning |
+| --- | --- |
+| `-C, --dir <path>` | Run in another project directory. |
+| `-p, --profile <name>` | Choose the build profile. |
+| `-r, --release` | Use the release profile. |
+| `-j, --jobs <n>` | Limit test files and compiles running at once; default is one per CPU. |
+| `-k, --keep-going` | Continue compiling after a build error. |
+| `--toolchain <name>` | Build with a declared Toolchain. The resulting test binaries must still be runnable on the host. |
+| `-f, --filter <glob>` | Select cases by `suite.name`. |
+| `--failed` | Rerun cases that failed or crashed on the previous run. |
+| `--list` | List cases without running them. |
+| `--fail-fast` | Stop starting new test files after one fails. |
+| `-v, --verbose` | Include passing cases in the output. |
+
+A failure prints its file, line and message. A crash also reports the signal
+and preserves the test binary's output. Fix build errors before retrying
+failed cases. Exit codes are `0` when all tests pass, `1` for a failed or
+crashed case and `2` when tests cannot be built.
+
+## Cases and assertions
+
+`TEST(suite, name)` declares a case. Both names are C identifiers; the
+runner displays them as `suite.name`.
 
 ```c
 #include <nour/test.h>
-#include "calc.h"
 
-TEST(calc, doubles)
+TEST(arithmetic, adds)
 {
-	ASSERT_EQ(calc_double(3), 6);   // stops the case on failure
-	EXPECT_STR_EQ(name(), "calc");  // records the failure and goes on
-}
-
-SETUP(calc)    { reset_state(); }    // before each case of the suite
-TEARDOWN(calc) { free_state(); }     // after each, even when an ASSERT failed
-
-TEST_SKIP(calc, unicode, "not implemented yet")
-
-TEST(calc, fixture)
-{
-	char *src = test_read_file("exprs.txt");   // under .data
-	ASSERT_NOT_NULL(src);
-	free(src);
+	ASSERT_EQ(2 + 3, 5);
+	EXPECT_TRUE(3 > 2);
+	EXPECT_STR_EQ("hello", "hello");
 }
 ```
 
-A test file has no `main`. Cases register themselves, and Nour links a runner
-compiled from the same header into each binary.
+`ASSERT_*` stops the current case on failure. Use it when continuing would
+be unsafe, such as before dereferencing a pointer. `EXPECT_*` records a
+failure and continues the case, so you can see several failed checks.
 
-| Check | `ASSERT_*` and `EXPECT_*` forms |
+Every check below has both an `ASSERT_` and an `EXPECT_` form:
+
+| Check | Macros |
 | --- | --- |
-| condition | `_TRUE(c)`, `_FALSE(c)` |
-| integers | `_EQ`, `_NE`, `_LT`, `_LE`, `_GT`, `_GE` |
-| strings | `_STR_EQ`, `_STR_NE`, `_STR_CONTAINS(s, part)` |
-| pointers | `_PTR_EQ`, `_NULL`, `_NOT_NULL` |
-| memory | `_MEM_EQ(a, b, len)` |
+| Condition | `ASSERT_TRUE(c)`, `ASSERT_FALSE(c)` |
+| Integer equality | `ASSERT_EQ(a, b)`, `ASSERT_NE(a, b)` |
+| Integer ordering | `ASSERT_LT(a, b)`, `ASSERT_LE(a, b)`, `ASSERT_GT(a, b)`, `ASSERT_GE(a, b)` |
+| String equality | `ASSERT_STR_EQ(a, b)`, `ASSERT_STR_NE(a, b)` |
+| String substring | `ASSERT_STR_CONTAINS(s, part)` |
+| Pointer equality | `ASSERT_PTR_EQ(a, b)` |
+| Null checks | `ASSERT_NULL(p)`, `ASSERT_NOT_NULL(p)` |
+| Memory contents | `ASSERT_MEM_EQ(a, b, len)` |
 
-`TEST_FAIL(fmt, ...)` fails the case with a message. `nour_test_argc()` and
-`nour_test_argv()` give the arguments passed after `--`.
+For example, the continuing form of `ASSERT_MEM_EQ` is `EXPECT_MEM_EQ`.
+Integer checks compare values as integers, not floating-point values.
+String checks compare contents; pointer checks compare addresses.
 
-`ASSERT_*` leaves the case with `longjmp`. Teardowns still run, but cleanups
-inside the case (`defer`, `__attribute__((cleanup))`) do not run once a case
-has failed.
+`TEST_FAIL(fmt, ...)` stops a case with a printf-style failure message:
 
-## Running
-
-```
-nour test                  every Test declared
-nour test unit             one Test
-nour test -f 'calc.*'      cases whose suite.name matches the glob
-nour test -f 'a.x:b.*'     several globs, separated by ':'
-nour test --failed         only the cases that failed or crashed last time
-nour test --list           name the cases, run nothing
-nour test -j 1             one test file at a time (default: every CPU)
-nour test --fail-fast      start no new file after one fails
-nour test -k               after a compile error, still build and run the rest
-nour test -v               also list every case that ran, passing ones too
-nour test -C <dir>         run the project in another folder
-nour test --toolchain <n>  build the tests for a declared Toolchain
-nour test -r               release profile; -p <name> for others
-nour test -- --verbose     arguments for the tests
+```c
+TEST(parser, reports_error)
+{
+	TEST_FAIL("parser returned an unexpected result: %d", 42);
+}
 ```
 
-Exit codes: 0 when everything passed, 1 when a case failed or crashed (or a
-filter matched nothing), and 2 when the tests could not be built.
+This example deliberately fails; use it only when a condition in your test
+should be reported as an error.
 
-Each case prints one line as it finishes, in completion order and across files
-(`pass`, `fail`, `skip`, `crash`, then `suite.name` and its time). A failure's
-place sits under its line, then the message: `expected X, got Y` shows as two
-aligned lines (`expected  X`, `got       Y`), anything else as it was written. On a terminal a status line below them
-names the cases running now. After the failures, `Modules` gives a row for each
-file that failed, and one line naming the files that passed everything. A
-project with several Tests groups them under each Test's name. A run where
-every file passed prints neither.
+## Setup and teardown
 
-For a failing or crashing file, the output shows each failure's file, line and
-message, the signal that ended the binary, and everything the binary printed.
+`SETUP(suite)` runs before each non-skipped case in that suite.
+`TEARDOWN(suite)` runs after each case, including one stopped by an
+`ASSERT_*` or `TEST_FAIL`.
 
-## How a run works
+```c
+#include <nour/test.h>
 
-1. `build_tests` (`nour-core/builder.c`) builds the Test's libraries, then
-   compiles and links one binary per test file. The header and the runner
-   source are written to `.nour/config/<profile>/<test>/nour/`.
-2. `testrun` (`nour-core/testrun.c`) runs each binary with `--list` to learn
-   its cases. A binary with no case matching the filter is not run.
-3. Each binary then runs inside `.data`, with `NOUR_TEST_REPORT` naming fd 3
-   and `NOUR_MANIFEST_DIR` set to the absolute project directory. `nour run`
-   sets `NOUR_MANIFEST_DIR` too.
-   The runner writes one tab-separated event per line to that fd:
+static char *message;
 
-   ```
-   start   <suite.name>
-   failure <suite.name> <file:line> <message>
-   pass    <suite.name> <ms>
-   fail    <suite.name> <ms>
-   skip    <suite.name> <reason>
-   ```
+SETUP(buffer)
+{
+	message = malloc(16);
+}
 
-   A `start` with no result after it marks the case that was running when the
-   binary died. Cases listed but never started are reported as not run. Output
-   and reports are kept in `.nour/test-runs/<profile>/`.
+TEARDOWN(buffer)
+{
+	free(message);
+	message = NULL;
+}
 
-After each run, the cases still failing are written to
-`.nour/test-runs/<profile>/last-failed`, one `suite.name` per line, for
-`--failed`. A run of a subset (`-f`, or one Test) keeps the failures it did not
-run; a run of everything drops a failure whose case is gone. `--failed` cannot
-be combined with `-f`. A file that does not build has no cases to record: fix
-the build first.
+TEST(buffer, writes)
+{
+	ASSERT_NOT_NULL(message);
+	strcpy(message, "hello");
+	EXPECT_STR_EQ(message, "hello");
+}
+```
 
-A test binary run by hand, without `NOUR_TEST_REPORT`, prints its own results
-and exits 1 on failure, which helps under a debugger.
+`ASSERT_*` leaves the case with `longjmp`. Scope cleanups inside the case
+(`defer`, `__attribute__((cleanup))`) do not run after a fatal failure.
+Use teardown for resources that must be released even when an assertion
+fails. A process crash cannot run teardown.
+
+## Skip a case
+
+```c
+TEST_SKIP(parser, unicode, "not implemented yet")
+```
+
+This registers a skipped case with a reason and no case body.
+
+## Fixture files
+
+Set a Test's `.data` to the fixture directory, such as
+`"tests/fixtures"` in the declaration above. Nour runs the test binary with
+that working directory and sets `NOUR_TEST_DATA`.
+
+```c
+#include <nour/test.h>
+
+TEST(fixtures, reads_message)
+{
+	char *text = test_read_file("message.txt");
+	ASSERT_NOT_NULL(text);
+	EXPECT_STR_EQ(text, "hello\n");
+	free(text);
+}
+```
+
+For this example, save `hello` followed by a newline in
+`tests/fixtures/message.txt`.
+
+- `test_read_file(name)` reads a file under `.data` and returns
+  heap-allocated, NUL-terminated text, or `NULL` on failure. Free it when
+  finished.
+- `test_data_path(name)` returns the path to a fixture for your own file
+  operations. Its returned storage is valid until the next call; do not
+  free it.
+
+## Pass arguments to tests
+
+Arguments after `--` go to each test binary:
+
+```sh
+nour test -- sample-input
+```
+
+Read them with `nour_test_argc()` and `nour_test_argv()`:
+
+```c
+#include <nour/test.h>
+
+TEST(arguments, receives_input)
+{
+	ASSERT_EQ(nour_test_argc(), 1);
+	EXPECT_STR_EQ(nour_test_argv()[0], "sample-input");
+}
+```
+
+These helpers expose only the forwarded arguments, not the test binary's
+name. Run this example with the argument shown above.

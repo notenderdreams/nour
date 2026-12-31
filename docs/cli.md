@@ -35,7 +35,7 @@ These apply to `build` and `run`.
 | `-t, --target <name>` | Build one target |
 | `-p, --profile <name>` | Build profile |
 | `-r, --release` | Same as `--profile release` |
-| `-j, --jobs <n>` | Compiles at once (default: every CPU). See [Parallel builds](parallel-builds.md) |
+| `-j, --jobs <n>` | Compiles at once (default: every CPU). See [Build and run](build-and-run.md#rebuilds-and-parallel-jobs) |
 | `-k, --keep-going` | After a compile error, keep compiling so every error shows |
 | `--toolchain <name>` | Build for a declared [Toolchain](toolchains.md) |
 
@@ -53,10 +53,10 @@ These apply to `build` and `run`.
 | `-v, --verbose` | Also list every case that ran, passing ones too |
 
 ```sh
-nour test -f 'calc.*'   # cases whose suite.name matches
-nour test --failed      # what broke last time
-nour test --list        # name the cases, run nothing
-nour test --fail-fast   # stop after the first failing file
+nour test -f 'example.*'  # cases whose suite.name matches
+nour test --failed        # what broke last time
+nour test --list          # name the cases, run nothing
+nour test --fail-fast     # stop after the first failing file
 ```
 
 Exit codes: `0` all passed, `1` a case failed or crashed, `2` the tests could not be built.
@@ -73,6 +73,6 @@ Exit codes: `0` all passed, `1` a case failed or crashed, `2` the tests could no
 ## Related
 
 - `nour gc` removes cache entries and `cmake()` / `vcpkg()` installs that no build uses:
-  [Incremental rebuilds](incremental-rebuilds.md).
+  [Clean your build](build-and-run.md#clean-your-build).
 - `nour lsp` serves manifests to editors: [Editor support](editors.md).
 - `nour add` and `nour update` manage [Git dependencies](dependencies.md).

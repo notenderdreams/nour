@@ -1,4 +1,4 @@
-# Incremental rebuilds
+# Incremental rebuilds and caching
 
 `nour build` redoes only the work whose inputs changed. Every artifact (object,
 static archive, executable, shared library) is stored under a name that carries
@@ -121,7 +121,8 @@ during a build.
 - A program that looks up its own executable path now sees the store location.
 - Not verified on Linux or with GNU `gcc` output (GNU depfiles are covered by a
   hand-written fixture only).
-- Parallel compilation, remote caches and C++ modules are not part of this.
+- Remote caches and C++ modules are not part of this. For compile scheduling,
+  see [Parallel builds](parallel-builds.md).
 
 ## Tests
 

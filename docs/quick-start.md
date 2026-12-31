@@ -1,50 +1,34 @@
-# Quick start
+# Your first project
 
-From an empty folder to a running program.
+With [Nour on your PATH](installation.md), open a terminal in the directory
+where you want to create `calc/`.
 
-<div class="steps">
-
-### Create a project
-
-```sh
-nour new hello
-cd hello
-```
-
-Use `nour init` to set up the current directory instead.
-
-### Look at the manifest
-
-`project.nour`:
-
-```nour
-Executable hello = {
-    .root     = "src/main.c",
-    .sources  = { "src/*.c" },
-    .includes = { "include" },
-    .cflags   = { "-O2", "-Wall" },
-};
-
-Project hello_project = {
-    .version   = "0.1.0",
-    .build_dir = "build",
-    .targets   = { &hello },
-};
-```
-
-### Build and run
+## Create, run and test
 
 ```sh
+nour new calc
+cd calc
 nour run
+nour test -v
 ```
 
-```text
-nour build  hello_project 0.1.0 · debug · 10 jobs
+The program prints `Hello, calc!` and the test runner reports a pass for
+`example.adds`. The `-v` flag shows the name of each passing test.
+Nour writes the executable to `build/debug/calc`.
 
-  ok        hello            1 compiled, 0 reused, linked (0.1s)
-Hello, hello!
-```
+If you already have a directory with C sources, run `nour init` inside it
+to create `project.nour`.
 
-The program is written to `build/debug/`. Add `-r` for the release profile.
+## Explore the generated files
 
-</div>
+| File | What to look for |
+| --- | --- |
+| `project.nour` | The `Executable calc` declaration points to `src/main.c`. The Project lists `&calc` in `.targets`. |
+| `src/main.c` | The `main` function prints the greeting. |
+| `tests/example.c` | The `example.adds` test checks that `1 + 1` equals `2`. |
+
+Change the greeting in `src/main.c`, save it and run `nour run` again.
+Nour rebuilds the program and prints your new greeting.
+
+Next, [build and run](build-and-run.md) with different profiles or
+[run selected tests](testing.md#run-tests).

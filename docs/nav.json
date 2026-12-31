@@ -2,31 +2,35 @@
     {
         "group": "Get started",
         "pages": [
-            ["introduction", "Introduction"],
-            ["installation", "Installation"],
-            ["quick-start", "Quick start"]
+            ["introduction", "Overview"],
+            ["installation", "Install Nour"],
+            ["quick-start", "Your first project"]
         ]
     },
     {
         "group": "Guides",
         "pages": [
-            ["dependencies", "Dependencies"],
-            ["toolchains", "Toolchains"],
+            ["build-and-run", "Build and run"],
+            ["organize-your-project", "Organize your project"],
+            ["dependencies", "Add dependencies"],
             ["testing", "Testing"],
-            ["parallel-builds", "Parallel builds"],
-            ["editors", "Editor support"]
+            ["actions", "Actions"],
+            ["toolchains", "Cross-compile"],
+            ["editors", "Set up your editor"]
+        ]
+    },
+    {
+        "group": "How Nour works",
+        "pages": [
+            ["incremental-rebuilds", "Incremental rebuilds and caching"],
+            ["parallel-builds", "Parallel builds"]
         ]
     },
     {
         "group": "Reference",
         "pages": [
             ["manifest", "Manifest"],
-            ["executable", "Executable"],
-            ["library", "Library"],
-            ["module", "Module"],
-            ["cli", "CLI"],
-            ["c-standard", "C standard"],
-            ["incremental-rebuilds", "Incremental rebuilds"]
+            ["cli", "CLI"]
         ]
     }
 ]
