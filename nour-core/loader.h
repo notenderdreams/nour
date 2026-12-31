@@ -21,15 +21,22 @@ Result loader_build(
 	Arena *a, const char *source, const char *c_path, const char *so_path, const char *log
 );
 
+// Builds and opens the same manifest generation. Close with loader_close.
+Result loader_build_open(
+	Arena *a, const char *source, const char *c_path, const char *so_path, const char *log,
+	void **out_handle, Project **out_project
+);
+
 // Loads a compiled manifest beside any already loaded; close with loader_close.
 Result loader_open(const char *path, void **out_handle, Project **out_project);
 void   loader_close(void *handle);
 
 Result load_manifest(const char *path);
 
-// load_manifest, then the default Test: a project that declares none, with `.c` files in
-// `<project_dir>/tests/`, gets `Test tests = { .sources = { "tests/*.c" } }` depending on
-// every target, so a first test needs no manifest edit.
-Result load_project(const char *path, const char *project_dir);
+// Builds and opens the project. A project without Tests gets a default Test covering
+// `<project_dir>/tests/*.c` and depending on every target.
+Result load_project(
+	Arena *a, const char *source, const char *c_path, const char *so_path, const char *project_dir
+);
 
 void unload_manifest(void);

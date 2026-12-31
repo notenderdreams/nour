@@ -8,9 +8,10 @@
 #include "utils.h"
 
 #ifdef _WIN32
+#include "cache.h"
+#include "hash.h"
 #include "proc.h"
 #include "win_utf.h"
-#include "hash.h"
 #else
 #include <dlfcn.h>
 #endif
@@ -20,6 +21,8 @@
 #include <string.h>
 
 #ifdef _WIN32
+static Result open_snapshot(const char *path, void **out_handle, Project **out_project);
+
 static void remove_intermediate(const char *path)
 {
 	Result removed = fs_remove_file(path);
@@ -54,6 +57,19 @@ static void *g_loader_handle = NULL;
 static Arena g_loader_arena; // what loading added to the manifest, while g_loader_handle is set
 
 typedef Project *(*NourGetProjectFn)(void);
+
+static Result
+finish_open(void *handle, NourGetProjectFn get_project, void **out_handle, Project **out_project)
+{
+	Project *project = get_project();
+	if (!project) {
+		loader_close(handle);
+		return Err(ERR_NULL_PROJECT);
+	}
+	*out_handle	 = handle;
+	*out_project = project;
+	return Ok(NULL);
+}
 
 // What the compiler says goes to `log`, or to our stderr when it is NULL.
 static Result compile_to(const char *cc, const char *src, const char *dest, const char *log)
@@ -142,8 +158,10 @@ Result compile_manifest(const char *src, const char *dest)
 	return compile_to(cc, src, dest, NULL);
 }
 
-Result
-loader_build(Arena *a, const char *source, const char *c_path, const char *so_path, const char *log)
+static Result build_manifest(
+	Arena *a, const char *source, const char *c_path, const char *so_path, const char *log,
+	void **out_handle, Project **out_project
+)
 {
 	/* First, so a machine without a compiler stops every command here, even one
 	 * whose manifest is already compiled: the build after it needs one too. */
@@ -155,21 +173,23 @@ loader_build(Arena *a, const char *source, const char *c_path, const char *so_pa
 	defer(free, generated);
 
 #ifdef _WIN32
+	const char *compiler_id;
+	Try(cache_compiler_id(a, cc, &compiler_id));
 	// The embedded manifest header is part of generated, including its ABI.
+	Hasher hash;
+	hasher_init(&hash);
+	hasher_feed_str(&hash, "compiler", compiler_id);
+	hasher_feed_str(&hash, "manifest", generated);
+	const char *key	  = hasher_hex(a, &hash);
+	const char *stamp = rnstr_sprintf(a, "%s.key", so_path);
 	HANDLE lock;
 	Try(lock_manifest(a, so_path, &lock));
 	defer(unlock_manifest, lock);
-	Hasher hash;
-	hasher_init(&hash);
-	hasher_feed_str(&hash, "compiler", cc);
-	hasher_feed_str(&hash, "manifest", generated);
-	const char *key = hasher_hex(a, &hash);
-	const char *stamp = rnstr_sprintf(a, "%s.key", so_path);
 	char *last = NULL;
 	Result read = fs_read_file(a, stamp, &last);
 	result_free(&read);
 	if (last && strcmp(key, last) == 0 && fs_file_exists(so_path)) {
-		return Ok(NULL);
+		return out_handle ? open_snapshot(so_path, out_handle, out_project) : Ok(NULL);
 	}
 
 	// Compile from a private snapshot, since another invocation can edit the manifest.
@@ -183,7 +203,8 @@ loader_build(Arena *a, const char *source, const char *c_path, const char *so_pa
 	Try(fs_remove_file(stamp));
 	Try(fs_rename(dll, so_path));
 	Try(fs_write_file_atomic(a, c_path, generated));
-	return fs_write_file_atomic(a, stamp, key);
+	Try(fs_write_file_atomic(a, stamp, key));
+	return out_handle ? open_snapshot(so_path, out_handle, out_project) : Ok(NULL);
 #else
 	char *existing = NULL;
 	Result read = fs_read_file(a, c_path, &existing);
@@ -195,22 +216,33 @@ loader_build(Arena *a, const char *source, const char *c_path, const char *so_pa
 	if (changed || !fs_is_up_to_date(so_path, c_path)) {
 		Try(compile_to(cc, c_path, so_path, log));
 	}
-	return Ok(NULL);
+	return out_handle ? loader_open(so_path, out_handle, out_project) : Ok(NULL);
 #endif
 }
 
-Result loader_open(const char *path, void **out_handle, Project **out_project)
+Result
+loader_build(Arena *a, const char *source, const char *c_path, const char *so_path, const char *log)
 {
+	return build_manifest(a, source, c_path, so_path, log, NULL, NULL);
+}
+
+Result loader_build_open(
+	Arena *a, const char *source, const char *c_path, const char *so_path, const char *log,
+	void **out_handle, Project **out_project
+)
+{
+	return build_manifest(a, source, c_path, so_path, log, out_handle, out_project);
+}
+
 #ifdef _WIN32
+static Result open_snapshot(const char *path, void **out_handle, Project **out_project)
+{
 	// A mapped DLL cannot be replaced. Only map a private copy, including for imports.
 	arena_scratch(a, 1024);
 	const char *copy = rnstr_sprintf(
 		&a, "%s.%llu.dll", fs_temp_path(&a, path), (unsigned long long)GetTickCount64()
 	);
 	wchar_t *wide = win_wide(&a, copy);
-	HANDLE lock;
-	Try(lock_manifest(&a, path, &lock));
-	defer(unlock_manifest, lock);
 	if (!CopyFileW(win_wide(&a, path), wide, TRUE)) {
 		return Err("cannot copy manifest '%s' (Windows error %lu)", path, GetLastError());
 	}
@@ -226,6 +258,18 @@ Result loader_open(const char *path, void **out_handle, Project **out_project)
 		loader_close(handle);
 		return Err(ERR_DLSYM, "missing nour_get_project");
 	}
+	return finish_open(handle, get_project, out_handle, out_project);
+}
+#endif
+
+Result loader_open(const char *path, void **out_handle, Project **out_project)
+{
+#ifdef _WIN32
+	arena_scratch(a, 512);
+	HANDLE lock;
+	Try(lock_manifest(&a, path, &lock));
+	defer(unlock_manifest, lock);
+	return open_snapshot(path, out_handle, out_project);
 #else
 	// Local: manifests declare the same names, and none may see another's.
 	void *handle = dlopen(path, RTLD_NOW | RTLD_LOCAL);
@@ -240,16 +284,8 @@ Result loader_open(const char *path, void **out_handle, Project **out_project)
 		return r;
 	}
 
+	return finish_open(handle, get_project, out_handle, out_project);
 #endif
-	Project *project = get_project();
-	if (!project) {
-		loader_close(handle);
-		return Err(ERR_NULL_PROJECT);
-	}
-
-	*out_handle	 = handle;
-	*out_project = project;
-	return Ok(NULL);
 }
 
 void loader_close(void *handle)
@@ -267,13 +303,18 @@ void loader_close(void *handle)
 	}
 }
 
+static void attach_manifest(Project *proj)
+{
+	g_loader_arena = arena_new(0);
+	imports_list_targets(&g_loader_arena, proj);
+}
+
 Result load_manifest(const char *path)
 {
 	unload_manifest();
 	Project *project = NULL;
 	Try(loader_open(path, &g_loader_handle, &project));
-	g_loader_arena = arena_new(0);
-	imports_list_targets(&g_loader_arena, project);
+	attach_manifest(project);
 	return Ok(project);
 }
 
@@ -308,9 +349,14 @@ static void add_default_test(Project *proj, const char *project_dir)
 	proj->tests = tests;
 }
 
-Result load_project(const char *path, const char *project_dir)
+Result load_project(
+	Arena *a, const char *source, const char *c_path, const char *so_path, const char *project_dir
+)
 {
-	Project *proj = Unwrap(load_manifest(path));
+	unload_manifest();
+	Project *proj = NULL;
+	Try(loader_build_open(a, source, c_path, so_path, NULL, &g_loader_handle, &proj));
+	attach_manifest(proj);
 	add_default_test(proj, project_dir);
 	return Ok(proj);
 }

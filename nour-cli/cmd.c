@@ -295,8 +295,8 @@ static const char *resolve_profile(Context *ctx)
 	return is_release ? "release" : "debug";
 }
 
-/* Builds the project's host module. */
-static Result prepare_manifest(Arena *a, const char *project_dir, const char **out_so)
+/* Builds and loads the project's host module. */
+static Result prepare_manifest(Arena *a, const char *project_dir)
 {
 	const char *nour_path = rnstr_path(a, project_dir, "project.nour", NULL);
 	if (!fs_file_exists(nour_path)) {
@@ -304,9 +304,9 @@ static Result prepare_manifest(Arena *a, const char *project_dir, const char **o
 	}
 	const char *dot_nour = rnstr_path(a, project_dir, ".nour", NULL);
 	Try(fs_create_dir(dot_nour));
-	*out_so = rnstr_path(a, dot_nour, "libnour" MANIFEST_EXT, NULL);
-	return loader_build(
-		a, nour_path, rnstr_path(a, dot_nour, "project.nour.c", NULL), *out_so, NULL
+	const char *so = rnstr_path(a, dot_nour, "libnour" MANIFEST_EXT, NULL);
+	return load_project(
+		a, nour_path, rnstr_path(a, dot_nour, "project.nour.c", NULL), so, project_dir
 	);
 }
 
@@ -423,7 +423,8 @@ static void apply_toolchain(Context *ctx)
 static Result run_target_path(
 	Arena *a, const Project *proj, const char *project_dir, const char *profile,
 	const Target *named, const char **out_bin
-) {
+)
+{
 	*out_bin		   = NULL;
 	const char *target = named ? named->name : NULL;
 	if (!target) {
@@ -454,13 +455,11 @@ static Result run_target_path(
 static Result execute_project_build(
 	Arena *a, const CLI *cli, const char *project_dir, const char *target_name, const char *profile,
 	const char **out_bin
-) {
+)
+{
 	f64 total_start = time_ms();
 
-	const char *so_path = NULL;
-	Try(prepare_manifest(a, project_dir, &so_path));
-
-	Project *proj = Unwrap(load_project(so_path, project_dir));
+	Project *proj = Unwrap(prepare_manifest(a, project_dir));
 	defer(unload_manifest);
 	Try(check_actions(cli, proj));
 	if (out_bin) {
@@ -712,9 +711,7 @@ Result cmd_test(Context *ctx)
 
 	// Until the tests run, any failure is a build or manifest error.
 	ctx->exit_code = 2;
-	const char *so_path = NULL;
-	Try(prepare_manifest(&a, project_dir, &so_path));
-	Project *proj = Unwrap(load_project(so_path, project_dir));
+	Project *proj  = Unwrap(prepare_manifest(&a, project_dir));
 	defer(unload_manifest);
 	Try(check_actions(ctx->cli, proj));
 	Try(build_check_runnable(proj));
@@ -770,9 +767,7 @@ Result cmd_actions(Context *ctx)
 		project_dir = ctx->args[0];
 
 	arena_scratch(a, 4096);
-	const char *so_path = NULL;
-	Try(prepare_manifest(&a, project_dir, &so_path));
-	Project *proj = Unwrap(load_project(so_path, project_dir));
+	Project *proj = Unwrap(prepare_manifest(&a, project_dir));
 	defer(unload_manifest);
 	Try(check_actions(ctx->cli, proj));
 
@@ -812,9 +807,7 @@ Result cmd_update(Context *ctx)
 	}
 
 	arena_scratch(a, 4096);
-	const char *so_path = NULL;
-	Try(prepare_manifest(&a, project_dir, &so_path));
-	Project *proj = Unwrap(load_project(so_path, project_dir));
+	Project *proj = Unwrap(prepare_manifest(&a, project_dir));
 	defer(unload_manifest);
 	if (!name && (!proj->gits || !proj->gits[0])) {
 		ui_info("No Gits declared");
@@ -840,9 +833,7 @@ Result cmd_add(Context *ctx)
 	 };
 
 	arena_scratch(a, 4096);
-	const char *so_path = NULL;
-	Try(prepare_manifest(&a, project_dir, &so_path));
-	Project *proj = Unwrap(load_project(so_path, project_dir));
+	Project *proj = Unwrap(prepare_manifest(&a, project_dir));
 	defer(unload_manifest);
 	AddReport report;
 	Try(add_dependency(&a, proj, project_dir, &req, progress_start(), &report));
@@ -870,9 +861,7 @@ Result cmd_action(Context *ctx)
 		return Ok(NULL);
 	}
 
-	const char *so_path = NULL;
-	Try(prepare_manifest(&a, project_dir, &so_path));
-	Project *proj = Unwrap(load_project(so_path, project_dir));
+	Project *proj = Unwrap(prepare_manifest(&a, project_dir));
 	defer(unload_manifest);
 	Try(check_actions(ctx->cli, proj));
 

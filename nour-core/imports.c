@@ -331,7 +331,9 @@ static Result load_repo(Repo *r)
 	const char *so = rnstr_path(a, dir, "manifest" MANIFEST_EXT, NULL);
 	// What its compiler says goes through the caller, which may be drawing.
 	const char *log = rnstr_path(a, dir, "manifest.log", NULL);
-	Result built = loader_build(a, source, rnstr_path(a, dir, "manifest.c", NULL), so, log);
+	Result		built = loader_build_open(
+		 a, source, rnstr_path(a, dir, "manifest.c", NULL), so, log, &r->handle, &r->proj
+	 );
 	char *said = NULL;
 	Result read = fs_read_file(a, log, &said);
 	result_free(&read); // nothing was compiled
@@ -345,7 +347,6 @@ static Result load_repo(Repo *r)
 		}
 	}
 	Try(built);
-	Try(loader_open(so, &r->handle, &r->proj));
 	imports_list_targets(a, r->proj);
 	Try(imports_check_exports(r->proj));
 	Try(gits_prune(a, state.root, state.project_dir, r->name, r->proj->gits));
@@ -601,7 +602,8 @@ static Result record_brought(void)
 Result imports_exports(
 	Arena *a, Project *proj, const char *project_dir, const Git *g, const BuildEvents *events,
 	const char ***out
-) {
+)
+{
 	*out = NULL;
 	imports_release();
 	state = (Imports){.arena = arena_new(0), .root = proj};
@@ -633,7 +635,8 @@ Result imports_exports(
 Result imports_resolve(
 	Project *proj, const char *project_dir, Target *const *roots, usize count,
 	const BuildEvents *events
-) {
+)
+{
 	Try(imports_check_exports(proj));
 	arena_scratch(a, 4096);
 	Seen seen = {0}, found = {0};
