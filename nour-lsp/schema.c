@@ -35,6 +35,9 @@ static const SchemaField executable_fields[] = {
 	FIELD(Executable, defines, "string list", DOC_DEFINES),
 	FIELD(Executable, mods, "Module list", DOC_MODS),
 	FIELD(Executable, std, "string", DOC_STANDARD),
+	FIELD(
+		Executable, warnings, "integer", "Warning level, from 1 to 3. Zero inherits the default."
+	),
 	FIELD(Executable, cflags, "string list", DOC_CFLAGS),
 	FIELD(Executable, ldflags, "string list", DOC_LDFLAGS),
 	FIELD(Executable, system, "string list", DOC_SYSTEM),
@@ -70,6 +73,7 @@ static const SchemaField library_fields[] = {
 		"Definitions also given to targets that depend on this library."
 	),
 	FIELD(Library, std, "string", DOC_STANDARD),
+	FIELD(Library, warnings, "integer", "Warning level, from 1 to 3. Zero inherits the default."),
 	FIELD(Library, cflags, "string list", DOC_CFLAGS),
 	FIELD(Library, ldflags, "string list", DOC_LDFLAGS),
 	FIELD(Library, system, "string list", DOC_SYSTEM),
@@ -87,6 +91,7 @@ static const SchemaField test_fields[] = {
 	FIELD(Test, defines, "string list", DOC_DEFINES),
 	FIELD(Test, mods, "Module list", "Modules compiled into every binary of this test."),
 	FIELD(Test, std, "string", DOC_STANDARD),
+	FIELD(Test, warnings, "integer", "Warning level, from 1 to 3. Zero inherits the default."),
 	FIELD(Test, cflags, "string list", DOC_CFLAGS),
 	FIELD(Test, ldflags, "string list", DOC_LDFLAGS),
 	FIELD(Test, system, "string list", DOC_SYSTEM),
@@ -142,6 +147,7 @@ static const SchemaField project_fields[] = {
 		Project, build_dir, "string",
 		"Where outputs go, under <build_dir>/<profile>. Defaults to \"build\"."
 	),
+	FIELD(Project, warnings, "integer", "Warning level, from 1 to 3. Zero inherits the default."),
 	FIELD(Project, targets, "target list", "Executables and libraries that nour build builds."),
 	FIELD(
 		Project, exports, "Library list",

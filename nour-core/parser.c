@@ -97,6 +97,7 @@ static void attach_entrypoint(FILE *out, const Preprocessor *pp)
 	fprintf(out, "static void *nour_tests[] = { %sNULL };\n", pp->tests);
 	fprintf(
 		out,
+		"#ifdef _WIN32\n__declspec(dllexport)\n#endif\n"
 		"Project *nour_get_project(void) { %s.profiles = nour_profiles; "
 		"%s.actions = nour_actions; %s.gits = nour_gits; %s.toolchains = nour_toolchains; "
 		"%s.libraries = nour_libraries; if (!%s.tests) %s.tests = nour_tests; return &%s; }\n",

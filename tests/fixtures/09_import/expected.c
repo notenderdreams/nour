@@ -2,6 +2,7 @@
 
 #include <stdbool.h>
 #include <stddef.h>
+#include <stdint.h>
 
 typedef struct Target	  Target;
 typedef struct Executable Executable;
@@ -47,6 +48,7 @@ struct Executable {
 	const char **defines;
 	Module	   **mods;
 	const char	*std; // of its C sources, such as "c11"
+	int32_t warnings;
 	const char **cflags;
 	const char **ldflags;
 	const char **system; // pkg-config modules, such as "zlib >= 1.2"
@@ -89,6 +91,7 @@ struct Library {
 	const char **defines;
 	const char **public_defines;
 	const char	*std; // of its C sources, such as "c11"
+	int32_t warnings;
 	const char **cflags;
 	const char **ldflags;
 	const char **system; // pkg-config modules, such as "zlib >= 1.2"
@@ -109,6 +112,7 @@ struct Test {
 	const char **defines;
 	Module	   **mods;
 	const char	*std; // of its C sources, such as "c11"
+	int32_t warnings;
 	const char **cflags;
 	const char **ldflags;
 	const char **system; // pkg-config modules, such as "zlib >= 1.2"
@@ -176,6 +180,7 @@ struct Project {
 	const char *version;
 	const char *cc;
 	const char *std; // of C sources, for targets that set none
+	int32_t warnings;
 	const char *build_dir;
 	void	  **targets;
 	void	  **tests;
@@ -228,4 +233,7 @@ static Git *nour_gits[] = { &foo, NULL };
 static Toolchain *nour_toolchains[] = { NULL };
 static Library *nour_libraries[] = { &core, &api, NULL };
 static void *nour_tests[] = { NULL };
+#ifdef _WIN32
+__declspec(dllexport)
+#endif
 Project *nour_get_project(void) { demo.profiles = nour_profiles; demo.actions = nour_actions; demo.gits = nour_gits; demo.toolchains = nour_toolchains; demo.libraries = nour_libraries; if (!demo.tests) demo.tests = nour_tests; return &demo; }

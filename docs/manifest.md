@@ -173,6 +173,21 @@ A Toolchain requires `.target` or `.cc`. It also accepts `.ar`, `.sysroot`,
 `.cflags` and `.ldflags`. See [Cross-compile](toolchains.md) for their defaults
 and examples.
 
+## Warning levels
+
+Set `.warnings` on a Project, Executable, Library or Test. A target inherits
+the Project level when set to zero or omitted. A Project with zero or no
+setting keeps the compiler default.
+
+| Level | GCC and Clang | MSVC |
+| --- | --- | --- |
+| 1 | `-Wall` | `/W2` |
+| 2 | `-Wall -Wextra` | `/W3` |
+| 3 | `-Wall -Wextra -Wpedantic` | `/W4` |
+
+The diagnostics differ across compilers. Put extra driver-specific flags
+in a Toolchain's `.cflags`.
+
 ## C standard
 
 `.std` applies to `.c` sources. `Project.std` sets the default for targets.

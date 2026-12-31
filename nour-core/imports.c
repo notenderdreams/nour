@@ -140,8 +140,8 @@ static bool is_pending(const Library *lib)
 static Result check_no_fields(const Library *lib)
 {
 	if (lib->type != STATIC || lib->path || lib->sources || lib->includes || lib->mods ||
-		lib->public_includes || lib->defines || lib->public_defines || lib->std || lib->cflags ||
-		lib->ldflags || lib->system || lib->deps || lib->before || lib->after) {
+		lib->public_includes || lib->defines || lib->public_defines || lib->std || lib->warnings ||
+		lib->cflags || lib->ldflags || lib->system || lib->deps || lib->before || lib->after) {
 		return Err(ERR_IMPORT_FIELDS, lib->name, lib->name);
 	}
 	return Ok(NULL);
@@ -460,6 +460,7 @@ static Result fill(Repo *r, const Library *theirs, Library **out)
 	lib.path = theirs->path ? gits_rebase(a, base, theirs->path) : NULL;
 	lib.mods = copy_modules(base, theirs->mods, 0);
 	// "" asks for the compiler's default, not the user's Project.std.
+	lib.warnings = theirs->warnings ? theirs->warnings : r->proj->warnings;
 	lib.std = theirs->std ? theirs->std : r->proj->std ? r->proj->std : "";
 	lib.package = r->proj;
 	lib.package_target = theirs->name;
